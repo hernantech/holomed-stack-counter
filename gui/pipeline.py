@@ -1,0 +1,534 @@
+"""pipeline.py - source switching, the counting worker, overlay layers and the MJPEG publisher.
+
+The worker is live_feed.main's loop (RF-DETR masks -> stack_components -> match -> gate -> lc.count -> Track.update ->
+overlay) run on the newest frame of the current source, on its own thread; the video never waits for it. The overlay is
+drawn by live_feed.overlay once per result onto a flat background (a "layer") and composited on every live frame.
+"""
+import json
+import os
+import sys
+import threading
+import time
+
+import cv2
+import numpy as np
+
+import sources as S
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MAC = os.path.dirname(HERE)
+OUT = os.path.join(os.path.dirname(MAC), 'out', 'gui')
+BG = 1                       # layer background value (any pixel != BG is overlay)
+PALETTE = [(255, 150, 40), (200, 210, 110), (230, 110, 170), (150, 220, 150), (255, 200, 150), (170, 170, 170), (200, 120, 80), (180, 230, 200)]
+QUINN, QUENTIN = (0, 140, 255), (255, 0, 255)      # BGR: orange / magenta point colours (the instance palette stays cool)
+BOX_HI, BOX_LO, RING_T, BOX_T = (255, 255, 0), (110, 110, 110), 0.40, 0.26   # CoLSR boxes: cyan = ring (> 0.40), grey = 0.26..0.40
+HEAT_ALPHA, HEAT_LO = 0.45, 0.06                   # density heatmap: blend weight, and the normalised floor it fades in above
+
+
+def clean(o):
+    """NaN/inf -> None and numpy scalars -> python, so the output is strict JSON (browsers reject NaN)."""
+    if isinstance(o, dict):
+        return {k: clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [clean(v) for v in o]
+    if hasattr(o, 'item') and not isinstance(o, (str, bytes)):
+        o = o.item()
+    if isinstance(o, float) and (o != o or o in (float('inf'), float('-inf'))):
+        return None
+    return o
+
+
+def jdump(o):
+    return json.dumps(clean(o), indent=1)
+
+
+def put_segs(im, org, segs, scale=0.7):
+    """Outlined text in several colours, left to right: segs = [(text, bgr), ...]."""
+    x, y = org
+    for txt, col in segs:
+        cv2.putText(im, txt, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 5, cv2.LINE_AA)
+        cv2.putText(im, txt, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, col, 2, cv2.LINE_AA)
+        x += cv2.getTextSize(txt, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)[0][0]
+
+
+def heat_patch(v):
+    """viz density (96x96, sums to ~ the count) -> (x0, y0, x1, y1, colormapped bgr, alpha) over the ROI square, clipped to the frame."""
+    x0, y0, x1, y1 = v['roi']
+    ix, iy, w, h = int(round(x0)), int(round(y0)), int(round(x1 - x0)), int(round(y1 - y0))
+    if w < 2 or h < 2:
+        return None
+    big = cv2.resize(np.clip(v['density'], 0, None), (w, h), interpolation=cv2.INTER_LINEAR)
+    n = np.clip(big / max(float(big.max()), 1e-6), 0, 1)
+    cm = cv2.applyColorMap((n * 255).astype(np.uint8), cv2.COLORMAP_INFERNO)
+    alpha = (HEAT_ALPHA * np.clip((n - HEAT_LO) / 0.12, 0, 1)).astype(np.float32)   # soft edge above the floor
+    cx0, cy0, cx1, cy1 = max(0, ix), max(0, iy), min(S.W, ix + w), min(S.H, iy + h)
+    if cx1 <= cx0 or cy1 <= cy0:
+        return None
+    sl = (slice(cy0 - iy, cy1 - iy), slice(cx0 - ix, cx1 - ix))
+    return cx0, cy0, cx1, cy1, cm[sl], alpha[sl][..., None]
+
+
+def summarize_viz(track, v):
+    mean = lambda xs: round(float(np.mean(xs)), 2) if xs else None
+    return dict(track=track, boxes=len(v['boxes']), rings=sum(b[4] > RING_T for b in v['boxes']),
+                set_quinn=mean([h['set'] for h in v['points'] if h['head'].startswith('quinn')]),
+                set_quentin=mean([h['set'] for h in v['points'] if h['head'].startswith('quentin')]),
+                dens_sum=round(float(np.sum(v['density'])), 2), roi=[round(x, 1) for x in v['roi']])
+
+
+class Result:
+    """One counter/mask update, tied to the source generation it was computed in."""
+
+    def __init__(self, gen, line, recs, head, inst_c, src_label, frame_seq, viz):
+        self.gen, self.line, self.recs, self.head, self.inst_c = gen, line, recs, head, inst_c
+        self.stack_tags = []                                        # clean overlay: [dict(x, y, text, kind, color)] in 0..1 coords
+        self.src_label, self.frame_seq, self.t = src_label, frame_seq, time.monotonic()
+        self.viz = viz                                              # [(track id, the counter's viz dict)]
+        self.vsum = [summarize_viz(t, v) for t, v in viz]
+        self.heat = [h for h in (heat_patch(v) for _, v in viz) if h]
+        self.layers, self.lock = {}, threading.Lock()               # toggle key -> (layer bgr, bool mask), built lazily
+
+
+def add_args(ap):
+    """Pipeline options shared by the web app (app.py) and the Qt app (qt_app.py)."""
+    ap.add_argument('--source', default='cam102', help='cam102 | cam129 | file:<video or frames dir> | none')
+    ap.add_argument('--no-counter', dest='counter', action='store_false', help='start with the counter off (RF-DETR masks only)')
+    ap.add_argument('--classes', default='forcep,forcep_stack,fork,retractor,scalpel,suction,tweezer')
+    ap.add_argument('--min-rings', type=int, default=2)
+    ap.add_argument('--min-area', type=int, default=4000)
+    ap.add_argument('--n', type=int, default=9, help='causal median over the last N unoccluded updates (pre-registered 9)')
+    ap.add_argument('--mask-period', type=float, default=2.0, help='min seconds between RF-DETR-only updates (counter off); keeps CPU low')
+    ap.add_argument('--count-period', type=float, default=0.0, help='min seconds between counter updates (0 = back to back, freshest overlay)')
+    ap.add_argument('--torch-threads', type=int, default=6, help='CPU threads for the counter (the Mac has 10 cores)')
+    ap.add_argument('--cv-threads', type=int, default=3)
+    ap.set_defaults(clean_overlay=False)       # the Qt app sets it: outlines only on the video, labels drawn by Qt
+
+
+class Pipeline:
+    def __init__(self, a, frame_cb=None):
+        """frame_cb(bgr): receive every composed frame (a.stream_w wide) instead of encoding the MJPEG stream (Qt app)."""
+        self.a, self.frame_cb = a, frame_cb
+        self.classes = tuple(c for c in a.classes.split(',') if c)
+        self.src, self.src_kind = None, None
+        self.gen, self.result = 0, None
+        self.counter_on, self.masks_on, self.overlay_on, self.inst_on = a.counter, True, True, True
+        self.boxes_on, self.points_on, self.heat_on, self.minp = True, True, False, 0.2
+        self.rt = dict(masker='loading', counter='off' if not a.counter else 'pending', device=None, error=None, load_s={})
+        self.tracks, self.track_gen = [], None
+        self.rate, self.n_updates = [], 0
+        self.stop = threading.Event()
+        self._sw_lock, self._sw_token = threading.Lock(), 0
+        self.jpeg, self.jpeg_id, self.cv = None, 0, threading.Condition()
+        self.stream_ts = []
+        self.last_snapshot = None
+        self.LF = self.LM = self.lc = self.masker = None
+        os.makedirs(OUT, exist_ok=True)
+        self.marks = []                     # [t_start, t_end | None, counter?] of each update, in resmon time (s since monitor start)
+        self.mon = None
+        try:
+            import resmon
+            self.mon = resmon.ResourceMonitor(interval=1.0, csv_path=f"{OUT}/resources_{time.strftime('%Y%m%d_%H%M%S')}.csv").start()
+        except Exception as e:                # no psutil etc.: the GUI works without the monitor
+            S.log(f'resource monitor unavailable: {e!r}')
+        threading.Thread(target=self._publisher, daemon=True).start()
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    # ------------------------------------------------------------------ control
+    def bump(self):
+        self.gen += 1
+        self.result = None
+
+    def set_source(self, kind, path=None):
+        self._sw_token += 1
+        token = self._sw_token
+        self.bump()
+        threading.Thread(target=self._switch, args=(kind, path, token), daemon=True).start()
+
+    def _switch(self, kind, path, token):
+        with self._sw_lock:
+            if token != self._sw_token:
+                return                                    # superseded by a newer click
+            old, self.src, self.src_kind = self.src, None, kind
+            if old:
+                old.close()
+            self.bump()
+            try:
+                if kind in S.CAMS:
+                    new = S.FfmpegSource(kind)
+                elif kind == 'file':
+                    new = S.FileSource(path)
+                elif kind == 'none':
+                    return
+                else:
+                    raise ValueError(kind)
+                self.src = new.start()
+            except Exception as e:
+                S.log(f'switch to {kind} {path or ""} failed: {e!r}')
+                self.rt['error'] = f'source {kind}: {e}'
+                return
+            self.rt['error'] = None
+            S.log(f'source -> {new.label}')
+
+    def toggle(self, counter=None, masks=None, overlay=None, instances=None, boxes=None, points=None, heat=None, minp=None):
+        if counter is not None and bool(counter) != self.counter_on:
+            self.counter_on = bool(counter)
+            if self.counter_on:
+                self.masks_on = True          # the counter needs the masks
+            self.bump()
+        if masks is not None and bool(masks) != self.masks_on:
+            self.masks_on = bool(masks)
+            if not self.masks_on:
+                self.counter_on = False
+            self.bump()
+        if overlay is not None:
+            self.overlay_on = bool(overlay)
+        if instances is not None:
+            self.inst_on = bool(instances)
+        if boxes is not None:
+            self.boxes_on = bool(boxes)
+        if points is not None:
+            self.points_on = bool(points)
+        if heat is not None:
+            self.heat_on = bool(heat)
+        if minp is not None:
+            self.minp = round(min(1.0, max(0.0, float(minp))), 2)
+
+    def shutdown(self):
+        """Stop everything; returns the resource summary (or None)."""
+        self.stop.set()
+        if self.src:
+            self.src.close()
+        return self.mon.stop() if self.mon else None
+
+    # ------------------------------------------------------------------ models
+    def _load_models(self):
+        t0 = time.time()
+        import macshim
+        LC, dev = macshim.install('auto')            # BEFORE importing live_feed / live_masks
+        import torch
+        torch.set_num_threads(self.a.torch_threads)
+        cv2.setNumThreads(self.a.cv_threads)
+        import live_feed as LF
+        import live_masks as LM
+        self.LC, self.LF, self.LM = LC, LF, LM
+        self.rt['device'] = dev
+        self.masker = LM.RfdetrMasker()
+        self.rt['masker'] = 'ready (' + ','.join(p.replace('ExecutionProvider', '') for p in self.masker.providers) + ')'
+        self.rt['load_s']['masker'] = round(time.time() - t0, 1)
+        S.log(f'RF-DETR {self.masker.providers}, torch device {dev}, {time.time() - t0:.1f} s')
+
+    def _load_counter(self):
+        self.rt['counter'] = 'loading'
+        t0 = time.time()
+        try:
+            self.lc = self.LC.LiveCounter()
+            self.rt['counter'] = 'ready'
+            self.rt['load_s']['counter'] = round(time.time() - t0, 1)
+            S.log(f'counter loaded in {time.time() - t0:.1f} s: {self.lc.load_report}')
+        except Exception as e:
+            self.rt['counter'], self.counter_on = 'failed', False
+            self.rt['error'] = f'counter load failed: {e!r}'[:300]
+            S.log(f'counter load failed: {e!r}')
+
+    # ------------------------------------------------------------------ worker
+    def _worker(self):
+        try:
+            self._load_models()
+        except Exception as e:
+            self.rt['masker'] = 'failed'
+            self.rt['error'] = f'model load failed: {e!r}'[:300]
+            S.log(f'model load failed: {e!r}')
+            return
+        last = None
+        while not self.stop.is_set():
+            src, gen = self.src, self.gen
+            if src is None or not self.masks_on:
+                time.sleep(0.1); continue
+            frame, seq, _ = src.latest()
+            if frame is None or last == (id(src), seq):
+                time.sleep(0.02); continue
+            last = (id(src), seq)
+            if self.counter_on and self.lc is None and self.rt['counter'] != 'failed':
+                self._load_counter()
+            counting = self.counter_on and self.lc is not None
+            mark = [round(time.time() - self.mon.t0, 2) if self.mon else 0.0, None, counting]
+            self.marks = (self.marks + [mark])[-300:]
+            t_upd = time.monotonic()
+            try:
+                self._update(src, gen, frame, seq)
+                mark[1] = round(time.time() - self.mon.t0, 2) if self.mon else 0.0
+            except Exception as e:
+                import traceback
+                self.rt['error'] = f'update failed: {e!r}'[:300]
+                S.log('update failed:\n' + traceback.format_exc())
+                mark[1] = round(time.time() - self.mon.t0, 2) if self.mon else 0.0
+                time.sleep(1.0)
+            # pace the loop: masks-only would otherwise run RF-DETR flat out (about 4 cores); --count-period leaves gaps between counts
+            rest = (self.a.count_period if counting else self.a.mask_period) - (time.monotonic() - t_upd)
+            while rest > 0 and not self.stop.is_set() and gen == self.gen:
+                time.sleep(min(rest, 0.1)); rest -= 0.1
+
+    def _update(self, src, gen, bgr, seq):
+        LF, LM, a = self.LF, self.LM, self.a
+        T0 = time.perf_counter()
+        counter = self.counter_on and self.lc is not None
+        ep = getattr(src, 'epoch', 0)
+        if (gen, ep) != self.track_gen:
+            self.tracks, self.track_gen, self.rate = [], (gen, ep), []   # camera switched / counter toggled / file looped
+            LF.Track.nid = 0
+        tm = {}
+        inst, trf = self.masker(bgr)
+        tm.update(trf)
+        t = time.perf_counter()
+        comps = LM.stack_components(inst, self.classes, a.min_area)
+        tm['group'] = time.perf_counter() - t
+        recs, vizs = [], []
+        if counter and comps:
+            t = time.perf_counter()
+            trs = LF.match(self.tracks, comps)
+            gates = [tr.gate(bgr, c) for tr, c in zip(trs, comps)]
+            tm['gate'] = time.perf_counter() - t
+            res = self.lc.count(bgr, comps, a.min_rings)
+            tm.update({f'cnt_{k}': v for k, v in res['t'].items()})
+            for tr, c, (g, crop), s in zip(trs, comps, gates, res['stacks']):
+                if s and s.get('skipped'):
+                    recs.append((dict(track=tr.id, skipped=True, rings=s['rings'], roi=s['roi'], area=s['area'], pool=float('nan'),
+                                      shown=None, occluded=False), c))
+                    continue
+                pool = s['pool'] if s else float('nan')
+                shown = tr.update(pool, g, crop, c, a.n) if s else tr.shown
+                recs.append((dict(track=tr.id, pool=round(pool, 3), count_raw=s['count'] if s else None, shown=shown,
+                                  rings=s.get('rings') if s else None, n_hist=len(tr.hist), roi=s['roi'] if s else [0, 0, 0, 0],
+                                  area=int(c.sum()), **g, heads=[round(h['e'], 3) for h in s['heads']] if s else None), c))
+                if s and s.get('viz') is not None:
+                    vizs.append((tr.id, s['viz']))
+        else:
+            recs = [(dict(track=0, skipped=True, rings=None, roi=[0, 0, 0, 0], area=int(c.sum()), pool=float('nan'),
+                          shown=None, occluded=False), c) for c in comps]
+        tm['total'] = time.perf_counter() - T0
+        now = time.time()
+        self.rate = (self.rate + [now])[-20:]
+        hz = (len(self.rate) - 1) / (self.rate[-1] - self.rate[0]) if len(self.rate) > 1 else 0.0
+        names = sorted({d['name'] for d in inst})
+        tag = f'{src.label.split()[0]}#{seq}'
+        line = dict(ts=round(now, 3), source=src.label, seq=seq, frame=tag, counter=counter, n_inst=len(inst),
+                    classes={c: sum(d['name'] == c for d in inst) for c in names}, stacks=[r for r, _ in recs],
+                    t_ms={k: round(v * 1000, 1) for k, v in tm.items()}, rate_hz=round(hz, 3))
+        if counter:
+            head = [f"pool v1 (Quinn x3 + Quentin-last x3) fp32 {self.rt['device']} | {src.label}",
+                    f"{tag} | {sum(not r.get('skipped') for r, _ in recs)} stacks | {tm['total'] * 1000:.0f} ms/update | "
+                    f"{hz:.2f} Hz | median of last {a.n} unoccluded"]
+        else:
+            head = [f"RF-DETR seg-medium masks only (counter off) | {src.label}",
+                    f"{tag} | {len(inst)} instances, {len(comps)} stack-like comps | {tm['total'] * 1000:.0f} ms/update | {hz:.2f} Hz"]
+        inst_c = []
+        for d in inst:
+            if d['mask'] is None:
+                continue
+            cs, _ = cv2.findContours(d['mask'].astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            inst_c.append((d['name'], d['score'], d['class_id'], d['xyxy'], cs))
+        r = Result(gen, line, recs, head, inst_c, src.label, seq, vizs)
+        for rec, c in recs:                                  # a count tag per counted stack (drawn by the Qt front end)
+            if not rec.get('skipped') and counter:
+                x, y, w, h = cv2.boundingRect(c)
+                r.stack_tags.append(dict(x=x / S.W, y=y / S.H, text='?' if rec['shown'] is None else str(rec['shown']), kind='count',
+                                         color='#e5736a' if rec['occluded'] else '#3fb6a8'))
+        self.layer_for(r, self.layer_key())                  # pre-build the layer the page is showing
+        if gen != self.gen:
+            return                                       # source/toggle changed while this update ran: drop it
+        self.result = r
+        self.n_updates += 1
+        if self.n_updates <= 3 or self.n_updates % 10 == 0:
+            S.log(f"update {self.n_updates} {tag} {len(inst)} inst, " +
+                  ' | '.join(f"#{x['track']} {x['pool']:.2f}->{x['shown']}{' OCC' if x['occluded'] else ''}"
+                             for x, _ in recs if not x.get('skipped')) + f" | {tm['total'] * 1000:.0f} ms {hz:.2f} Hz")
+
+    def layer_key(self):
+        return (self.inst_on, self.boxes_on, self.points_on, self.minp)
+
+    def layer_for(self, r, key):
+        with r.lock:
+            if key not in r.layers:
+                r.layers[key] = self._build_layer(r, *key)
+            return r.layers[key]
+
+    def _build_layer(self, r, inst, boxes, points, minp):
+        """Everything drawn with 'copy where not BG': instance outlines, CoLSR boxes, instance points, then live_feed.overlay."""
+        base = np.full((S.H, S.W, 3), BG, np.uint8)
+        if inst:
+            for name, score, cid, (x0, y0, x1, y1), cs in r.inst_c:
+                col = PALETTE[cid % len(PALETTE)]
+                cv2.drawContours(base, cs, -1, col, 2)
+                if not self.a.clean_overlay:
+                    lab = f'{name} {score:.2f}'
+                    org = (max(2, x0), max(14, y0 - 4))
+                    cv2.putText(base, lab, org, cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
+                    cv2.putText(base, lab, org, cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1, cv2.LINE_AA)
+        if boxes:
+            for _, v in r.viz:
+                for x0, y0, x1, y1, sc in sorted(v['boxes'], key=lambda b: b[4]):   # strong boxes on top
+                    hi = sc > RING_T
+                    p0, p1 = (int(round(x0)), int(round(y0))), (int(round(x1)), int(round(y1)))
+                    cv2.rectangle(base, p0, p1, BOX_HI if hi else BOX_LO, 2 if hi else 1, cv2.LINE_AA)
+                    if not self.a.clean_overlay:
+                        put_segs(base, (p0[0], max(12, p0[1] - 4)), [(f'{sc:.2f}', BOX_HI if hi else BOX_LO)], 0.4)
+        if points:
+            for tr, v in r.viz:
+                pts = sorted(((p, x, y, slot, h['head'].startswith('quinn')) for h in v['points'] for x, y, p, slot in h['pts'] if p >= minp))
+                for p, x, y, slot, quinn in pts:                      # low p first, so the confident points sit on top
+                    col, c, rad = (QUINN if quinn else QUENTIN), (int(round(x)), int(round(y))), int(round(3 + 8 * p))
+                    if slot == 0:                                     # CoLSR query: filled
+                        cv2.circle(base, c, rad, col, -1, cv2.LINE_AA)
+                        cv2.circle(base, c, rad, (0, 0, 0), 1, cv2.LINE_AA)
+                    else:                                             # recovery slot: hollow, with a dark halo
+                        cv2.circle(base, c, rad, (0, 0, 0), 4, cv2.LINE_AA)
+                        cv2.circle(base, c, rad, col, 2, cv2.LINE_AA)
+            for (tr, v), sm in zip(r.viz, r.vsum) if not self.a.clean_overlay else ():
+                x0, y0, x1, y1 = v['roi']
+                org = (int(min(max(5, x0), S.W - 620)), int(max(60, y0 - 10)) + 78)   # right under the stack's label (live_feed.overlay)
+                put_segs(base, org, [(f'#{tr} sum p: ', (255, 255, 255)), (f"quinn {sm['set_quinn']:.1f}", QUINN), (' / ', (255, 255, 255)),
+                                     (f"quentin {sm['set_quentin']:.1f}", QUENTIN), (f"   dens {sm['dens_sum']:.1f}", (255, 255, 255))])
+        if self.a.clean_overlay:                                        # outlines only; text is drawn by the Qt front end
+            for rec, m in r.recs:
+                cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                if rec.get('skipped'):
+                    cv2.drawContours(base, cs, -1, (118, 112, 106), 1, cv2.LINE_AA)
+                else:
+                    cv2.drawContours(base, cs, -1, (106, 115, 229) if rec['occluded'] else (168, 182, 63), 3, cv2.LINE_AA)
+            layer = base
+        else:
+            layer = self.LF.overlay(base, r.recs, r.head)
+        return layer, (layer != BG).any(2)
+
+    # ------------------------------------------------------------------ compositing / publishing
+    def compose(self, frame):
+        """frame + the current result: density heatmap (alpha blend), then the copy-where layer, then the result-age badge."""
+        r = self.result
+        if frame is None or r is None or r.gen != self.gen or not self.overlay_on or not self.masks_on:
+            return frame, r
+        out = frame.copy()
+        if self.heat_on:
+            for x0, y0, x1, y1, hbgr, alpha in r.heat:
+                out[y0:y1, x0:x1] = (out[y0:y1, x0:x1] * (1 - alpha) + hbgr * alpha).astype(np.uint8)
+        layer, m = self.layer_for(r, self.layer_key())
+        np.copyto(out, layer, where=m[..., None])
+        if self.a.clean_overlay:                                       # the age is shown by the front end
+            return out, r
+        age = time.monotonic() - r.t
+        col = (0, 220, 0) if age < 12 else ((0, 180, 255) if age < 30 else (0, 0, 255))
+        txt = f"{'counter' if r.line['counter'] else 'mask'} update {age:.0f} s old ({r.line['t_ms']['total'] / 1000:.1f} s/update)"
+        put_segs(out, (S.W - 12 - cv2.getTextSize(txt, cv2.FONT_HERSHEY_SIMPLEX, 0.8, 2)[0][0], 32), [(txt, col)], 0.8)
+        return out, r
+
+    def tags(self):
+        """Labels for the front end to draw over the frame (clean overlay only): [dict(x, y, text, kind, color)], x / y in 0..1."""
+        r = self.result
+        if not self.a.clean_overlay or r is None or r.gen != self.gen or not self.overlay_on or not self.masks_on:
+            return []
+        out = []
+        if self.inst_on:
+            under = lambda x, y: any(t['x'] - 0.02 <= x <= t['x'] + 0.08 and t['y'] - 0.09 <= y <= t['y'] + 0.02 for t in r.stack_tags)
+            out = [dict(x=x0 / S.W, y=y0 / S.H, text=name.replace('_', ' '), kind='instance', color='#cfd2d6')
+                   for name, _score, _cid, (x0, y0, _x1, _y1), _cs in r.inst_c if not under(x0 / S.W, y0 / S.H)]   # keep count tags clear
+        return out + r.stack_tags
+
+    def _placeholder(self, text):
+        im = np.full((720, 1280, 3), 24, np.uint8)
+        cv2.putText(im, text, (40, 360), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (200, 200, 200), 2, cv2.LINE_AA)
+        return im
+
+    def _publisher(self):
+        last, period = None, 1.0 / self.a.stream_fps
+        while not self.stop.is_set():
+            t0 = time.monotonic()
+            src = self.src
+            frame, seq, _ = src.latest() if src else (None, 0, 0)
+            r = self.result
+            if frame is None:
+                msg = 'no source selected' if src is None else f'{src.label}: {src.status}...' + (f' {src.error[:80]}' if src.error else '')
+                key = (msg,)
+            else:
+                key = (id(src), seq, id(r), self.gen, self.overlay_on, self.masks_on, self.heat_on, self.layer_key())
+            if key == last:
+                time.sleep(0.005 if frame is not None else 0.2); continue
+            last = key
+            if frame is None:
+                im = self._placeholder(msg)
+            else:
+                im, _ = self.compose(frame)
+                if im.shape[1] != self.a.stream_w:
+                    im = cv2.resize(im, (self.a.stream_w, self.a.stream_w * S.H // S.W), interpolation=cv2.INTER_AREA)
+            if self.frame_cb is not None:
+                self.frame_cb(im, self.tags())
+                ok = True
+            else:
+                ok, buf = cv2.imencode('.jpg', im, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                if ok:
+                    with self.cv:
+                        self.jpeg, self.jpeg_id = buf.tobytes(), self.jpeg_id + 1
+                        self.cv.notify_all()
+            if ok:
+                self.stream_ts = (self.stream_ts + [time.monotonic()])[-30:]
+            time.sleep(max(0.0, period - (time.monotonic() - t0)))
+
+    def mjpeg(self):
+        last = -1
+        while not self.stop.is_set():
+            with self.cv:
+                if not self.cv.wait_for(lambda: self.jpeg_id != last, timeout=2.0):
+                    continue
+                last, jpg = self.jpeg_id, self.jpeg
+            yield b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ' + str(len(jpg)).encode() + b'\r\n\r\n' + jpg + b'\r\n'
+
+    # ------------------------------------------------------------------ state / snapshot
+    def state(self):
+        src, r = self.src, self.result
+        ts = self.stream_ts
+        sfps = (len(ts) - 1) / (ts[-1] - ts[0]) if len(ts) > 2 and ts[-1] > ts[0] else 0.0
+        st = dict(source=dict(kind=self.src_kind, label=src.label if src else None, status=src.status if src else 'none',
+                              fps=round(src.fps, 1) if src else 0, frame_age_s=round(src.age(), 2) if src and src.t else None,
+                              error=src.error if src else None),
+                  toggles=dict(counter=self.counter_on, masks=self.masks_on, overlay=self.overlay_on, instances=self.inst_on,
+                               boxes=self.boxes_on, points=self.points_on, heat=self.heat_on, minp=self.minp),
+                  runtime=self.rt, stream_fps=round(sfps, 1), updates=self.n_updates, result=None,
+                  last_snapshot=self.last_snapshot)
+        if r is not None and r.gen == self.gen:
+            L = r.line
+            st['result'] = dict(age_s=round(time.monotonic() - r.t, 1), frame=L['frame'], counter=L['counter'], n_inst=L['n_inst'],
+                                classes=L['classes'], t_ms=L['t_ms'], rate_hz=L['rate_hz'], stacks=L['stacks'], viz=r.vsum)
+        st['resources'] = self.resources()
+        return clean(st)
+
+    def resources(self, n=120):
+        """Latest resmon sample + the last n samples as columns + the update marks inside that window."""
+        if not self.mon:
+            return None
+        h = self.mon.history(n)
+        cols = ('t', 'proc_cpu_pct', 'proc_rss_gb', 'sys_cpu_pct', 'gpu_util_pct')
+        t_lo = h[0]['t'] if h else 0
+        return dict(latest=self.mon.latest(), history={k: [x.get(k) for x in h] for k in cols},
+                    marks=[m for m in self.marks if m[1] is None or m[1] >= t_lo])
+
+    def snapshot(self):
+        src = self.src
+        frame = src.latest()[0] if src else None
+        if frame is None:
+            raise RuntimeError('no frame yet')
+        im, r = self.compose(frame)
+        stamp = time.strftime('%Y%m%d_%H%M%S')
+        name = f"{stamp}_{(src.label.split()[0] if src else 'x').replace(':', '-')}"
+        cv2.imwrite(f'{OUT}/{name}_raw.png', frame)
+        cv2.imwrite(f'{OUT}/{name}_overlay.jpg', im, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        meta = dict(snapshot=name, source=src.label, source_status=src.status, fps=round(src.fps, 1),
+                    overlay_shown=im is not frame, result_age_s=round(time.monotonic() - r.t, 2) if r else None,
+                    toggles=dict(counter=self.counter_on, instances=self.inst_on, boxes=self.boxes_on, points=self.points_on,
+                                 heat=self.heat_on, minp=self.minp),
+                    resources=dict(summary=self.mon.summary(), latest=self.mon.latest()) if self.mon else None,
+                    update=r.line if r and r.gen == self.gen else None,
+                    viz=[dict(track=t, roi=v['roi'], boxes=v['boxes'], points=v['points'],
+                              density=np.round(v['density'], 4).tolist()) for t, v in r.viz] if r and r.gen == self.gen else None)
+        with open(f'{OUT}/{name}.json', 'w') as fh:
+            fh.write(jdump(meta))
+        self.last_snapshot = f'{OUT}/{name}_overlay.jpg'
+        S.log(f'snapshot {name}')
+        return dict(name=name, dir=OUT, files=[f'{name}_raw.png', f'{name}_overlay.jpg', f'{name}.json'])

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Launcher for mac/qq.py in the colsr-mac conda env. PYTHONNOUSERSITE=1: ~/.local/lib/python3.9 holds broken packages
+# (moviepy without imageio) that would otherwise shadow the env's.
+set -euo pipefail
+source "$HOME/anaconda3/etc/profile.d/conda.sh"
+conda activate colsr-mac
+export PYTHONNOUSERSITE=1
+exec python -W ignore::UserWarning "$(dirname "$0")/qq.py" "$@"

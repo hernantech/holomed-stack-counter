@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stack counter - PTZ viewer</title>
+<style>
+  :root { --bg:#12151a; --panel:#1b2028; --line:#2b323d; --fg:#e6e9ee; --dim:#8b95a5; --acc:#4cc38a; --warn:#e5a23c; --bad:#e5604f; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--line); }
+  h1 { font-size:15px; margin:0 8px 0 0; font-weight:600; }
+  .grp { display:flex; gap:6px; align-items:center; }
+  button, input[type=text] { font:inherit; color:var(--fg); background:#252c37; border:1px solid var(--line); border-radius:6px; padding:6px 12px; }
+  button { cursor:pointer; }
+  button:hover { background:#2f3846; }
+  button.on { background:var(--acc); color:#08130d; border-color:var(--acc); font-weight:600; }
+  input[type=text] { width:340px; }
+  label.tg { display:flex; gap:6px; align-items:center; cursor:pointer; user-select:none; }
+  main { display:grid; grid-template-columns:minmax(0,1fr) 380px; gap:14px; padding:14px 16px; }
+  #view { background:#000; border-radius:8px; overflow:hidden; border:1px solid var(--line); aspect-ratio:16/9; }
+  #view img { width:100%; height:100%; display:block; object-fit:contain; }
+  aside { display:flex; flex-direction:column; gap:12px; min-width:0; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .card h2 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); margin:0 0 6px; font-weight:600; }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:2px 12px; }
+  .kv span:nth-child(odd) { color:var(--dim); }
+  .mono { font-family:ui-monospace,Menlo,monospace; font-size:12.5px; }
+  table { width:100%; border-collapse:collapse; font-family:ui-monospace,Menlo,monospace; font-size:12.5px; }
+  th { text-align:left; color:var(--dim); font-weight:500; padding:2px 4px; }
+  td { padding:2px 4px; border-top:1px solid var(--line); }
+  .big { font-size:22px; font-weight:700; }
+  .ok { color:var(--acc); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+  #toast { min-height:18px; color:var(--dim); font-size:12px; word-break:break-all; }
+  a { color:#7ab8ff; }
+  select { font:inherit; color:var(--fg); background:#252c37; border:1px solid var(--line); border-radius:6px; padding:2px 4px; }
+  .spark { margin-top:6px; } .spark canvas { width:100%; height:34px; display:block; background:#151a21; border-radius:4px; }
+  .sl { display:flex; justify-content:space-between; font-size:11px; color:var(--dim); margin-bottom:2px; } .sl b { color:var(--fg); font-weight:600; }
+  .legend div { margin:3px 0; color:var(--dim); font-size:12px; }
+  .sw { display:inline-block; width:22px; height:10px; vertical-align:middle; margin-right:6px; border-radius:2px; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; vertical-align:middle; margin-right:3px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Stack counter · PTZ viewer</h1>
+  <div class="grp" id="src">
+    <button data-k="cam102" title="192.168.1.102 N803-HS5X, wide tray view">Cam .102 (wide)</button>
+    <button data-k="cam129" title="192.168.1.129 N803-YDUPTZ-L-GW, 25x zoom">Cam .129 (zoom)</button>
+    <button data-k="file">File / folder</button>
+    <input type="text" id="path" placeholder="/path/to/video.mp4 or frames folder" spellcheck="false">
+    <button id="load">Load</button>
+  </div>
+  <div class="grp">
+    <label class="tg"><input type="checkbox" id="t_counter"> Counter</label>
+    <label class="tg"><input type="checkbox" id="t_masks"> RF-DETR masks</label>
+    <label class="tg"><input type="checkbox" id="t_instances"> Instance outlines</label>
+    <label class="tg"><input type="checkbox" id="t_overlay"> Overlay</label>
+  </div>
+  <div class="grp" title="what the counter sees">
+    <label class="tg"><input type="checkbox" id="t_boxes"> CoLSR boxes</label>
+    <label class="tg"><input type="checkbox" id="t_points"> Instance points</label>
+    <label class="tg">p &ge; <select id="minp"><option>0.05</option><option>0.1</option><option>0.2</option><option>0.3</option><option>0.5</option></select></label>
+    <label class="tg"><input type="checkbox" id="t_heat"> Density heatmap</label>
+  </div>
+  <div class="grp"><button id="snap">Snapshot</button></div>
+  <span id="toast"></span>
+</header>
+<main>
+  <div id="view"><img src="/stream.mjpg" alt="live"></div>
+  <aside>
+    <div class="card"><h2>Source</h2>
+      <div class="kv mono" id="s_src"></div></div>
+    <div class="card"><h2>Counter update</h2>
+      <div class="kv mono" id="s_upd"></div></div>
+    <div class="card"><h2>Stacks (latest update)</h2>
+      <table id="stacks"><thead><tr><th>track</th><th>shown</th><th>raw</th><th>rings</th><th>flags</th></tr></thead><tbody></tbody></table>
+      <div class="mono" style="color:var(--dim);margin-top:6px" id="s_cls"></div></div>
+    <div class="card"><h2>What the counter sees</h2>
+      <div class="mono" id="s_viz" style="margin-bottom:6px"></div>
+      <div class="mono legend">
+        <div><i class="sw" style="border:2px solid #00ffff"></i> CoLSR box, score &gt; 0.40 (a ring)</div>
+        <div><i class="sw" style="border:1px solid #6e6e6e"></i> CoLSR box, 0.26 to 0.40</div>
+        <div><i class="dot" style="background:#ff8c00"></i> Quinn head point &nbsp; <i class="dot" style="background:#ff00ff"></i> Quentin head point</div>
+        <div><i class="dot"  style="background:#aaa"></i> filled = CoLSR query &nbsp; <i class="dot" style="border:2px solid #aaa"></i> hollow = recovery slot; size = p</div>
+        <div><i class="sw" style="background:linear-gradient(90deg,#000,#7a1f6d,#e8602f,#fcffa4)"></i> density (mean of 6 heads), sums to ~ count</div>
+      </div></div>
+    <div class="card"><h2>Resources <span style="text-transform:none;letter-spacing:0;font-weight:400">(this app + children, and the machine; last 2 min)</span></h2>
+      <div class="kv mono" id="s_res"></div>
+      <div class="spark"><div class="sl"><span>app CPU (100 = 1 core)</span><b id="v_cpu"></b></div><canvas id="c_cpu"></canvas></div>
+      <div class="spark"><div class="sl"><span>app RAM (GB)</span><b id="v_ram"></b></div><canvas id="c_ram"></canvas></div>
+      <div class="spark"><div class="sl"><span>machine CPU (%)</span><b id="v_mcpu"></b></div><canvas id="c_mcpu"></canvas></div>
+      <div class="spark"><div class="sl"><span>GPU util (%)</span><b id="v_gpu"></b></div><canvas id="c_gpu"></canvas></div>
+      <div class="mono" style="color:var(--dim);font-size:11px;margin-top:4px">ticks = a count update started (green: counter, blue: masks only)</div>
+    </div>
+    <div class="card"><h2>Runtime</h2>
+      <div class="kv mono" id="s_rt"></div></div>
+  </aside>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const post = (u, b) => fetch(u, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(b)}).then(r => r.json());
+const kv = (el, rows) => { el.innerHTML = rows.map(([k,v,c]) => `<span>${k}</span><span class="${c||''}">${v}</span>`).join(''); };
+let curKind = null;
+
+document.querySelectorAll('#src button[data-k]').forEach(b => b.onclick = () => {
+  if (b.dataset.k === 'file') { loadFile(); } else post('/api/source', {kind:b.dataset.k}).then(flash);
+});
+$('#load').onclick = loadFile;
+function loadFile() {
+  const p = $('#path').value.trim();
+  if (!p) { $('#path').focus(); return; }
+  post('/api/source', {kind:'file', path:p}).then(flash);
+}
+$('#path').onkeydown = e => { if (e.key === 'Enter') loadFile(); };
+const TG = ['counter','masks','instances','overlay','boxes','points','heat'];
+for (const k of TG)
+  $('#t_'+k).onchange = e => post('/api/toggle', {[k]:e.target.checked});
+$('#minp').onchange = e => post('/api/toggle', {minp:parseFloat(e.target.value)});
+$('#snap').onclick = () => post('/api/snapshot', {}).then(j => {
+  $('#toast').innerHTML = j.error ? `<span class="bad">${j.error}</span>` : `saved ${j.dir}/${j.name}_* · <a href="/out/${j.name}_overlay.jpg" target="_blank">view</a>`;
+});
+function flash(j) { $('#toast').innerHTML = j.error ? `<span class="bad">${j.error}</span>` : ''; }
+
+function spark(id, ts, ys, marks, col, max) {
+  const c = $(id), dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  if (!w) return;
+  c.width = w * dpr; c.height = h * dpr;
+  const g = c.getContext('2d'); g.scale(dpr, dpr);
+  if (!ts.length) return;
+  const tN = ts[ts.length - 1], t0 = tN - 120, X = t => (t - t0) / 120 * w;
+  const m = max || Math.max(1e-6, ...ys.filter(v => v != null)) * 1.15, Y = v => h - 2 - Math.min(1, v / m) * (h - 4);
+  for (const [a, b, cnt] of marks) {           // a tick where each update started
+    if (a < t0) continue;
+    g.fillStyle = cnt ? 'rgba(76,195,138,.85)' : 'rgba(110,150,255,.85)'; g.fillRect(Math.round(X(a)), 0, 1, h);
+  }
+  g.strokeStyle = col; g.lineWidth = 1.4; g.beginPath();
+  let started = false;
+  ys.forEach((v, i) => { if (v == null) return; const x = X(ts[i]), y = Y(v); started ? g.lineTo(x, y) : g.moveTo(x, y); started = true; });
+  g.stroke();
+  g.fillStyle = '#6b7686'; g.font = '9px ui-monospace,Menlo,monospace'; g.fillText(m >= 10 ? Math.round(m) : m.toFixed(1), 2, 9);
+}
+function resources(R) {
+  if (!R) { kv($('#s_res'), [['monitor', 'unavailable', 'warn']]); return; }
+  const L = R.latest || {}, H = R.history, f = (v, d = 0) => v == null ? '-' : Number(v).toFixed(d);
+  const tot = (L.sys_mem_used_gb != null && L.sys_mem_avail_gb != null) ? L.sys_mem_used_gb + L.sys_mem_avail_gb : null;
+  kv($('#s_res'), [
+    ['app CPU', `${f(L.proc_cpu_pct)} % (${f(L.proc_cpu_pct / 100, 1)} cores, ${L.proc_n ?? '-'} procs, ${L.proc_threads ?? '-'} threads)`],
+    ['app RAM', `${f(L.proc_rss_gb, 2)} GB`],
+    ['machine CPU', `${f(L.sys_cpu_pct)} % (P ${f(L.sys_cpu_p)} / E ${f(L.sys_cpu_e)})`],
+    ['machine RAM', `${f(L.sys_mem_used_gb, 1)} / ${f(tot, 0)} GB (${f(L.sys_mem_pct)} %), swap ${f(L.swap_used_gb, 1)} GB`],
+    ['GPU', `${f(L.gpu_util_pct)} %, ${f(L.gpu_mem_gb, 2)} GB`],
+    ['load (1 min)', f(L.load1, 1), (L.load1 > 10 ? 'warn' : '')]]);
+  $('#v_cpu').textContent = f(L.proc_cpu_pct) + ' %'; $('#v_ram').textContent = f(L.proc_rss_gb, 2);
+  $('#v_mcpu').textContent = f(L.sys_cpu_pct) + ' %'; $('#v_gpu').textContent = f(L.gpu_util_pct) + ' %';
+  spark('#c_cpu', H.t, H.proc_cpu_pct, R.marks, '#ffb454', null);
+  spark('#c_ram', H.t, H.proc_rss_gb, R.marks, '#7ab8ff', null);
+  spark('#c_mcpu', H.t, H.sys_cpu_pct, R.marks, '#4cc38a', 100);
+  spark('#c_gpu', H.t, H.gpu_util_pct, R.marks, '#e57fd0', 100);
+}
+const stCls = s => s === 'live' ? 'ok' : (s === 'connecting' ? 'warn' : 'bad');
+async function poll() {
+  try {
+    const s = await (await fetch('/api/state')).json();
+    curKind = s.source.kind;
+    document.querySelectorAll('#src button[data-k]').forEach(b => b.classList.toggle('on', b.dataset.k === curKind));
+    for (const k of TG) if (document.activeElement !== $('#t_'+k)) $('#t_'+k).checked = s.toggles[k];
+    if (document.activeElement !== $('#minp')) $('#minp').value = String(s.toggles.minp);
+    const so = s.source;
+    kv($('#s_src'), [['source', so.label || 'none'], ['status', so.status, stCls(so.status)],
+      ['source fps', so.fps], ['stream fps', s.stream_fps], ['frame age', so.frame_age_s == null ? '-' : so.frame_age_s + ' s'],
+      ...(so.error ? [['note', so.error.slice(0,140), 'warn']] : [])]);
+    const r = s.result;
+    if (r) {
+      const t = r.t_ms;
+      kv($('#s_upd'), [['frame', r.frame], ['age', r.age_s + ' s'], ['mode', r.counter ? 'counter' : 'masks only'],
+        ['ms / update', t.total], ['rate', r.rate_hz + ' Hz'], ['rf-detr', (t.rf_pre + t.rf_infer + t.rf_post).toFixed(0) + ' ms'],
+        ['counter', ((t.cnt_total) ?? '-') + ' ms'], ['instances', r.n_inst]]);
+      const real = r.stacks.filter(x => !x.skipped), skipped = r.stacks.filter(x => x.skipped);
+      $('#stacks tbody').innerHTML = real.map(x => {
+        const fl = [x.occluded ? '<span class="bad">OCC</span>' : '', x.warmup ? 'warmup' : '', x.rebaseline ? 'rebase' : ''].filter(Boolean).join(' ');
+        return `<tr><td>#${x.track}</td><td class="big">${x.shown ?? '?'}</td><td>${x.pool == null ? '-' : x.pool.toFixed(2)}</td><td>${x.rings ?? '-'}</td><td>${fl}</td></tr>`;
+      }).join('') + (skipped.length ? `<tr><td colspan="5" style="color:var(--dim)">${skipped.length} ${r.counter ? 'non-stack component(s) (fewer than 2 ring handles)' : 'stack-like component(s), counter off'}</td></tr>` : '')
+        || '<tr><td colspan="5" style="color:var(--dim)">no stack-like components</td></tr>';
+      $('#s_viz').innerHTML = (r.viz && r.viz.length) ? r.viz.map(v => `#${v.track}: boxes ${v.boxes} (${v.rings} &gt; 0.40) &middot; sum p quinn ${v.set_quinn} / quentin ${v.set_quentin} &middot; density ${v.dens_sum}`).join('<br>') : '<span style="color:var(--dim)">no counted stack</span>';
+      $('#s_cls').textContent = Object.entries(r.classes).map(([k,v]) => k + ' ' + v).join(' · ');
+    } else {
+      kv($('#s_upd'), [['status', s.toggles.masks ? 'waiting for an update...' : 'masks off']]);
+      $('#stacks tbody').innerHTML = ''; $('#s_cls').textContent = ''; $('#s_viz').innerHTML = '';
+    }
+    resources(s.resources);
+    const rt = s.runtime;
+    kv($('#s_rt'), [['device', rt.device || '-'], ['rf-detr', rt.masker, rt.masker.startsWith('ready') ? 'ok' : (rt.masker === 'failed' ? 'bad' : 'warn')],
+      ['counter', rt.counter, rt.counter === 'ready' ? 'ok' : (rt.counter === 'failed' ? 'bad' : 'warn')], ['updates', s.updates],
+      ...(rt.error ? [['error', rt.error.slice(0,200), 'bad']] : [])]);
+  } catch (e) { /* server restarting */ }
+  setTimeout(poll, 500);
+}
+poll();
+</script>
+</body>
+</html>
