@@ -72,8 +72,9 @@ def evidence_rows(st):
     rows = []
     for v in vz:
         p = f"Stack {v['track']}: " if len(vz) > 1 else ''
-        rows += [row(p + 'CoLSR rings', f"{v['rings']} of {v['boxes']} boxes"), row(p + 'Quinn heads', v['set_quinn']),
-                 row(p + 'Quentin heads', v['set_quentin']), row(p + 'Density map', v['dens_sum'])]
+        rows += [row(p + 'CoLSR rings', f"{v['rings']} of {v['boxes']} boxes")]
+        rows += [row(p + name, val) for name, val in (('Quinn heads', v['set_quinn']), ('Quentin heads', v['set_quentin'])) if val is not None]
+        rows += [row(p + 'Density map', v['dens_sum'])]
     return rows or [row('', 'Nothing counted yet', MUTED)]
 
 
@@ -101,16 +102,102 @@ def resource_rows(st):
             row('Load average', f(load, 1), WARN if load is not None and load > 10 else TEXT)]
 
 
+def active_mask(st):
+    mk = (st.get('models') or {}).get('mask') or {}
+    return next((o for o in mk.get('options', []) if o['id'] == mk.get('active')), None)
+
+
 def runtime_rows(st):
-    rt = st.get('runtime') or {}
+    """The Models tab's 'Running now' list: the active mask model and counter, how they loaded, and any problem."""
+    rt, M = st.get('runtime') or {}, st.get('models') or {}
     m, c = str(rt.get('masker')), rt.get('counter')
+    mk, ct, act = M.get('mask') or {}, M.get('counter') or {}, active_mask(st)
     rows = [row('Device', rt.get('device') or '–'),
-            row('Segmentation', rt.get('masker') or '–', ACCENT if m.startswith('ready') else BAD if m == 'failed' else WARN),
-            row('Counter', c or '–', ACCENT if c == 'ready' else BAD if c == 'failed' else WARN),
-            row('Updates so far', st.get('updates', '–'))]
-    if rt.get('error'):
+            row('Segmentation', rt.get('masker') or '–', ACCENT if m.startswith('ready') else BAD if m == 'failed' else WARN)]
+    if act:
+        rows += [row('Mask model', act['id']), row('Resolution', f"{act['res']} px"),
+                 row('Classes', ', '.join(act['classes']) if len(act['classes']) < 4 else f"{len(act['classes'])} classes"),
+                 row('Threshold', act['tau']),
+                 row('Loaded in', f"{f(act['load_s'], 1)} s, first run {f(act['warm_s'], 1)} s")]
+    ld = next((o for o in mk.get('options', []) if o['state'] == 'loading'), None)
+    if ld:
+        rows.append(row('Loading', f"{ld['id']}, {f(ld.get('loading_s'), 0)} s so far", WARN))
+    rows += [row('Counter', c or '–', ACCENT if c == 'ready' else BAD if c == 'failed' else WARN),
+             row('Heads averaged', ct.get('label') or '–'), row('Updates so far', st.get('updates', '–'))]
+    sw = M.get('last_switch')
+    if sw:
+        rows.append(row('Last switch', f"{sw['kind']} to {sw['id']}, {sw['call_ms']:.0f} ms, {sw['ago_s']:.0f} s ago"))
+    if mk.get('error'):
+        rows.append(row('Load failed', str(mk['error'])[:200], BAD))
+    elif rt.get('error'):
         rows.append(row('Problem', str(rt['error'])[:200], BAD))
     return rows
+
+
+# ---------------------------------------------------------------------- the two selectors
+def mask_option_note(o):
+    if not o['enabled']:
+        return o['reason']
+    kinds = 'one class' if len(o['classes']) == 1 else f"{len(o['classes'])} classes"
+    bits = [f"{o['res']} px", kinds, f"threshold {o['tau']}"]
+    if o.get('deployable') is False:
+        bits.append('research checkpoint')
+    if o['state'] == 'loading':
+        bits.append('loading…')
+    elif o['state'] == 'failed':
+        bits.append('last load failed')
+    elif o.get('cached'):
+        bits.append('loaded')
+    return ', '.join(bits[:3]) + ''.join(' · ' + b for b in bits[3:])
+
+
+def mask_options(st):
+    mk = (st.get('models') or {}).get('mask') or {}
+    return [dict(optLabel=o['label'], optOk=bool(o['enabled']), optTint=TEXT if o['enabled'] else FAINT, optNote=mask_option_note(o),
+                 optNoteVisible=True, optActive=o['id'] == mk.get('active')) for o in mk.get('options', [])]
+
+
+def counter_options(st):
+    ct = (st.get('models') or {}).get('counter') or {}
+    return [dict(optLabel=o['label'], optOk=True, optTint=TEXT, optNote=', '.join(o['heads']) if len(o['heads']) < 6 else 'all six heads',
+                 optNoteVisible=True, optActive=o['id'] == ct.get('selected')) for o in ct.get('options', [])]
+
+
+def select_state(st):
+    """objectName -> the index its drop-down should show (the selection, not necessarily what is running yet)."""
+    M = st.get('models') or {}
+    mk, ct = M.get('mask') or {}, M.get('counter') or {}
+    ids = [o['id'] for o in mk.get('options', [])]
+    cids = [o['id'] for o in ct.get('options', [])]
+    return dict(selMask=ids.index(mk['selected']) if mk.get('selected') in ids else -1,
+                selCounter=cids.index(ct['selected']) if ct.get('selected') in cids else -1)
+
+
+def model_notes(st):
+    """Texts under the two drop-downs and in the footer."""
+    M = st.get('models') or {}
+    mk, ct = M.get('mask') or {}, M.get('counter') or {}
+    opts = {o['id']: o for o in mk.get('options', [])}
+    act, sel = opts.get(mk.get('active')), opts.get(mk.get('selected'))
+    ld = next((o for o in opts.values() if o['state'] == 'loading'), None)
+    if mk.get('error'):
+        note, tint = f"Could not load: {mk['error']}", BAD
+    elif ld:
+        note, tint = f"Loading {ld['id']}… {f(ld.get('loading_s'), 0)} s. {act['id'] + ' keeps running.' if act else ''}", WARN
+    elif act:
+        note, tint = f"Running {act['id']}: {mask_option_note(act)}. Loaded in {f(act['load_s'], 1)} s.", FAINT
+    else:
+        note, tint = 'Loading the first mask model…', WARN
+    short = (ct.get('label') or '').split(':')[0]
+    if ld:
+        foot, ftint = f"Loading {ld['id']}…  ·  {short}", WARN
+    elif mk.get('error'):
+        foot, ftint = f"Mask model failed to load  ·  {short}", BAD
+    else:
+        foot, ftint = (f"Masks: {act['id']}  ·  Counter: {short}" if act else 'Loading the mask model…'), MUTED
+    heads = ct.get('heads') or []
+    return dict(maskNote=note, maskNoteTint=tint, counterNote=('Averaging ' + ', '.join(heads)) if heads else '',
+                modelText=foot, modelTint=ftint)
 
 
 def sparklines(st):
@@ -151,7 +238,7 @@ def chrome(st):
         update_text = 'Counter off' if not tg.get('counter') else 'Waiting for the first count'
         update_tint = FAINT
     return dict(statusText=status_text, statusTint=status_tint, sourceName=name, sourceDetail=detail,
-                updateText=update_text, updateTint=update_tint)
+                updateText=update_text, updateTint=update_tint, **model_notes(st))
 
 
 def widget_state(st):

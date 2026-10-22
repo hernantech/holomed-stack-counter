@@ -67,6 +67,23 @@ def make_app(pl):
         pl.toggle(**{k: j[k] for k in ('counter', 'masks', 'overlay', 'instances', 'boxes', 'points', 'heat', 'minp') if k in j})
         return jsonify(ok=True)
 
+    @app.post('/api/select')
+    def select():
+        """{mask: <registry id>, counter: <counter id>}: either or both. The mask model may load in the background (returns at once)."""
+        j = request.get_json(force=True)
+        try:
+            if j.get('mask') is not None:
+                pl.set_mask_model(str(j['mask']))
+            if j.get('counter') is not None:
+                pl.set_counter(str(j['counter']))
+        except ValueError as e:
+            return jsonify(error=str(e)), 400
+        return jsonify(ok=True, switch=pl.switch)
+
+    @app.get('/api/models')
+    def models():
+        return jsonify(pl.models_state())
+
     @app.post('/api/snapshot')
     def snapshot():
         try:

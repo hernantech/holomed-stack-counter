@@ -17,6 +17,9 @@ Patches (applied by install(), only when CUDA is absent):
   - torch.cuda.max_memory_allocated / _reserved -> MPS driver memory (or 0), for live_count's eval summary.
   - live_count.LiveCounter -> MacCounter (Mac defaults, fp32 only: autocast('cuda') would silently be a no-op here).
   - live_masks.RfdetrMasker default ONNX -> the local file.
+  - MacCounter.reselect(out, heads): the counter selector. All six heads always run; a selection only changes which heads'
+    expectations are averaged (and which points / density maps are drawn), so switching is a re-read of the last result.
+    Selecting all six (the default) returns `out` untouched, i.e. bit-identical to the frozen pool v1 readout.
 CoLSR's deformable attention takes its pure-PyTorch path (multi_scale_deformable_attn_pytorch) off CUDA by itself.
 """
 import os
@@ -40,6 +43,16 @@ os.environ.setdefault('TRANSFORMERS_OFFLINE', '1')
 os.environ.setdefault('TOKENIZERS_PARALLELISM', 'false')
 os.environ.setdefault('HOLOMED_NO_VPI', '1')
 sys.path.insert(0, os.path.join(POOL, 'code'))
+
+HEADS = ['quinn_s0', 'quinn_s1', 'quinn_s2', 'quentin_last_s0', 'quentin_last_s1', 'quentin_last_s2']   # == live_count.HEADS
+# counter selector: id -> heads whose expectations are averaged. `name` is the short form used in on-video text.
+COUNTERS = [dict(id='pool_v1', label='Pool v1: Quinn x3 + Quentin-last x3 (all six)', name='pool v1 (Quinn x3 + Quentin-last x3)', heads=tuple(HEADS)),
+            dict(id='quinn_x3', label='Quinn x3', name='Quinn x3', heads=tuple(HEADS[:3])),
+            dict(id='quentin_last_x3', label='Quentin-last x3', name='Quentin-last x3', heads=tuple(HEADS[3:]))]
+COUNTERS += [dict(id=h, label=h.replace('quentin_last', 'Quentin-last').replace('quinn', 'Quinn').replace('_s', ' seed ') + ' only',
+                  name=h + ' only', heads=(h,)) for h in HEADS]
+COUNTER_BY_ID = {c['id']: c for c in COUNTERS}
+DEFAULT_COUNTER = 'pool_v1'
 
 _INSTALLED = {}
 _SINK = []  # extended run_qset outputs of the current MacCounter.count() call, in call order
@@ -161,8 +174,36 @@ def install(device='auto'):
                               round(float(b + e / 2), 1), round(float(sc), 3)]
                              for a, b, c, e, sc in zip(cx[sel], cy[sel], bw[sel], bh[sel], d[sel, 4])]
                 s['viz'] = dict(boxes=boxes, points=pts, roi=s['roi'],
-                                density=np.mean([o['dens'] for o in os_], 0).astype('float32'))
+                                density=np.mean([o['dens'] for o in os_], 0).astype('float32'),
+                                dens_heads={h['head']: o['dens'] for h, o in zip(s['heads'], os_)})   # for reselect()
             return out
+
+        def reselect(self, out, heads):
+            """The counter selector. `out` is a count() result (all six heads ran); returns a copy whose per-stack pool / pool2 /
+            count are the mean over `heads` only (same math as live_count.count: mean of the heads' e / e2, count = round(pool)),
+            and whose viz keeps only those heads' points and averages only their density maps. heads == all six -> `out`
+            itself, so the default readout is bit-identical to the frozen counter. Stacks gain 'heads_used' (names)."""
+            import numpy as np
+            heads = tuple(heads)
+            if set(heads) == set(HEADS):
+                return out
+            stacks = []
+            for s in out['stacks']:
+                if not s or s.get('skipped'):
+                    stacks.append(s)
+                    continue
+                sel = [h for h in s['heads'] if h['head'] in heads]
+                if not sel:
+                    raise ValueError(f'no head of {heads} in this result')
+                pool = float(np.mean([h['e'] for h in sel]))
+                pool2 = float(np.mean([h['e2'] for h in sel]))
+                s2 = dict(s, pool=pool, pool2=pool2, count=int(round(pool)), heads_used=[h['head'] for h in sel])
+                v = s.get('viz')
+                if v is not None:
+                    s2['viz'] = dict(v, points=[p for p in v['points'] if p['head'] in heads],
+                                     density=np.mean([v['dens_heads'][h['head']] for h in sel], 0).astype('float32'))
+                stacks.append(s2)
+            return dict(out, stacks=stacks)
 
     LC.LiveCounter = MacCounter
     LC.DEF_CKPT, LC.DEF_PAPERS = CKPT, PAPERS

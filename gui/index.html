@@ -33,6 +33,11 @@
   #toast { min-height:18px; color:var(--dim); font-size:12px; word-break:break-all; }
   a { color:#7ab8ff; }
   select { font:inherit; color:var(--fg); background:#252c37; border:1px solid var(--line); border-radius:6px; padding:2px 4px; }
+  header select.pick { padding:5px 8px; max-width:260px; }
+  header select.pick:disabled { opacity:.6; }
+  select option:disabled { color:#6b7686; }
+  .pickl { display:flex; gap:6px; align-items:center; color:var(--dim); font-size:12px; }
+  #mstat { font-size:12px; }
   .spark { margin-top:6px; } .spark canvas { width:100%; height:34px; display:block; background:#151a21; border-radius:4px; }
   .sl { display:flex; justify-content:space-between; font-size:11px; color:var(--dim); margin-bottom:2px; } .sl b { color:var(--fg); font-weight:600; }
   .legend div { margin:3px 0; color:var(--dim); font-size:12px; }
@@ -62,6 +67,11 @@
     <label class="tg">p &ge; <select id="minp"><option>0.05</option><option>0.1</option><option>0.2</option><option>0.3</option><option>0.5</option></select></label>
     <label class="tg"><input type="checkbox" id="t_heat"> Density heatmap</label>
   </div>
+  <div class="grp" title="what makes the stack masks, and which heads are averaged. Switches live; the video keeps running.">
+    <label class="pickl">Mask model <select class="pick" id="sel_mask"></select></label>
+    <label class="pickl">Counter heads <select class="pick" id="sel_counter"></select></label>
+    <span id="mstat" class="mono"></span>
+  </div>
   <div class="grp"><button id="snap">Snapshot</button></div>
   <span id="toast"></span>
 </header>
@@ -70,6 +80,8 @@
   <aside>
     <div class="card"><h2>Source</h2>
       <div class="kv mono" id="s_src"></div></div>
+    <div class="card"><h2>Models</h2>
+      <div class="kv mono" id="s_models"></div></div>
     <div class="card"><h2>Counter update</h2>
       <div class="kv mono" id="s_upd"></div></div>
     <div class="card"><h2>Stacks (latest update)</h2>
@@ -99,7 +111,7 @@
 <script>
 const $ = s => document.querySelector(s);
 const post = (u, b) => fetch(u, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(b)}).then(r => r.json());
-const kv = (el, rows) => { el.innerHTML = rows.map(([k,v,c]) => `<span>${k}</span><span class="${c||''}">${v}</span>`).join(''); };
+const kv = (el, rows) => { el.innerHTML = rows.map(([k,v,c]) => `<span style="white-space:pre">${k}</span><span class="${c||''}">${v}</span>`).join(''); };
 let curKind = null;
 
 document.querySelectorAll('#src button[data-k]').forEach(b => b.onclick = () => {
@@ -120,6 +132,37 @@ $('#snap').onclick = () => post('/api/snapshot', {}).then(j => {
   $('#toast').innerHTML = j.error ? `<span class="bad">${j.error}</span>` : `saved ${j.dir}/${j.name}_* · <a href="/out/${j.name}_overlay.jpg" target="_blank">view</a>`;
 });
 function flash(j) { $('#toast').innerHTML = j.error ? `<span class="bad">${j.error}</span>` : ''; }
+const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let pickedAt = {mask:0, counter:0};
+$('#sel_mask').onchange = e => { pickedAt.mask = Date.now(); post('/api/select', {mask:e.target.value}).then(flash); };
+$('#sel_counter').onchange = e => { pickedAt.counter = Date.now(); post('/api/select', {counter:e.target.value}).then(flash); };
+// options: [{value, text, disabled, title}]; rebuilt only when they change, so an open dropdown is not disturbed
+function fillSelect(el, opts, want, key) {
+  const sig = JSON.stringify(opts);
+  if (el.dataset.sig !== sig) { el.dataset.sig = sig; el.innerHTML = opts.map(o => `<option value="${esc(o.value)}"${o.disabled ? ' disabled' : ''} title="${esc(o.title || '')}">${esc(o.text)}</option>`).join(''); }
+  if (document.activeElement !== el && Date.now() - pickedAt[key] > 1500) el.value = want;
+}
+function models(M) {
+  if (!M) return;
+  const mk = M.mask, act = mk.options.find(o => o.id === mk.active), sel = mk.options.find(o => o.id === mk.selected);
+  const st = o => o.enabled ? (o.state === 'ready' ? '' : (o.state === 'loading' ? ' (loading)' : '')) : ' (' + o.reason.replace(/^file missing: .*/, 'not exported yet') + ')';
+  fillSelect($('#sel_mask'), mk.options.map(o => ({value:o.id, text:o.label + (o.res ? ' · ' + o.res + ' px' : '') + (o.enabled && o.deployable === false ? ' · research' : '') + st(o),
+    disabled:!o.enabled, title:o.enabled ? (o.path || '') : o.reason})), mk.selected || '', 'mask');
+  fillSelect($('#sel_counter'), M.counter.options.map(o => ({value:o.id, text:o.label, title:o.heads.join(', ')})), M.counter.selected, 'counter');
+  const loading = mk.options.find(o => o.state === 'loading');
+  $('#mstat').innerHTML = loading ? `<span class="warn">loading ${esc(loading.id)}… ${loading.loading_s ?? 0} s, still running ${esc(mk.active || 'nothing')}</span>`
+    : (mk.error ? `<span class="bad">${esc(mk.error).slice(0, 120)}</span>` : '');
+  const sw = M.last_switch;
+  kv($('#s_models'), [
+    ['mask model', act ? esc(`${act.label} (${act.id})`) : 'loading…', act ? 'ok' : 'warn'],
+    ['  resolution', act ? act.res + ' px' : '-'], ['  classes', act ? esc(act.classes.join(', ')) : '-'], ['  threshold', act ? act.tau : '-'],
+    ['  load', act && act.load_s != null ? `${act.load_s} s + first run ${act.warm_s} s` + (act.sha_ok === false ? ' · sha256 differs from the registry' : '') : '-', act && act.sha_ok === false ? 'warn' : ''],
+    ...(loading ? [['loading', `${loading.id}: ${loading.loading_s ?? 0} s so far`, 'warn']] : []),
+    ...(mk.error ? [['load error', esc(mk.error).slice(0, 200), 'bad']] : []),
+    ['cached', mk.options.filter(o => o.cached).map(o => o.id).join(', ') || '-'],
+    ['counter heads', esc(M.counter.label)], ['  averaged', esc(M.counter.heads.join(', '))],
+    ...(sw ? [['last switch', `${sw.kind} -> ${sw.id}: call ${sw.call_ms} ms, ${sw.ago_s} s ago`]] : [])]);
+}
 
 function spark(id, ts, ys, marks, col, max) {
   const c = $(id), dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
@@ -173,6 +216,7 @@ async function poll() {
     if (r) {
       const t = r.t_ms;
       kv($('#s_upd'), [['frame', r.frame], ['age', r.age_s + ' s'], ['mode', r.counter ? 'counter' : 'masks only'],
+        ['mask model', r.mask_model], ['counter heads', r.counter_heads],
         ['ms / update', t.total], ['rate', r.rate_hz + ' Hz'], ['rf-detr', (t.rf_pre + t.rf_infer + t.rf_post).toFixed(0) + ' ms'],
         ['counter', ((t.cnt_total) ?? '-') + ' ms'], ['instances', r.n_inst]]);
       const real = r.stacks.filter(x => !x.skipped), skipped = r.stacks.filter(x => x.skipped);
@@ -181,12 +225,13 @@ async function poll() {
         return `<tr><td>#${x.track}</td><td class="big">${x.shown ?? '?'}</td><td>${x.pool == null ? '-' : x.pool.toFixed(2)}</td><td>${x.rings ?? '-'}</td><td>${fl}</td></tr>`;
       }).join('') + (skipped.length ? `<tr><td colspan="5" style="color:var(--dim)">${skipped.length} ${r.counter ? 'non-stack component(s) (fewer than 2 ring handles)' : 'stack-like component(s), counter off'}</td></tr>` : '')
         || '<tr><td colspan="5" style="color:var(--dim)">no stack-like components</td></tr>';
-      $('#s_viz').innerHTML = (r.viz && r.viz.length) ? r.viz.map(v => `#${v.track}: boxes ${v.boxes} (${v.rings} &gt; 0.40) &middot; sum p quinn ${v.set_quinn} / quentin ${v.set_quentin} &middot; density ${v.dens_sum}`).join('<br>') : '<span style="color:var(--dim)">no counted stack</span>';
+      $('#s_viz').innerHTML = (r.viz && r.viz.length) ? r.viz.map(v => `#${v.track}: boxes ${v.boxes} (${v.rings} &gt; 0.40) &middot; sum p ${[v.set_quinn != null ? 'quinn ' + v.set_quinn : '', v.set_quentin != null ? 'quentin ' + v.set_quentin : ''].filter(Boolean).join(' / ')} &middot; density ${v.dens_sum}`).join('<br>') : '<span style="color:var(--dim)">no counted stack</span>';
       $('#s_cls').textContent = Object.entries(r.classes).map(([k,v]) => k + ' ' + v).join(' · ');
     } else {
       kv($('#s_upd'), [['status', s.toggles.masks ? 'waiting for an update...' : 'masks off']]);
       $('#stacks tbody').innerHTML = ''; $('#s_cls').textContent = ''; $('#s_viz').innerHTML = '';
     }
+    models(s.models);
     resources(s.resources);
     const rt = s.runtime;
     kv($('#s_rt'), [['device', rt.device || '-'], ['rf-detr', rt.masker, rt.masker.startsWith('ready') ? 'ok' : (rt.masker === 'failed' ? 'bad' : 'warn')],

@@ -42,7 +42,8 @@ QML_IMPORT_MAJOR_VERSION = 1
 TOGGLES = dict(tgCounter='counter', tgMasks='masks', tgInstances='instances', tgOverlay='overlay', tgBoxes='boxes',
                tgPoints='points', tgHeat='heat')
 CHIPS = tuple(f'pChip{i}' for i in range(len(V.MINP)))
-OBJECTS = (*TOGGLES, *CHIPS, 'segCam102', 'segCam129', 'segFile', 'fileMenu', 'miVideo', 'miFolder', 'miPath', 'btnSnap', 'pathField',
+SELECTS = ('selMask', 'selCounter')
+OBJECTS = (*TOGGLES, *CHIPS, *SELECTS, 'segCam102', 'segCam129', 'segFile', 'fileMenu', 'miVideo', 'miFolder', 'miPath', 'btnSnap', 'pathField',
            'pathDlg', 'fileDlg', 'folderDlg', 'scSnap', 'scCam1', 'scCam2', 'frame', 'spCpu', 'spRam', 'spMcpu', 'spGpu')
 
 
@@ -191,10 +192,13 @@ class Backend(QObject):
         self._latest, self._pending, self._lock = None, False, threading.Lock()
         kv = ('label', 'value', 'tint')
         stk = ('number', 'numberTint', 'title', 'detail', 'note', 'noteTint', 'noteBg', 'noteVisible', 'ringCount', 'ringTint')
+        opt = ('optLabel', 'optOk', 'optTint', 'optNote', 'optNoteVisible', 'optActive')
         self._models = dict(update=RowsModel(kv, self), evidence=RowsModel(kv, self), resources=RowsModel(kv, self),
-                            runtime=RowsModel(kv, self), stacks=RowsModel(stk, self))
+                            runtime=RowsModel(kv, self), stacks=RowsModel(stk, self), mask=RowsModel(opt, self),
+                            counter=RowsModel(opt, self))
         self._c = dict(statusText='', statusTint=V.FAINT, sourceName='', sourceDetail='', updateText='', updateTint=V.FAINT,
-                       emptyNote='', classesNote='')
+                       emptyNote='', classesNote='', maskNote='', maskNoteTint=V.FAINT, counterNote='', modelText='', modelTint=V.MUTED)
+        self._ids = dict(selMask=[], selCounter=[])                  # drop-down index -> id, from the last state
         self.frameReady.connect(self._deliver)                       # emitted from the publisher thread -> queued to this one
         self.pl = P.Pipeline(args, frame_cb=self._on_frame)
         if args.source.startswith('file:'):
@@ -222,6 +226,12 @@ class Backend(QObject):
     @Property(QObject, constant=True)
     def stacksModel(self): return self._models['stacks']
 
+    @Property(QObject, constant=True)
+    def maskOptions(self): return self._models['mask']
+
+    @Property(QObject, constant=True)
+    def counterOptions(self): return self._models['counter']
+
     # header / footer / notes: plain strings and colours, re-read by the QML whenever chromeChanged fires
     statusText = Property(str, lambda s: s._c['statusText'], notify=chromeChanged)
     statusTint = Property(str, lambda s: s._c['statusTint'], notify=chromeChanged)
@@ -229,6 +239,11 @@ class Backend(QObject):
     sourceDetail = Property(str, lambda s: s._c['sourceDetail'], notify=chromeChanged)
     updateText = Property(str, lambda s: s._c['updateText'], notify=chromeChanged)
     updateTint = Property(str, lambda s: s._c['updateTint'], notify=chromeChanged)
+    maskNote = Property(str, lambda s: s._c['maskNote'], notify=chromeChanged)
+    maskNoteTint = Property(str, lambda s: s._c['maskNoteTint'], notify=chromeChanged)
+    counterNote = Property(str, lambda s: s._c['counterNote'], notify=chromeChanged)
+    modelText = Property(str, lambda s: s._c['modelText'], notify=chromeChanged)
+    modelTint = Property(str, lambda s: s._c['modelTint'], notify=chromeChanged)
     emptyNote = Property(str, lambda s: s._c['emptyNote'], notify=chromeChanged)
     classesNote = Property(str, lambda s: s._c['classesNote'], notify=chromeChanged)
     emptyVisible = Property(bool, lambda s: bool(s._c['emptyNote']), notify=chromeChanged)
@@ -267,12 +282,20 @@ class Backend(QObject):
             self._models['resources'].setRows(V.resource_rows(st))
             self._models['runtime'].setRows(V.runtime_rows(st))
             self._models['stacks'].setRows(V.stack_rows(st))
+            self._models['mask'].setRows(V.mask_options(st))
+            self._models['counter'].setRows(V.counter_options(st))
+            M = st.get('models') or {}
+            self._ids = dict(selMask=[o['id'] for o in (M.get('mask') or {}).get('options', [])],
+                             selCounter=[o['id'] for o in (M.get('counter') or {}).get('options', [])])
             chrome = dict(V.chrome(st), emptyNote=V.empty_note(st), classesNote=V.classes_note(st))
             if chrome != self._c:
                 self._c = chrome
                 self.chromeChanged.emit()
             for name, label, value, ts, ys, marks, colour, fmax in V.sparklines(st):
                 self._w[name].setSeries(label, value, ts, ys, marks, colour, fmax)
+            for name, want in V.select_state(st).items():           # the drop-downs show the selection (a failed load reverts it)
+                if want >= 0 and self._w[name].property('currentIndex') != want:
+                    self._w[name].setProperty('currentIndex', want)
             for name, want in V.widget_state(st).items():           # the controls show what the pipeline really is
                 prop = 'checked' if name in TOGGLES else 'active'
                 if self._w[name].property(prop) != want:
@@ -304,6 +327,8 @@ class Backend(QObject):
         on('pathField', 'accepted()', lambda *_: QMetaObject.invokeMethod(w['pathDlg'], 'accept'))
         on('btnSnap', 'clicked()', lambda *_: self.snapshot())
         on('scSnap', 'activated()', lambda *_: self.snapshot())
+        on('selMask', 'activated(int)', lambda i, *_: self.pick('mask', i))
+        on('selCounter', 'activated(int)', lambda i, *_: self.pick('counter', i))
         for i, name in enumerate(CHIPS):
             on(name, 'clicked()', lambda *_, v=V.MINP[i]: self.setMinP(float(v)))
         for name, key in TOGGLES.items():
@@ -329,6 +354,18 @@ class Backend(QObject):
 
     def loadUrl(self, url):
         self.loadPath(url.toLocalFile())
+
+    def pick(self, which, index):
+        """A drop-down row was chosen: switch the mask model / the counter heads. A mask model may load in the background."""
+        ids = self._ids['selMask' if which == 'mask' else 'selCounter']
+        if not 0 <= index < len(ids):
+            return
+        try:
+            (self.pl.set_mask_model if which == 'mask' else self.pl.set_counter)(ids[index])
+            self._say('')
+        except ValueError as e:
+            self._say(str(e))
+        self._poll()
 
     def toggle(self, name, value):
         self.pl.toggle(**{name: value})

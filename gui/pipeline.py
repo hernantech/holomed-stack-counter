@@ -17,6 +17,11 @@ import sources as S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAC = os.path.dirname(HERE)
+for _p in (HERE, MAC):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+import macshim  # noqa: E402  (paths + the counter table; the heavy install() happens in the worker)
+import modelzoo  # noqa: E402
 OUT = os.path.join(os.path.dirname(MAC), 'out', 'gui')
 BG = 1                       # layer background value (any pixel != BG is overlay)
 PALETTE = [(255, 150, 40), (200, 210, 110), (230, 110, 170), (150, 220, 150), (255, 200, 150), (170, 170, 170), (200, 120, 80), (180, 230, 200)]
@@ -69,7 +74,7 @@ def heat_patch(v):
 
 
 def summarize_viz(track, v):
-    mean = lambda xs: round(float(np.mean(xs)), 2) if xs else None
+    mean = lambda xs: round(float(np.mean(xs)), 2) if xs else None      # None: that family of heads is not in the selected counter
     return dict(track=track, boxes=len(v['boxes']), rings=sum(b[4] > RING_T for b in v['boxes']),
                 set_quinn=mean([h['set'] for h in v['points'] if h['head'].startswith('quinn')]),
                 set_quentin=mean([h['set'] for h in v['points'] if h['head'].startswith('quentin')]),
@@ -92,8 +97,14 @@ class Result:
 def add_args(ap):
     """Pipeline options shared by the web app (app.py) and the Qt app (qt_app.py)."""
     ap.add_argument('--source', default='cam102', help='cam102 | cam129 | file:<video or frames dir> | none')
-    ap.add_argument('--no-counter', dest='counter', action='store_false', help='start with the counter off (RF-DETR masks only)')
-    ap.add_argument('--classes', default='forcep,forcep_stack,fork,retractor,scalpel,suction,tweezer')
+    ap.add_argument('--no-counter', dest='counter', action='store_false', help='start with the counter off (masks only)')
+    ap.add_argument('--classes', default='forcep,forcep_stack,fork,retractor,scalpel,suction,tweezer',
+                    help='classes grouped into stacks for the 7-class default model (registry models group their own classes)')
+    ap.add_argument('--mask-model', default=modelzoo.DEFAULT_ID, help='segmenter for the stack masks: an id from the registry (switchable at runtime)')
+    ap.add_argument('--counter', dest='counter_heads', default=macshim.DEFAULT_COUNTER, choices=[c['id'] for c in macshim.COUNTERS],
+                    help='which heads are averaged: pool_v1 (all six), quinn_x3, quentin_last_x3 or one head (switchable at runtime)')
+    ap.add_argument('--registry', default=modelzoo.REGISTRY, help='mask-model registry json (see modelzoo.py)')
+    ap.add_argument('--mask-cache', type=int, default=3, help='loaded mask models kept in memory (switching back to one is instant)')
     ap.add_argument('--min-rings', type=int, default=2)
     ap.add_argument('--min-area', type=int, default=4000)
     ap.add_argument('--n', type=int, default=9, help='causal median over the last N unoccluded updates (pre-registered 9)')
@@ -114,6 +125,19 @@ class Pipeline:
         self.counter_on, self.masks_on, self.overlay_on, self.inst_on = a.counter, True, True, True
         self.boxes_on, self.points_on, self.heat_on, self.minp = True, True, False, 0.2
         self.rt = dict(masker='loading', counter='off' if not a.counter else 'pending', device=None, error=None, load_s={})
+        self.counter_sel = a.counter_heads                           # which heads are averaged (macshim.COUNTERS id)
+        self.entries, reg_problem = modelzoo.load_registry(a.registry, self.classes)
+        if reg_problem:
+            self.rt['error'] = reg_problem
+            S.log(reg_problem)
+        bad = [e for e in self.entries if e['id'] == a.mask_model and not e['enabled']]
+        if a.mask_model not in {e['id'] for e in self.entries} or bad:
+            raise SystemExit(f"--mask-model {a.mask_model}: " + (bad[0]['reason'] if bad else
+                             'unknown; options: ' + ', '.join(e['id'] + ('' if e['enabled'] else ' (disabled)') for e in self.entries)))
+        self.mm = modelzoo.MaskerManager(self.entries, threads=4, cache=a.mask_cache, on_activate=self._mask_activated, log=S.log)
+        self.mm.select(a.mask_model)                                 # starts loading once macshim is installed (the loader waits on mm.gate)
+        self.switch = None                                           # the last selector change: what, how long it took
+        self._raw, self._tl = None, threading.RLock()                # the last counter result before the selection; guards self.tracks
         self.tracks, self.track_gen = [], None
         self.rate, self.n_updates = [], 0
         self.stop = threading.Event()
@@ -121,7 +145,7 @@ class Pipeline:
         self.jpeg, self.jpeg_id, self.cv = None, 0, threading.Condition()
         self.stream_ts = []
         self.last_snapshot = None
-        self.LF = self.LM = self.lc = self.masker = None
+        self.LF = self.LM = self.lc = None
         os.makedirs(OUT, exist_ok=True)
         self.marks = []                     # [t_start, t_end | None, counter?] of each update, in resmon time (s since monitor start)
         self.mon = None
@@ -193,6 +217,40 @@ class Pipeline:
         if minp is not None:
             self.minp = round(min(1.0, max(0.0, float(minp))), 2)
 
+    def set_mask_model(self, mid):
+        """Switch the segmenter. A cached model is active at once; otherwise it loads in the background while the old one keeps
+        running (see modelzoo.MaskerManager). Raises ValueError for an unknown / disabled id."""
+        t0 = time.perf_counter()
+        self.mm.select(mid)
+        self.switch = dict(kind='mask', id=mid, call_ms=round((time.perf_counter() - t0) * 1000, 1), t=time.time())
+
+    def _mask_activated(self, mid):
+        """The manager made `mid` the running segmenter: its counts must not mix with the old model's."""
+        e = self.mm.entries[mid]
+        inf = self.mm.info[mid]
+        self.rt['masker'] = 'ready (' + ','.join(p.replace('ExecutionProvider', '') for p in getattr(self.mm.masker, 'providers', [])) + ')'
+        self.rt['load_s']['masker'] = inf['load_s']
+        self.rt['error'] = None
+        self._raw = None
+        self.bump()                                   # tracks and median history reset; the in-flight update is dropped
+        S.log(f"mask model -> {mid} ({e['res']} px, {','.join(e['classes'])}, tau {e['tau']})")
+
+    def set_counter(self, cid):
+        """Switch which heads are averaged. All six always run, so this is a re-read: the last counter result is re-derived
+        for the new selection at once, with fresh tracks and median history (the in-flight update is dropped)."""
+        if cid not in macshim.COUNTER_BY_ID:
+            raise ValueError(f'unknown counter {cid!r}; options: ' + ', '.join(macshim.COUNTER_BY_ID))
+        t0 = time.perf_counter()
+        if cid != self.counter_sel:
+            self.counter_sel = cid
+            self.gen += 1
+            self.result = None
+            try:
+                self._rederive()
+            except Exception as e:
+                S.log(f'counter re-derive failed: {e!r}')
+        self.switch = dict(kind='counter', id=cid, call_ms=round((time.perf_counter() - t0) * 1000, 1), t=time.time())
+
     def shutdown(self):
         """Stop everything; returns the resource summary (or None)."""
         self.stop.set()
@@ -212,10 +270,8 @@ class Pipeline:
         import live_masks as LM
         self.LC, self.LF, self.LM = LC, LF, LM
         self.rt['device'] = dev
-        self.masker = LM.RfdetrMasker()
-        self.rt['masker'] = 'ready (' + ','.join(p.replace('ExecutionProvider', '') for p in self.masker.providers) + ')'
-        self.rt['load_s']['masker'] = round(time.time() - t0, 1)
-        S.log(f'RF-DETR {self.masker.providers}, torch device {dev}, {time.time() - t0:.1f} s')
+        self.mm.gate.set()                            # macshim is installed: the loader may now build maskers (the default one included)
+        S.log(f'torch device {dev}, imports {time.time() - t0:.1f} s; mask model {self.mm.desired} loading')
 
     def _load_counter(self):
         self.rt['counter'] = 'loading'
@@ -242,7 +298,7 @@ class Pipeline:
         last = None
         while not self.stop.is_set():
             src, gen = self.src, self.gen
-            if src is None or not self.masks_on:
+            if src is None or not self.masks_on or self.mm.masker is None:
                 time.sleep(0.1); continue
             frame, seq, _ = src.latest()
             if frame is None or last == (id(src), seq):
@@ -268,58 +324,105 @@ class Pipeline:
             while rest > 0 and not self.stop.is_set() and gen == self.gen:
                 time.sleep(min(rest, 0.1)); rest -= 0.1
 
+    def _reset_tracks(self, gen, ep):
+        self.tracks, self.track_gen, self.rate = [], (gen, ep), []   # camera switched / counter toggled / file looped / selector changed
+        self.LF.Track.nid = 0
+
     def _update(self, src, gen, bgr, seq):
         LF, LM, a = self.LF, self.LM, self.a
         T0 = time.perf_counter()
+        masker, mask_id = self.mm.masker, self.mm.active          # fixed for this update: a switch mid-update drops it (gen changes)
         counter = self.counter_on and self.lc is not None
         ep = getattr(src, 'epoch', 0)
-        if (gen, ep) != self.track_gen:
-            self.tracks, self.track_gen, self.rate = [], (gen, ep), []   # camera switched / counter toggled / file looped
-            LF.Track.nid = 0
         tm = {}
-        inst, trf = self.masker(bgr)
+        inst, trf = masker(bgr)
         tm.update(trf)
         t = time.perf_counter()
-        comps = LM.stack_components(inst, self.classes, a.min_area)
+        comps = LM.stack_components(inst, tuple(self.mm.entries[mask_id]['group']), a.min_area)
         tm['group'] = time.perf_counter() - t
-        recs, vizs = [], []
+        res = trs = gates = None
         if counter and comps:
             t = time.perf_counter()
-            trs = LF.match(self.tracks, comps)
-            gates = [tr.gate(bgr, c) for tr, c in zip(trs, comps)]
+            with self._tl:
+                if (gen, ep) != self.track_gen:
+                    self._reset_tracks(gen, ep)
+                trs = LF.match(self.tracks, comps)
+                gates = [tr.gate(bgr, c) for tr, c in zip(trs, comps)]
             tm['gate'] = time.perf_counter() - t
-            res = self.lc.count(bgr, comps, a.min_rings)
-            tm.update({f'cnt_{k}': v for k, v in res['t'].items()})
-            for tr, c, (g, crop), s in zip(trs, comps, gates, res['stacks']):
-                if s and s.get('skipped'):
-                    recs.append((dict(track=tr.id, skipped=True, rings=s['rings'], roi=s['roi'], area=s['area'], pool=float('nan'),
-                                      shown=None, occluded=False), c))
-                    continue
-                pool = s['pool'] if s else float('nan')
-                shown = tr.update(pool, g, crop, c, a.n) if s else tr.shown
-                recs.append((dict(track=tr.id, pool=round(pool, 3), count_raw=s['count'] if s else None, shown=shown,
-                                  rings=s.get('rings') if s else None, n_hist=len(tr.hist), roi=s['roi'] if s else [0, 0, 0, 0],
-                                  area=int(c.sum()), **g, heads=[round(h['e'], 3) for h in s['heads']] if s else None), c))
-                if s and s.get('viz') is not None:
-                    vizs.append((tr.id, s['viz']))
+            raw = self.lc.count(bgr, comps, a.min_rings)            # all six heads, always
+            tm.update({f'cnt_{k}': v for k, v in raw['t'].items()})
+            if gen != self.gen:
+                return                                       # source / toggle / selector changed while this update ran: drop it
+            res = self.lc.reselect(raw, macshim.COUNTER_BY_ID[self.counter_sel]['heads'])
+            tm_raw = dict(tm, total=time.perf_counter() - T0)
+            self._raw = dict(src=src, ep=ep, bgr=bgr, seq=seq, inst=inst, comps=comps, raw=raw, tm=tm_raw, T0=T0, mask_id=mask_id)
+        else:
+            with self._tl:
+                if (gen, ep) != self.track_gen:
+                    self._reset_tracks(gen, ep)
+        ctx = dict(src_label=src.label, seq=seq, bgr=bgr, inst=inst, comps=comps, tm=tm, T0=T0, mask_id=mask_id)
+        self._finish(ctx, gen, counter, res, trs, gates)
+
+    def _rederive(self):
+        """Counter selector, instant path: rebuild the result from the last counter output (all six heads) for the new selection.
+        Fresh tracks (so the median history starts over); no model runs. Does nothing if there is no usable last result."""
+        r = self._raw
+        src = self.src
+        if (r is None or src is None or r['src'] is not src or r['mask_id'] != self.mm.active
+                or not (self.counter_on and self.masks_on and self.lc is not None)):
+            return
+        gen, ep = self.gen, getattr(src, 'epoch', 0)
+        with self._tl:
+            self._reset_tracks(gen, ep)
+            trs = self.LF.match(self.tracks, r['comps'])
+            gates = [tr.gate(r['bgr'], c) for tr, c in zip(trs, r['comps'])]
+            res = self.lc.reselect(r['raw'], macshim.COUNTER_BY_ID[self.counter_sel]['heads'])
+            ctx = dict(src_label=src.label, seq=r['seq'], bgr=r['bgr'], inst=r['inst'], comps=r['comps'], tm=dict(r['tm']), T0=r['T0'],
+                       mask_id=r['mask_id'], total=r['tm'].get('total'))
+            self._finish(ctx, gen, True, res, trs, gates, count_rate=False)
+
+    def _finish(self, ctx, gen, counter, res, trs, gates, count_rate=True):
+        """Tracks + occlusion gate + median -> the Result shown on the video and in the panels."""
+        a, tm, comps, inst, bgr = self.a, ctx['tm'], ctx['comps'], ctx['inst'], ctx['bgr']
+        mask_id, seq, src_label = ctx['mask_id'], ctx['seq'], ctx['src_label']
+        sel = macshim.COUNTER_BY_ID[self.counter_sel]
+        recs, vizs = [], []
+        if res is not None:
+            with self._tl:
+                for tr, c, (g, crop), s in zip(trs, comps, gates, res['stacks']):
+                    if s and s.get('skipped'):
+                        recs.append((dict(track=tr.id, skipped=True, rings=s['rings'], roi=s['roi'], area=s['area'], pool=float('nan'),
+                                          shown=None, occluded=False), c))
+                        continue
+                    pool = s['pool'] if s else float('nan')
+                    shown = tr.update(pool, g, crop, c, a.n) if s else tr.shown
+                    recs.append((dict(track=tr.id, pool=round(pool, 3), count_raw=s['count'] if s else None, shown=shown,
+                                      rings=s.get('rings') if s else None, n_hist=len(tr.hist), roi=s['roi'] if s else [0, 0, 0, 0],
+                                      area=int(c.sum()), **g, heads=[round(h['e'], 3) for h in s['heads']] if s else None,
+                                      heads_used=s.get('heads_used') or [h['head'] for h in s['heads']] if s else None), c))
+                    if s and s.get('viz') is not None:
+                        vizs.append((tr.id, s['viz']))
         else:
             recs = [(dict(track=0, skipped=True, rings=None, roi=[0, 0, 0, 0], area=int(c.sum()), pool=float('nan'),
                           shown=None, occluded=False), c) for c in comps]
-        tm['total'] = time.perf_counter() - T0
+        tm['total'] = ctx['total'] if ctx.get('total') is not None else time.perf_counter() - ctx['T0']
         now = time.time()
-        self.rate = (self.rate + [now])[-20:]
+        if count_rate:
+            self.rate = (self.rate + [now])[-20:]
         hz = (len(self.rate) - 1) / (self.rate[-1] - self.rate[0]) if len(self.rate) > 1 else 0.0
         names = sorted({d['name'] for d in inst})
-        tag = f'{src.label.split()[0]}#{seq}'
-        line = dict(ts=round(now, 3), source=src.label, seq=seq, frame=tag, counter=counter, n_inst=len(inst),
+        tag = f'{src_label.split()[0]}#{seq}'
+        line = dict(ts=round(now, 3), source=src_label, seq=seq, frame=tag, counter=counter, n_inst=len(inst),
+                    mask_model=mask_id, counter_heads=self.counter_sel,
                     classes={c: sum(d['name'] == c for d in inst) for c in names}, stacks=[r for r, _ in recs],
                     t_ms={k: round(v * 1000, 1) for k, v in tm.items()}, rate_hz=round(hz, 3))
+        tail = '' if mask_id == modelzoo.DEFAULT_ID else f' | mask {mask_id}'
         if counter:
-            head = [f"pool v1 (Quinn x3 + Quentin-last x3) fp32 {self.rt['device']} | {src.label}",
+            head = [f"{sel['name']} fp32 {self.rt['device']} | {src_label}{tail}",
                     f"{tag} | {sum(not r.get('skipped') for r, _ in recs)} stacks | {tm['total'] * 1000:.0f} ms/update | "
                     f"{hz:.2f} Hz | median of last {a.n} unoccluded"]
         else:
-            head = [f"RF-DETR seg-medium masks only (counter off) | {src.label}",
+            head = [f"RF-DETR seg-medium masks only (counter off) | {src_label}{tail}",
                     f"{tag} | {len(inst)} instances, {len(comps)} stack-like comps | {tm['total'] * 1000:.0f} ms/update | {hz:.2f} Hz"]
         inst_c = []
         for d in inst:
@@ -327,7 +430,7 @@ class Pipeline:
                 continue
             cs, _ = cv2.findContours(d['mask'].astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             inst_c.append((d['name'], d['score'], d['class_id'], d['xyxy'], cs))
-        r = Result(gen, line, recs, head, inst_c, src.label, seq, vizs)
+        r = Result(gen, line, recs, head, inst_c, src_label, seq, vizs)
         for rec, c in recs:                                  # a count tag per counted stack (drawn by the Qt front end)
             if not rec.get('skipped') and counter:
                 x, y, w, h = cv2.boundingRect(c)
@@ -337,11 +440,12 @@ class Pipeline:
         if gen != self.gen:
             return                                       # source/toggle changed while this update ran: drop it
         self.result = r
-        self.n_updates += 1
-        if self.n_updates <= 3 or self.n_updates % 10 == 0:
-            S.log(f"update {self.n_updates} {tag} {len(inst)} inst, " +
-                  ' | '.join(f"#{x['track']} {x['pool']:.2f}->{x['shown']}{' OCC' if x['occluded'] else ''}"
-                             for x, _ in recs if not x.get('skipped')) + f" | {tm['total'] * 1000:.0f} ms {hz:.2f} Hz")
+        if count_rate:
+            self.n_updates += 1
+            if self.n_updates <= 3 or self.n_updates % 10 == 0:
+                S.log(f"update {self.n_updates} {tag} {len(inst)} inst, " +
+                      ' | '.join(f"#{x['track']} {x['pool']:.2f}->{x['shown']}{' OCC' if x['occluded'] else ''}"
+                                 for x, _ in recs if not x.get('skipped')) + f" | {tm['total'] * 1000:.0f} ms {hz:.2f} Hz")
 
     def layer_key(self):
         return (self.inst_on, self.boxes_on, self.points_on, self.minp)
@@ -386,8 +490,11 @@ class Pipeline:
             for (tr, v), sm in zip(r.viz, r.vsum) if not self.a.clean_overlay else ():
                 x0, y0, x1, y1 = v['roi']
                 org = (int(min(max(5, x0), S.W - 620)), int(max(60, y0 - 10)) + 78)   # right under the stack's label (live_feed.overlay)
-                put_segs(base, org, [(f'#{tr} sum p: ', (255, 255, 255)), (f"quinn {sm['set_quinn']:.1f}", QUINN), (' / ', (255, 255, 255)),
-                                     (f"quentin {sm['set_quentin']:.1f}", QUENTIN), (f"   dens {sm['dens_sum']:.1f}", (255, 255, 255))])
+                fam = [(f'{n} {sm[k]:.1f}', c) for n, k, c in (('quinn', 'set_quinn', QUINN), ('quentin', 'set_quentin', QUENTIN)) if sm[k] is not None]
+                segs = [(f'#{tr} sum p: ', (255, 255, 255))]
+                for i, f_ in enumerate(fam):
+                    segs += ([(' / ', (255, 255, 255))] if i else []) + [f_]
+                put_segs(base, org, segs + [(f"   dens {sm['dens_sum']:.1f}", (255, 255, 255))])
         if self.a.clean_overlay:                                        # outlines only; text is drawn by the Qt front end
             for rec, m in r.recs:
                 cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -491,13 +598,33 @@ class Pipeline:
                   toggles=dict(counter=self.counter_on, masks=self.masks_on, overlay=self.overlay_on, instances=self.inst_on,
                                boxes=self.boxes_on, points=self.points_on, heat=self.heat_on, minp=self.minp),
                   runtime=self.rt, stream_fps=round(sfps, 1), updates=self.n_updates, result=None,
-                  last_snapshot=self.last_snapshot)
+                  models=self.models_state(), last_snapshot=self.last_snapshot)
         if r is not None and r.gen == self.gen:
             L = r.line
             st['result'] = dict(age_s=round(time.monotonic() - r.t, 1), frame=L['frame'], counter=L['counter'], n_inst=L['n_inst'],
-                                classes=L['classes'], t_ms=L['t_ms'], rate_hz=L['rate_hz'], stacks=L['stacks'], viz=r.vsum)
+                                classes=L['classes'], t_ms=L['t_ms'], rate_hz=L['rate_hz'], stacks=L['stacks'], viz=r.vsum,
+                                mask_model=L['mask_model'], counter_heads=L['counter_heads'])
         st['resources'] = self.resources()
         return clean(st)
+
+    def models_state(self):
+        """Both selectors: the options (with enabled / reason / load state), what is selected, what is running."""
+        m = self.mm.snapshot()
+        cs = macshim.COUNTER_BY_ID[self.counter_sel]
+        sw = self.switch
+        return dict(mask=m, counter=dict(selected=self.counter_sel, label=cs['label'], heads=list(cs['heads']),
+                                         options=[dict(id=c['id'], label=c['label'], heads=list(c['heads'])) for c in macshim.COUNTERS]),
+                    last_switch=dict(sw, ago_s=round(time.time() - sw['t'], 1)) if sw else None)
+
+    def models_meta(self):
+        """The active models as data for the snapshot json."""
+        m = self.mm.snapshot()
+        act = next((o for o in m['options'] if o['id'] == m['active']), None)
+        cs = macshim.COUNTER_BY_ID[self.counter_sel]
+        return dict(mask=dict(id=m['active'], label=act and act['label'], res=act and act['res'], classes=act and act['classes'],
+                              tau=act and act['tau'], path=act and act['path'], sha256=act and act['sha256'], load_s=act and act['load_s'],
+                              selected=m['selected'], loading=m['loading'], error=m['error']),
+                    counter=dict(id=cs['id'], label=cs['label'], heads=list(cs['heads'])))
 
     def resources(self, n=120):
         """Latest resmon sample + the last n samples as columns + the update marks inside that window."""
@@ -523,6 +650,7 @@ class Pipeline:
                     overlay_shown=im is not frame, result_age_s=round(time.monotonic() - r.t, 2) if r else None,
                     toggles=dict(counter=self.counter_on, instances=self.inst_on, boxes=self.boxes_on, points=self.points_on,
                                  heat=self.heat_on, minp=self.minp),
+                    models=self.models_meta(),
                     resources=dict(summary=self.mon.summary(), latest=self.mon.latest()) if self.mon else None,
                     update=r.line if r and r.gen == self.gen else None,
                     viz=[dict(track=t, roi=v['roi'], boxes=v['boxes'], points=v['points'],

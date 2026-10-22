@@ -96,6 +96,7 @@ ApplicationWindow {
             Text { text: backend.sourceName; color: Theme.text; font.pixelSize: 13 }
             Text { text: backend.sourceDetail; color: Theme.faint; font.pixelSize: 13 }
             Item { Layout.fillWidth: true }
+            Text { text: backend.modelText; color: backend.modelTint; font.pixelSize: 13; elide: Text.ElideRight; Layout.maximumWidth: 460 }
             Text { text: backend.toast; color: Theme.muted; font.pixelSize: 13; elide: Text.ElideMiddle; Layout.maximumWidth: 420 }
             Text { text: backend.updateText; color: backend.updateTint; font.pixelSize: 13 }
         }
@@ -129,6 +130,7 @@ ApplicationWindow {
                 background: Rectangle { color: "transparent"; Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.line } }
                 TabBtn { objectName: "tabCount"; text: "Count" }
                 TabBtn { objectName: "tabLayers"; text: "Layers" }
+                TabBtn { objectName: "tabModels"; text: "Models" }
                 TabBtn { objectName: "tabSystem"; text: "System" }
             }
 
@@ -239,6 +241,44 @@ ApplicationWindow {
                     }
                 }
 
+                // ---------------------------------------------------------------- Models
+                ScrollView {
+                    id: modelsPage
+                    clip: true
+                    contentWidth: availableWidth
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    ColumnLayout {
+                        width: modelsPage.availableWidth
+                        spacing: 24
+                        Item { Layout.preferredHeight: 0 }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Heading { text: "Mask model" }
+                            Text { text: "Finds the instruments that are grouped into stacks. Switching keeps the video running."; color: Theme.muted; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            Select { objectName: "selMask"; Layout.fillWidth: true; model: backend.maskOptions }
+                            Text { text: backend.maskNote; color: backend.maskNoteTint; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Heading { text: "Counter heads" }
+                            Text { text: "Which of the six heads are averaged. All six always run, so switching is instant."; color: Theme.muted; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            Select { objectName: "selCounter"; Layout.fillWidth: true; model: backend.counterOptions }
+                            Text { text: backend.counterNote; color: Theme.faint; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                        }
+                        Divider {}
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Heading { text: "Running now" }
+                            KV { model: backend.runtimeModel }
+                        }
+                        Item { Layout.preferredHeight: 8 }
+                    }
+                }
+
                 // ---------------------------------------------------------------- System
                 ScrollView {
                     id: systemPage
@@ -265,12 +305,6 @@ ApplicationWindow {
                             SparklineItem { objectName: "spMcpu"; Layout.fillWidth: true; Layout.preferredHeight: 56 }
                             SparklineItem { objectName: "spGpu"; Layout.fillWidth: true; Layout.preferredHeight: 56 }
                             Text { text: "A line marks each time a count started."; color: Theme.faint; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap }
-                        }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 10
-                            Heading { text: "Models" }
-                            KV { model: backend.runtimeModel }
                         }
                         Item { Layout.preferredHeight: 8 }
                     }

@@ -1,5 +1,6 @@
 singleton Theme 1.0 Theme.qml
 Seg 1.0 Seg.qml
+Select 1.0 Select.qml
 Chip 1.0 Chip.qml
 Btn 1.0 Btn.qml
 Toggle 1.0 Toggle.qml
