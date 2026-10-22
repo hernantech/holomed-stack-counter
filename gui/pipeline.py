@@ -136,7 +136,7 @@ class Pipeline:
                              'unknown; options: ' + ', '.join(e['id'] + ('' if e['enabled'] else ' (disabled)') for e in self.entries)))
         self.mm = modelzoo.MaskerManager(self.entries, threads=4, cache=a.mask_cache, on_activate=self._mask_activated, log=S.log)
         self.mm.select(a.mask_model)                                 # starts loading once macshim is installed (the loader waits on mm.gate)
-        self.switch = None                                           # the last selector change: what, how long it took
+        self.switch, self._sw_t0 = None, 0.0                         # the last selector change: what, how long it took
         self._raw, self._tl = None, threading.RLock()                # the last counter result before the selection; guards self.tracks
         self.tracks, self.track_gen = [], None
         self.rate, self.n_updates = [], 0
@@ -220,9 +220,14 @@ class Pipeline:
     def set_mask_model(self, mid):
         """Switch the segmenter. A cached model is active at once; otherwise it loads in the background while the old one keeps
         running (see modelzoo.MaskerManager). Raises ValueError for an unknown / disabled id."""
-        t0 = time.perf_counter()
-        self.mm.select(mid)
-        self.switch = dict(kind='mask', id=mid, call_ms=round((time.perf_counter() - t0) * 1000, 1), t=time.time())
+        prev, self._sw_t0 = self.switch, time.perf_counter()
+        self.switch = dict(kind='mask', id=mid, call_ms=None, active_ms=None, t=time.time())   # _mask_activated fills active_ms
+        try:
+            self.mm.select(mid)
+        except ValueError:
+            self.switch = prev
+            raise
+        self.switch['call_ms'] = round((time.perf_counter() - self._sw_t0) * 1000, 1)
 
     def _mask_activated(self, mid):
         """The manager made `mid` the running segmenter: its counts must not mix with the old model's."""
@@ -230,7 +235,9 @@ class Pipeline:
         inf = self.mm.info[mid]
         self.rt['masker'] = 'ready (' + ','.join(p.replace('ExecutionProvider', '') for p in getattr(self.mm.masker, 'providers', [])) + ')'
         self.rt['load_s']['masker'] = inf['load_s']
-        self.rt['error'] = None
+        sw = self.switch
+        if sw and sw['kind'] == 'mask' and sw['id'] == mid and sw['active_ms'] is None:
+            sw['active_ms'] = round((time.perf_counter() - self._sw_t0) * 1000, 1)
         self._raw = None
         self.bump()                                   # tracks and median history reset; the in-flight update is dropped
         S.log(f"mask model -> {mid} ({e['res']} px, {','.join(e['classes'])}, tau {e['tau']})")
@@ -249,7 +256,8 @@ class Pipeline:
                 self._rederive()
             except Exception as e:
                 S.log(f'counter re-derive failed: {e!r}')
-        self.switch = dict(kind='counter', id=cid, call_ms=round((time.perf_counter() - t0) * 1000, 1), t=time.time())
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            self.switch = dict(kind='counter', id=cid, call_ms=ms, active_ms=ms, t=time.time())
 
     def shutdown(self):
         """Stop everything; returns the resource summary (or None)."""
@@ -613,7 +621,7 @@ class Pipeline:
         cs = macshim.COUNTER_BY_ID[self.counter_sel]
         sw = self.switch
         return dict(mask=m, counter=dict(selected=self.counter_sel, label=cs['label'], heads=list(cs['heads']),
-                                         options=[dict(id=c['id'], label=c['label'], heads=list(c['heads'])) for c in macshim.COUNTERS]),
+                                         options=[dict(id=c['id'], label=c['label'], short=c['short'], heads=list(c['heads'])) for c in macshim.COUNTERS]),
                     last_switch=dict(sw, ago_s=round(time.time() - sw['t'], 1)) if sw else None)
 
     def models_meta(self):

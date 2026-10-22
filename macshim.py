@@ -45,12 +45,13 @@ os.environ.setdefault('HOLOMED_NO_VPI', '1')
 sys.path.insert(0, os.path.join(POOL, 'code'))
 
 HEADS = ['quinn_s0', 'quinn_s1', 'quinn_s2', 'quentin_last_s0', 'quentin_last_s1', 'quentin_last_s2']   # == live_count.HEADS
-# counter selector: id -> heads whose expectations are averaged. `name` is the short form used in on-video text.
-COUNTERS = [dict(id='pool_v1', label='Pool v1: Quinn x3 + Quentin-last x3 (all six)', name='pool v1 (Quinn x3 + Quentin-last x3)', heads=tuple(HEADS)),
-            dict(id='quinn_x3', label='Quinn x3', name='Quinn x3', heads=tuple(HEADS[:3])),
-            dict(id='quentin_last_x3', label='Quentin-last x3', name='Quentin-last x3', heads=tuple(HEADS[3:]))]
-COUNTERS += [dict(id=h, label=h.replace('quentin_last', 'Quentin-last').replace('quinn', 'Quinn').replace('_s', ' seed ') + ' only',
-                  name=h + ' only', heads=(h,)) for h in HEADS]
+# counter selector: id -> heads whose expectations are averaged. `name` is the wording used in the on-video text, `short` in footers.
+COUNTERS = [dict(id='pool_v1', label='Pool v1 (Quinn x3 + Quentin-last x3)', short='Pool v1', name='pool v1 (Quinn x3 + Quentin-last x3)', heads=tuple(HEADS)),
+            dict(id='quinn_x3', label='Quinn x3', short='Quinn x3', name='Quinn x3', heads=tuple(HEADS[:3])),
+            dict(id='quentin_last_x3', label='Quentin-last x3', short='Quentin-last x3', name='Quentin-last x3', heads=tuple(HEADS[3:]))]
+for _h in HEADS:
+    _n = _h.replace('quentin_last', 'Quentin-last').replace('quinn', 'Quinn').replace('_s', ' seed ')
+    COUNTERS.append(dict(id=_h, label=_n + ' only', short=_n, name=_h + ' only', heads=(_h,)))
 COUNTER_BY_ID = {c['id']: c for c in COUNTERS}
 DEFAULT_COUNTER = 'pool_v1'
 

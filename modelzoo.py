@@ -36,7 +36,7 @@ _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 # ---------------------------------------------------------------------- registry
 def default_entry(group=ALL7):
-    return dict(id=DEFAULT_ID, label='RF-DETR seg-medium, 7 classes, 432 px', path=macshim.ONNX, res=432, classes=list(ALL7),
+    return dict(id=DEFAULT_ID, label='RF-DETR seg-medium, 7 classes', path=macshim.ONNX, res=432, classes=list(ALL7),
                 cls_cols=list(range(7)), tau=0.5, kind='legacy', deployable=True, sha256=None, group=list(group),
                 note='the live default', source='built in')
 
@@ -82,8 +82,9 @@ def load_registry(path=REGISTRY, group7=ALL7):
                             note='', source='built in'))
     for e in entries:
         e['enabled'], e['reason'] = True, ''
-        if e['kind'] == 'pipeline' or e['id'].lower().startswith('z1'):
-            e['enabled'], e['reason'] = False, 'not yet supported (two-model zoom + crop pipeline)'
+        if e['kind'] not in ('onnx', 'legacy') or e['id'].lower().startswith('z1'):
+            e['enabled'], e['reason'] = False, 'not yet supported (two-model zoom + crop pipeline)' if e['id'].lower().startswith('z1') \
+                else f"not yet supported (kind {e['kind']!r}, not a single ONNX)"
         elif not e['path'] or not os.path.isfile(e['path']):
             e['enabled'], e['reason'] = False, 'file missing: ' + (e['path'] or '(no path in the registry)')
         elif e['res'] <= 0:

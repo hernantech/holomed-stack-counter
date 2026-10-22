@@ -33,7 +33,7 @@
   #toast { min-height:18px; color:var(--dim); font-size:12px; word-break:break-all; }
   a { color:#7ab8ff; }
   select { font:inherit; color:var(--fg); background:#252c37; border:1px solid var(--line); border-radius:6px; padding:2px 4px; }
-  header select.pick { padding:5px 8px; max-width:260px; }
+  header select.pick { padding:5px 8px; max-width:330px; }
   header select.pick:disabled { opacity:.6; }
   select option:disabled { color:#6b7686; }
   .pickl { display:flex; gap:6px; align-items:center; color:var(--dim); font-size:12px; }
@@ -161,7 +161,7 @@ function models(M) {
     ...(mk.error ? [['load error', esc(mk.error).slice(0, 200), 'bad']] : []),
     ['cached', mk.options.filter(o => o.cached).map(o => o.id).join(', ') || '-'],
     ['counter heads', esc(M.counter.label)], ['  averaged', esc(M.counter.heads.join(', '))],
-    ...(sw ? [['last switch', `${sw.kind} -> ${sw.id}: call ${sw.call_ms} ms, ${sw.ago_s} s ago`]] : [])]);
+    ...(sw ? [['last switch', `${sw.kind} -> ${sw.id}: ` + (sw.active_ms != null ? `active after ${sw.active_ms} ms` : 'loading…') + `, ${sw.ago_s} s ago`]] : [])]);
 }
 
 function spark(id, ts, ys, marks, col, max) {

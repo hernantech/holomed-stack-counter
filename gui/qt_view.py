@@ -126,7 +126,8 @@ def runtime_rows(st):
              row('Heads averaged', ct.get('label') or '–'), row('Updates so far', st.get('updates', '–'))]
     sw = M.get('last_switch')
     if sw:
-        rows.append(row('Last switch', f"{sw['kind']} to {sw['id']}, {sw['call_ms']:.0f} ms, {sw['ago_s']:.0f} s ago"))
+        took = 'loading…' if sw.get('active_ms') is None else f"active after {sw['active_ms']:.0f} ms"
+        rows.append(row('Last switch', f"{sw['kind']} to {sw['id']}, {took}, {sw['ago_s']:.0f} s ago"))
     if mk.get('error'):
         rows.append(row('Load failed', str(mk['error'])[:200], BAD))
     elif rt.get('error'):
@@ -135,25 +136,28 @@ def runtime_rows(st):
 
 
 # ---------------------------------------------------------------------- the two selectors
-def mask_option_note(o):
+def mask_option_note(o, active=False):
+    """One line under a mask model: why it is disabled, or its resolution, classes, threshold and load state."""
     if not o['enabled']:
-        return o['reason']
-    kinds = 'one class' if len(o['classes']) == 1 else f"{len(o['classes'])} classes"
-    bits = [f"{o['res']} px", kinds, f"threshold {o['tau']}"]
+        r = o['reason']
+        if r.startswith('file missing: '):
+            r = 'Not exported yet: …/' + '/'.join(r[len('file missing: '):].split('/')[-2:])
+        return r[0].upper() + r[1:]
+    bits = [f"{o['res']} px", 'one class' if len(o['classes']) == 1 else f"{len(o['classes'])} classes", f"threshold {o['tau']}"]
     if o.get('deployable') is False:
         bits.append('research checkpoint')
     if o['state'] == 'loading':
         bits.append('loading…')
     elif o['state'] == 'failed':
         bits.append('last load failed')
-    elif o.get('cached'):
-        bits.append('loaded')
+    elif o.get('cached') and not active:
+        bits.append('loaded, switches at once')
     return ', '.join(bits[:3]) + ''.join(' · ' + b for b in bits[3:])
 
 
 def mask_options(st):
     mk = (st.get('models') or {}).get('mask') or {}
-    return [dict(optLabel=o['label'], optOk=bool(o['enabled']), optTint=TEXT if o['enabled'] else FAINT, optNote=mask_option_note(o),
+    return [dict(optLabel=o['label'], optOk=bool(o['enabled']), optTint=TEXT if o['enabled'] else FAINT, optNote=mask_option_note(o, o['id'] == mk.get('active')),
                  optNoteVisible=True, optActive=o['id'] == mk.get('active')) for o in mk.get('options', [])]
 
 
@@ -181,14 +185,14 @@ def model_notes(st):
     act, sel = opts.get(mk.get('active')), opts.get(mk.get('selected'))
     ld = next((o for o in opts.values() if o['state'] == 'loading'), None)
     if mk.get('error'):
-        note, tint = f"Could not load: {mk['error']}", BAD
+        note, tint = f"Could not load: {str(mk['error'])[:160]}", BAD
     elif ld:
         note, tint = f"Loading {ld['id']}… {f(ld.get('loading_s'), 0)} s. {act['id'] + ' keeps running.' if act else ''}", WARN
     elif act:
-        note, tint = f"Running {act['id']}: {mask_option_note(act)}. Loaded in {f(act['load_s'], 1)} s.", FAINT
+        note, tint = f"Running {act['id']}: {mask_option_note(act, True)}. Loaded in {f(act['load_s'], 1)} s.", FAINT
     else:
         note, tint = 'Loading the first mask model…', WARN
-    short = (ct.get('label') or '').split(':')[0]
+    short = next((o.get('short') for o in ct.get('options', []) if o['id'] == ct.get('selected')), '') or ''
     if ld:
         foot, ftint = f"Loading {ld['id']}…  ·  {short}", WARN
     elif mk.get('error'):
