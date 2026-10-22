@@ -250,12 +250,13 @@ class Pipeline:
         t0 = time.perf_counter()
         if cid != self.counter_sel:
             self.counter_sel = cid
-            self.gen += 1
-            self.result = None
-            try:
-                self._rederive()
-            except Exception as e:
-                S.log(f'counter re-derive failed: {e!r}')
+            if self.counter_on and self.lc is not None:         # counter off / not loaded yet: nothing to re-read, nothing to reset
+                self.gen += 1
+                self.result = None
+                try:
+                    self._rederive()
+                except Exception as e:
+                    S.log(f'counter re-derive failed: {e!r}')
             ms = round((time.perf_counter() - t0) * 1000, 1)
             self.switch = dict(kind='counter', id=cid, call_ms=ms, active_ms=ms, t=time.time())
 

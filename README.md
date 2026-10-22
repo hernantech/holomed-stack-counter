@@ -14,7 +14,9 @@ and weights as the Mayo eval and the Orin deploy.
 | `data/cf_root/` | Mayo reference tables (6 heads) for the parity check |
 | `mac/macshim.py` | points the deploy code at the above and patches its CUDA-only calls (see its docstring) |
 | `mac/qq`, `mac/qq.py` | the CLI |
-| `mac/gui/` | live viewer for the two PTZ cameras on the AGX's LAN |
+| `mac/gui/` | live viewer for the two PTZ cameras on the AGX's LAN (web + Qt), with the mask-model and counter selectors |
+| `mac/modelzoo.py` | mask-model registry, per-model ONNX masker and lazy loader |
+| `top_model_serving/` | the class-agnostic RF-DETR seg-medium ONNX exports + `registry.json` (written by the export job) |
 | `out/` | results |
 
 Env: conda `colsr-mac`: py3.9, torch 2.2.1, transformers 4.39.1, timm 0.9.16, opencv 4.9, numpy 1.26.4 (the
@@ -42,6 +44,23 @@ python mac/resmon.py --pid PID      # profile any running process tree (Ctrl-C p
 - **Apple GPU:** utilisation and memory, read from `ioreg` without sudo.
 
 Power, temperatures and ANE / media-engine activity would need `sudo powermetrics` and aren't measured.
+
+## Selecting the mask model and the counter (`mac/gui`)
+
+Both GUIs have two selectors that switch at runtime, and CLI flags for the starting choice (`--mask-model ID`, `--counter ID`):
+
+- **Mask model**: the segmenter whose masks are grouped into stacks. `seg7_432` (default, RF-DETR seg-medium, 7 classes, 432 px,
+  conf 0.5, the frozen `RfdetrMasker`) plus whatever `deployment/top_model_serving/registry.json` lists: the class-agnostic seg-medium
+  exports (one class `instrument`, 864 px, K1 at 1296 px, tau 0.385). Files that are missing show as disabled with the reason; Z1
+  (a two-model pipeline) shows as not yet supported. `modelzoo.py` holds the registry, `OnnxMasker` (per-model resolution / classes /
+  logit columns / threshold, so the frozen file's `HOLOMED_RES` / `HOLOMED_CLASSES` globals are not used) and a lazy loader that keeps
+  the last 3 models (`--mask-cache`).
+- **Counter heads**: `pool_v1` (all six, default, bit-identical to before), `quinn_x3`, `quentin_last_x3`, or one of the six heads.
+  All six heads always run; a selection only changes which expectations are averaged (`MacCounter.reselect` in `macshim.py`).
+
+Switching resets the tracks and the median history. A counter switch re-derives the last count at once (about 0.2 s, no model runs).
+A cached mask model is active at once; an uncached one loads on a background thread while the old one and the video keep running, then
+the new one takes over and the next update is its first. Details, API and numbers: `gui/README.md`.
 
 ## Parity with Mayo: PASS (CPU fp32, 2026-10-14)
 

@@ -8,14 +8,17 @@ Two front ends on one backend (`pipeline.py`, `sources.py`): a **Qt/QML desktop 
 ```bash
 ~/work/holomed/deployment/mac/gui/run_qt.sh                          # cam .102
 ~/work/holomed/deployment/mac/gui/run_qt.sh --source cam129          # or file:<video or frames dir>, or none
+~/work/holomed/deployment/mac/gui/run_qt.sh --mask-model t1s_all --counter quinn_x3     # start on another mask model / counter
 ~/work/holomed/deployment/mac/gui/run_qt.sh --grab out.png --grab-after 40   # save a screenshot of the window, then quit
 ```
 
 - **Layout.** A slim header (Wide view / Zoom / File segments, live status, Counter switch, Snapshot), the video, and a side
-  panel with three tabs separated by hairlines instead of boxed cards: **Count** (the number, a ring per counted instrument, one
+  panel with four tabs separated by hairlines instead of boxed cards: **Count** (the number, a ring per counted instrument, one
   plain-language state such as "Obstructed, holding the last count", last update, what the counter used), **Layers** (each overlay
-  with its colour key and a switch, plus the point-confidence chips) and **System** (resources, four 2-minute plots, models).
-  A footer shows the source and how old the count is. File opens a menu: Open video, Open folder of frames, Open path.
+  with its colour key and a switch, plus the point-confidence chips), **Models** (the two drop-downs, see below, and what is
+  running now) and **System** (resources, four 2-minute plots).
+  A footer shows the source, the running mask model and counter heads (amber while a model loads, red if a load failed) and how
+  old the count is. File opens a menu: Open video, Open folder of frames, Open path.
   Shortcuts: Ctrl+1, Ctrl+2 (cameras), Ctrl+S (snapshot).
 - **Look.** Graphite neutrals, warm white text, one accent (scrub teal) used only for live / selected / on. One family
   (Avenir Next, set once in Python), sentence case, no all-caps labels and no monospace. Colours are in `qml/Theme.qml`
@@ -32,7 +35,9 @@ Two front ends on one backend (`pipeline.py`, `sources.py`): a **Qt/QML desktop 
     `triggered`, `accepted`, shortcuts) and keeps `checked` / `active` in sync with the pipeline.
   The pipeline hands frames and labels to `Backend._on_frame` (no JPEG round trip); at most one delivery is in flight, so a
   slow UI never builds a backlog.
-- `qml/`: `main.qml`, `Seg`, `Chip`, `Btn`, `Toggle`, `TabBtn`, `KV`, `Divider`, `Heading`, `LayerRow`, `Theme`.
+- `qml/`: `main.qml`, `Seg`, `Select` (the drop-down: a `ComboBox` whose rows, colours and notes are model roles from Python), `Chip`,
+  `Btn`, `Toggle`, `TabBtn`, `KV`, `Divider`, `Heading`, `LayerRow`, `Theme`. `Backend.bind()` connects each drop-down's
+  `activated(int)` to `Backend.pick`, and `_poll` sets its `currentIndex` from the pipeline (so a failed load reverts it).
 - Env: `pip install PySide6-Essentials "numpy==1.26.4"` in `colsr-mac` (PySide6 6.10.3, Qt 6.10.3; the Basic Quick Controls
   style is used because the native macOS style ignores custom colours). Closing the window or Ctrl-C quits cleanly in about
   a second: ffmpeg killed, the forwards it added cancelled, resource summary printed.
@@ -49,13 +54,55 @@ with the pool v1 counter overlaid. View only: it sends no PTZ, zoom, focus or se
 ~/work/holomed/deployment/mac/gui/run_gui.sh --source cam129
 ~/work/holomed/deployment/mac/gui/run_gui.sh --source file:/path/clip.mp4   # or a frames folder; --source none
 ~/work/holomed/deployment/mac/gui/run_gui.sh --no-open --port 8766 --no-counter
+~/work/holomed/deployment/mac/gui/run_gui.sh --mask-model k1_r1296_L2 --counter quentin_last_x3
 ```
 
 Ctrl-C quits: it kills ffmpeg and cancels the ssh forwards it added. The shared ssh master `~/.ssh/agx-102.sock` is never closed.
-Flags: `--torch-threads 6` (counter CPU threads), `--stream-w 1280`, `--stream-fps 15`, `--min-area 4000`, `--min-rings 2`, `--n 9`.
+Flags: `--torch-threads 6` (counter CPU threads), `--stream-w 1280`, `--stream-fps 15`, `--min-area 4000`, `--min-rings 2`, `--n 9`,
+`--mask-model ID` (default `seg7_432`), `--counter ID` (default `pool_v1`), `--registry PATH`, `--mask-cache 3`. An unknown or disabled
+`--mask-model` exits with the reason (and the list of options).
 Pacing: `--mask-period 2` (min seconds between RF-DETR-only updates when the counter is off; RF-DETR back to back would hold
 about 4 cores) and `--count-period 0` (min seconds between counter updates; 0 = back to back, freshest overlay; set e.g. 3
 to leave idle gaps and cut CPU). Turning "RF-DETR masks" off stops all model work (feed only, about 0.7 core).
+
+## Mask-model and counter selectors
+
+Two selectors, in the web header (**Mask model**, **Counter heads**, an amber "loading ..." note next to them, plus a Models card in
+the side panel) and in the Qt Models tab (plus the footer). They switch at runtime, with the video running.
+
+**Mask model** (`modelzoo.py`): the segmenter that makes the stack masks. Options come from `deployment/top_model_serving/registry.json`
+(a list, or `{"models": [...]}`; per entry `id, label, path` (relative to the registry), `res, classes, tau, deployable, sha256`, optional
+`cls_cols`, `kind`) next to the built-in `seg7_432`:
+
+| id | what | res | classes | threshold |
+|---|---|---|---|---|
+| `seg7_432` (default) | RF-DETR seg-medium, the frozen `RfdetrMasker` (`macshim.ONNX`) | 432 | 7 | 0.5 |
+| registry entries | class-agnostic RF-DETR seg-medium exports, `OnnxMasker` (one class `instrument` = logit column 0, column 1 = no-object is dropped) | 864, K1 1296 | 1 | tau 0.385 |
+| `z1*` | a two-model zoom + crop pipeline: listed, disabled, "not yet supported" | | | |
+
+A file that is not there is listed disabled with the reason ("file missing: ..."); a model not marked `deployable` is selectable and
+tagged "research". Grouping uses each model's own classes (`instrument` for the 1-class models; `--classes` only applies to
+`seg7_432`). If the registry carries a `sha256` it is checked at load and a mismatch is shown, not fatal.
+Loading: `select` returns at once; a loader thread builds the ONNX session and runs one warm-up frame (state `loading`, with the
+seconds so far); the old model and the counts keep running until the new one is ready, then it takes over and the tracks and median
+history reset (the in-flight update is dropped, so counts from two models are never mixed). The last 3 models stay loaded, so
+switching back is instant. A failed load (bad file) reverts the drop-down to the running model and shows the error.
+
+**Counter heads** (`macshim.COUNTERS`, `MacCounter.reselect`): `pool_v1` (all six, the default and bit-identical to the frozen
+readout), `quinn_x3`, `quentin_last_x3`, or one head (`quinn_s0` ... `quentin_last_s2`). All six heads always run (one CoLSR
+forward, about 1.8 s for the heads); the selection is which expectations are averaged: pool = mean of the chosen `e`, count =
+round(pool). The CoLSR boxes stay, the points drawn are the chosen heads', the density map is the mean of the chosen heads' maps.
+Switching **re-derives the last counter result at once** (fresh tracks and median history, so the new reading is the first of a new
+history); the next updates use the new selection.
+
+Both are in `/api/state` (`models`: options with enabled / reason / state / load times, selected, running, `last_switch`; the
+result says which models made it) and in the snapshot json (`models`, and `update.mask_model` / `update.counter_heads`).
+
+```bash
+curl -s -X POST localhost:8765/api/select -H 'Content-Type: application/json' -d '{"mask":"t1s_all"}'
+curl -s -X POST localhost:8765/api/select -H 'Content-Type: application/json' -d '{"counter":"quinn_x3"}'   # either or both
+curl -s localhost:8765/api/models
+```
 
 ## What it does
 
@@ -98,8 +145,9 @@ to leave idle gaps and cut CPU). Turning "RF-DETR masks" off stops all model wor
 
 ## Files
 
-`app.py` (Flask server + CLI), `pipeline.py` (worker, overlay layers, MJPEG publisher, snapshot), `sources.py` (tunnel,
-ffmpeg and file sources), `index.html` (the page), `run_gui.sh` (env + launch).
+`app.py` (Flask server + CLI), `pipeline.py` (worker, overlay layers, MJPEG publisher, snapshot, the selectors' state), `sources.py`
+(tunnel, ffmpeg and file sources), `index.html` (the page), `run_gui.sh` (env + launch); one level up `../modelzoo.py` (mask-model
+registry, masker, loader) and `../macshim.py` (counter table + `reselect`).
 
 ## Notes
 
