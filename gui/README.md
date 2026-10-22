@@ -95,6 +95,18 @@ round(pool). The CoLSR boxes stay, the points drawn are the chosen heads', the d
 Switching **re-derives the last counter result at once** (fresh tracks and median history, so the new reading is the first of a new
 history); the next updates use the new selection.
 
+Measured on 2026-10-22 with the Mac heavily loaded (load average 20 to 50, torch 4 threads, ORT 4 threads), frame 0868 (13 stack):
+
+| | result |
+|---|---|
+| default parity (`seg7_432` + `pool_v1`) | 13, raw 13.268, heads 13.040 / 14.004 / 12.832 / 13.226 / 13.829 / 12.676: identical to the unmodified `mac/gui` |
+| generic `OnnxMasker` on the 7-class file vs the frozen `RfdetrMasker` | same 9 instances, same raw 13.268 |
+| counter switch | 0.18 to 0.38 s (web API, new reading already in `/api/state`); Qt click 0.19 to 0.25 s. Single heads read their own `e`; `quinn_x3` 13.292, `quentin_last_x3` 13.243 |
+| mask switch, model cached | 0.1 to 2 ms (the next update is the first with the new masks) |
+| mask switch, first load | `t1s_all` (864 px): session 0.3 to 0.6 s + warm-up run 5 to 10 s; K1 (1296 px): session 0.4 s + warm-up 41 s while loaded. The video ran at 11 to 13 fps through the load (13 before), and the old model kept counting |
+| first update with the new masks | one dropped in-flight update + one full update (about 11 s each on this machine) |
+| mask inference (masks only part of an update) | `seg7_432` 0.6 to 0.9 s, `t1s_all` 3.6 to 5.2 s, K1 13 s (loaded machine) |
+
 Both are in `/api/state` (`models`: options with enabled / reason / state / load times, selected, running, `last_switch`; the
 result says which models made it) and in the snapshot json (`models`, and `update.mask_model` / `update.counter_heads`).
 
