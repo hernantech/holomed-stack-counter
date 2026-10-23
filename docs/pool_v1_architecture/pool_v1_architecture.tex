@@ -1,0 +1,342 @@
+% Pool v1 stack counter (Quinn x3 + Quentin-last x3): architecture overview.
+% Build: latexmk -pdf pool_v1_architecture.tex
+\documentclass[11pt]{article}
+\usepackage[letterpaper,left=0.85in,right=0.85in,top=0.7in,bottom=0.8in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[default,semibold]{sourcesanspro}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,backgrounds}
+\usepackage[most]{tcolorbox}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{float}
+\captionsetup{font=small,labelfont=bf}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+\setlist{itemsep=0.15em,topsep=0.2em}
+
+% ------------------------------------------------------------------ palette (muted)
+\definecolor{frozenfill}{HTML}{DCE7F3}
+\definecolor{frozendraw}{HTML}{4A6C8F}
+\definecolor{trainfill}{HTML}{F7E0CC}
+\definecolor{traindraw}{HTML}{B0622A}
+\definecolor{procfill}{HTML}{E2ECDA}
+\definecolor{procdraw}{HTML}{5E7F4F}
+\definecolor{datadraw}{HTML}{7A7A7A}
+\definecolor{arrowc}{HTML}{4D4D4D}
+\definecolor{ink}{HTML}{1F2A36}
+\definecolor{greyfill}{HTML}{E6E6E6}
+
+\tikzset{
+  base/.style={font=\sffamily\small, >={Stealth[length=2.2mm,width=1.8mm]}},
+  box/.style={rectangle, rounded corners=2pt, draw, line width=0.6pt, align=center,
+              inner sep=3pt, minimum height=8mm,
+              execute at begin node={\hyphenpenalty=10000\exhyphenpenalty=10000}},
+  data/.style={box, draw=datadraw, fill=white},
+  frozen/.style={box, draw=frozendraw, fill=frozenfill},
+  trained/.style={box, draw=traindraw, fill=trainfill},
+  proc/.style={box, draw=procdraw, fill=procfill},
+  grp/.style={rectangle, rounded corners=4pt, line width=0.9pt, inner sep=5pt},
+  arr/.style={->, draw=arrowc, line width=0.8pt},
+  note/.style={font=\sffamily\footnotesize, text=black!60},
+}
+
+% legend swatch: \swatch{border}{fill}
+\newcommand{\swatch}[2]{{\setlength{\fboxsep}{0pt}\setlength{\fboxrule}{0.6pt}%
+  \raisebox{-0.05em}{\fcolorbox{#1}{#2}{\rule{0pt}{0.7em}\rule{1.4em}{0pt}}}}}
+
+\newtcolorbox{panel}[2][]{enhanced, colback=#2!40!white, colframe=#2!70!black,
+  boxrule=0.6pt, arc=2pt, left=6pt, right=6pt, top=4pt, bottom=4pt,
+  fonttitle=\sffamily\bfseries\small, coltitle=black, colbacktitle=#2!90!white, #1}
+
+\begin{document}
+
+% ======================================================================= page 1
+{\LARGE\bfseries\color{ink} How the pool v1 stack counter works}\par\vspace{0.2em}
+{\large Quinn\,\texttimes\,3 + Quentin-last\,\texttimes\,3 \quad·\quad counting ring-handled instruments in a stack}\par
+\vspace{0.1em}{\small\color{black!60} Counter of record, frozen 2026-10-14. Written from the code in
+\texttt{deployment/quinn\_quentin\_pool\_v1/}.}
+
+\vspace{0.3em}
+The counter takes one camera frame and one stack of ring-handled instruments (forceps, hemostats), and says how many
+instruments are in the stack. A published detector, \textbf{CoLSR}, used frozen, knows what a ring handle looks like.
+A classic image-processing map, the \textbf{orientation field}, shows where long parallel shanks run. Six small trained
+networks, the \textbf{QSet heads}, read both; their six answers are averaged (Figure~\ref{fig:pipeline}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[base]
+  % ---------------- inputs
+  \node[data, text width=6.2cm] (frame) at (-1.7,0) {\textbf{Camera frame}\\ resized to 1920\,\texttimes\,1080};
+  \node[data, text width=3.8cm] (mask) at (5.6,0) {\textbf{Stack mask}\\ which pixels are one stack};
+
+  % ---------------- branch A: CoLSR (frozen)
+  \node[font=\sffamily\small\bfseries, text=frozendraw!80!black] (aT) at (-4.6,-1.4) {A.\ CoLSR detector (frozen)};
+  \node[frozen, text width=2.5cm, minimum height=1.25cm] (swin) at (-6.15,-2.3) {\textbf{Swin-B}\\ reads the image};
+  \node[frozen, text width=2.6cm, minimum height=1.25cm] (bert) at (-3.1,-2.3)
+       {\textbf{BERT} reads the phrase \emph{``circular scissor handle .''}};
+  \node[frozen, text width=5.6cm, anchor=north] (enc) at ($(swin.south -| aT)+(0,-0.4)$)
+       {\textbf{Encoder}, 6 layers: mixes image and text};
+  \node[frozen, text width=5.6cm, below=4mm of enc] (dec)
+       {\textbf{Decoder}, 6 layers: 900 queries,\\ each a box + score for one ring handle};
+  \draw[arr] (swin.south) -- (swin.south |- enc.north);
+  \draw[arr] (bert.south) -- (bert.south |- enc.north);
+  \draw[arr] (enc) -- (dec);
+  \begin{scope}[on background layer]
+    \node[grp, draw=frozendraw, fill=frozenfill!35, fit=(aT)(swin)(bert)(enc)(dec)] (gA) {};
+  \end{scope}
+
+  % ---------------- branch B: orientation field (plain image processing)
+  \node[font=\sffamily\small\bfseries, text=procdraw!80!black, text width=3.6cm, align=center] (bT) at (1.0,-1.4)
+       {B.\ Orientation field};
+  \node[proc, text width=3.4cm, minimum height=1.25cm] (st) at (1.0,-2.3)
+       {\textbf{Structure tensor} on the Lab image};
+  \node[proc, text width=3.4cm, below=4mm of st] (ch)
+       {\textbf{6 channels}: stripe direction (2), edge energy, steel mask, lightness, stack mask};
+  \draw[arr] (st) -- (ch);
+  \begin{scope}[on background layer]
+    \node[grp, draw=procdraw, fill=procfill!35, fit=(bT)(st)(ch)(st |- dec.south)] (gB) {};
+  \end{scope}
+
+  % ---------------- ROI
+  \node[proc, text width=3.8cm, minimum height=1.25cm] (roi) at (5.6,-2.3)
+       {\textbf{Stack ROI}: a square around the mask, side = 1.15\,\texttimes\,longest side + 16\,px};
+  \draw[arr] (mask) -- (roi);
+
+  % ---------------- inputs -> branches
+  \draw[arr] (frame.south -| gA.north) -- (gA.north);
+  \draw[arr] (frame.south -| gB.north) -- (gB.north);
+
+  % ---------------- crop bar
+  \node[proc, minimum width=15.5cm, anchor=north] (cropbar) at ($(0,0 |- gA.south)+(0,-0.5)$)
+       {\textbf{Crop everything to the stack ROI} (roi\_align) \quad·\quad squeeze the CoLSR maps with a fixed PCA};
+  \draw[arr] (gA.south) -- (gA.south |- cropbar.north);
+  \draw[arr] (gB.south) -- (gB.south |- cropbar.north);
+  \draw[arr] (roi.south) -- (roi.south |- cropbar.north) node[midway, right, note] {where to crop};
+
+  % ---------------- crops / tokens
+  \node[data, text width=4.4cm, minimum height=1.45cm, anchor=north west] (d1) at ($(cropbar.south west)+(0,-0.4)$)
+       {\textbf{Query tokens}\\ CoLSR queries inside the ROI, all 6 decoder layers};
+  \node[data, text width=4.4cm, minimum height=1.45cm, anchor=north] (d2) at (0,0 |- d1.north)
+       {\textbf{Feature crops}\\ 1/4: 32 ch \quad 1/8: 4\,\texttimes\,64 ch\\ 1/16: 4\,\texttimes\,96 ch};
+  \node[data, text width=4.4cm, minimum height=1.45cm, anchor=north east] (d3) at (cropbar.east |- d1.north)
+       {\textbf{Field crop}\\ 6 channels, 384\,\texttimes\,384 px};
+  \foreach \n in {d1,d2,d3} \draw[arr] (cropbar.south -| \n.north) -- (\n.north);
+
+  % ---------------- six heads (trained)
+  \node[font=\sffamily\small\bfseries, text=traindraw!80!black, anchor=north] (hT) at ($(d2.south)+(0,-0.6)$)
+       {Six QSet heads (trained by us; 8.5--8.9\,M parameters each)};
+  \foreach \i/\x/\nm/\sd in {1/-6.25/Quinn/seed 0, 2/-3.75/Quinn/seed 1, 3/-1.25/Quinn/seed 2,
+                             4/1.25/Quentin-last/seed 0, 5/3.75/Quentin-last/seed 1, 6/6.25/Quentin-last/seed 2}
+    \node[trained, text width=1.95cm, minimum height=1.05cm, anchor=north] (h\i) at ($(\x,0 |- hT.south)+(0,-0.15)$) {\textbf{\nm}\\ \sd};
+  \node[note, anchor=north] (hN) at ($(0,0 |- h1.south)+(0,-0.1)$)
+       {each head: count probabilities $\rightarrow$ one estimate (expectation over its top-3 counts)};
+  \begin{scope}[on background layer]
+    \node[grp, draw=traindraw, fill=trainfill!35, fit=(hT)(h1)(h6)(hN)] (gH) {};
+  \end{scope}
+  \foreach \n in {d1,d2,d3} \draw[arr] (\n.south) -- (\n.south |- gH.north);
+
+  % ---------------- pool + temporal filter + output
+  \node[proc, text width=4.2cm, minimum height=1.25cm, anchor=north] (avg) at ($(gH.south -| d1)+(0,-0.55)$)
+       {\textbf{Average} the six\\ estimates, then round};
+  \node[proc, text width=4.6cm, minimum height=1.25cm, anchor=north] (med) at (0,0 |- avg.north)
+       {\textbf{Temporal filter}\\ median of the last 9 updates\\ with no hand over the stack};
+  \node[data, text width=3.6cm, minimum height=1.25cm, line width=1.1pt, draw=ink, anchor=north] (out) at (d3 |- avg.north)
+       {\large\textbf{Count}};
+  \draw[arr] (gH.south -| avg.north) -- (avg.north);
+  \draw[arr] (avg) -- (med);
+  \draw[arr] (med) -- (out);
+
+  % ---------------- legend
+  \node[font=\sffamily\footnotesize, anchor=north] (leg) at ($(0,0 |- med.south)+(0,-0.3)$) {%
+    \swatch{frozendraw}{frozenfill}\enspace frozen, not trained by us
+    \quad\swatch{traindraw}{trainfill}\enspace trained by us
+    \quad\swatch{procdraw}{procfill}\enspace image processing / arithmetic
+    \quad\swatch{datadraw}{white}\enspace data};
+\end{tikzpicture}
+\caption{The whole pipeline for one stack, once per update. CoLSR and the field both run on the full frame. The
+stack ROI then decides which part of their outputs the heads see.}
+\label{fig:pipeline}
+\end{figure}
+
+\clearpage
+% ======================================================================= blocks
+\section*{The blocks, one at a time}
+
+\subsection*{1.\ Input: a frame and a stack mask}
+Each update starts from one camera frame, resized to 1920\,\texttimes\,1080 (4K frames are shrunk with area
+averaging). It also needs a \textbf{stack mask}: a yes/no image marking which pixels belong to one stack. In the
+evaluation the mask came from SAM\,3.1. Live, it comes from the RF-DETR segmentation model: the union of its instance
+masks, kept as a stack only if CoLSR finds at least two ring handles inside it. From the mask we take a square
+\textbf{region of interest (ROI)} centred on the mask's bounding box, with side 1.15\,\texttimes\ the box's longer
+side + 16\,px. Everything the heads see is cropped to this square, so a stack looks the same size to them whether it
+is near the camera or far away.
+
+\subsection*{2.\ Branch A: CoLSR, the frozen detector}
+CoLSR (``Chain-of-Look Spatial Reasoning'', WACV 2026) is a published detector built on GroundingDINO: you give it
+an image and a short phrase, and it finds things that match. We always give it the phrase
+\emph{``circular scissor handle .''}, so it hunts for ring handles. Inside, a \textbf{Swin-B} network reads the image
+(CoLSR shrinks the frame to about 1333\,\texttimes\,750), a \textbf{BERT} network reads the phrase, a 6-layer
+\textbf{encoder} mixes the two, and a 6-layer \textbf{decoder} runs 900 ``queries''. Each query proposes one box and
+a score. We use the released weights as they are: \textbf{nothing in CoLSR is trained by us}. It runs once per frame,
+in full 32-bit precision.
+
+We use more than its final boxes. We also read out its intermediate results:
+\begin{itemize}
+  \item \textbf{the decoder queries}: for each query, its internal 256-number vector, box and score at all 6
+        decoder layers, plus the encoder proposal it started from;
+  \item \textbf{feature maps}: Swin's first stage (1/4 scale), the input projections and the encoder after layers
+        1, 3 and 5 (counting from 0; layer 5 is the encoder's output), each at 1/8 and 1/16 scale.
+\end{itemize}
+The maps are cropped to the ROI and squeezed with a fixed PCA to 32 channels (1/4), 64 (1/8) and 96 (1/16). The final
+detections are also drawn as a small ``where CoLSR saw handles'' heat map.
+
+\subsection*{3.\ Branch B: the orientation field}
+The second branch is classic image processing on the CPU, with no learning. A \textbf{structure tensor} measures, at
+every pixel, which way the local stripes run and how strongly they agree. We compute it on the Lab colour image, with
+1\,px smoothing and a 5\,px averaging window. Where instrument shanks lie side by side, the field is strongly ordered and
+points along them; on cloth or an empty tray it is weak or random. The crop given to the heads is
+384\,\texttimes\,384 px with 6 channels:
+coherence\,\texttimes\,cos\,2$\theta$ and coherence\,\texttimes\,sin\,2$\theta$ (the stripe direction, coded so that
+$\theta$ and $\theta+180^\circ$ match), log edge energy, a \textbf{steel mask} (grey, not-dark pixels), lightness (the
+L of Lab) and the stack mask. The field runs on a CPU thread while the GPU runs CoLSR, so on the Orin it adds no time.
+
+\begin{panel}[title={Why two branches?}]{frozenfill}
+CoLSR knows what a ring handle looks like. But in a tight stack the rings overlap, so it misses some instruments and
+reports others twice. The field knows nothing about handles. What it does see is where parallel shanks run and how
+tightly they are packed, which gives the stack's direction and spacing. Neither is enough alone. The head gets both
+and learns from examples when to trust which. For instance, it can keep a weak CoLSR box that sits where the field
+expects the next shank, or drop a strong one that duplicates its neighbour.
+\end{panel}
+
+\subsection*{4.\ The QSet head}
+QSet is a small \textbf{set transformer} and the only part we train (8.49\,M parameters for Quinn, 8.89\,M for
+Quentin). It works on a set of \emph{tokens}, one per candidate instrument, and lets the tokens compare notes before it
+answers. Figure~\ref{fig:head} shows its insides.
+\begin{itemize}
+  \item \textbf{Query tokens.} Each CoLSR query inside the ROI becomes one token. Its six decoder-layer vectors are
+        blended with learned weights, so the head chooses which layers matter. The query's boxes, scores, encoder
+        proposal and a 7\,\texttimes\,7 patch of the context map under its box are added on top.
+        \emph{Quinn} keeps the frame's top-128 queries whose box centre falls in the ROI, at most 48;
+        \emph{Quentin} takes the ROI's own top 96.
+  \item \textbf{Recovery slots.} 16 extra tokens stand for instruments CoLSR missed. Their content is learned.
+        \emph{Quinn} learns where they start; \emph{Quentin} lays them on a line along the stack. It takes the
+        line's direction from the field and the spacing between neighbouring confident CoLSR boxes.
+  \item \textbf{Dense trunk and context.} A small CNN fuses the CoLSR feature crops, the heat map and the field into
+        maps at 96\,\texttimes\,96, 48\,\texttimes\,48 and 24\,\texttimes\,24. The last two become 2,880
+        \emph{context tokens}.
+  \item \textbf{Set reasoner}, 4 layers. In each, tokens and slots first look at each other (self-attention, which
+        is how duplicates get suppressed), then at the context (cross-attention), then pass through a small
+        feed-forward net.
+  \item \textbf{Outputs.} Each token and slot gets an \emph{is-this-an-instrument} probability (starting from CoLSR's
+        own score) and a point. A \textbf{count classifier} gives a probability for every count from 1 to 25, and a
+        density map gives a second count by its sum. Only the classifier feeds the pool.
+\end{itemize}
+Quentin adds four things on top of Quinn. In training, its tokens are matched to the real handle positions, and an
+extra loss keeps neighbouring points evenly spaced along the stack. Some CoLSR queries are randomly dropped, so it
+learns to cope with misses. Each token also samples 9 points across the stack at the spacing (``oriented strips'').
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[base]
+  % inputs
+  \node[data, text width=2.3cm, minimum height=1.2cm] (in1) at (-7.1,0) {\textbf{Query tokens}\\ from CoLSR};
+  \node[data, text width=2.3cm, minimum height=1.0cm] (in3) at (-7.1,-3.95) {\textbf{CoLSR crops}\\ + heat map};
+  \node[data, text width=2.3cm, minimum height=1.0cm] (in4) at (-7.1,-5.25) {\textbf{Field crop}\\ 6 channels};
+
+  % processing column
+  \node[trained, text width=4.4cm, minimum height=1.45cm] (tb) at (-2.95,0)
+       {\textbf{Token builder}\\ mixes 6 decoder layers;\\ adds box, scores, patch};
+  \node[trained, text width=4.4cm, minimum height=1.2cm] (sl) at (-2.95,-1.85)
+       {\textbf{16 recovery slots}\\ for missed instruments};
+  \node[trained, text width=4.4cm, minimum height=2.3cm] (tr) at (-2.95,-4.6)
+       {\textbf{Dense trunk} (small CNN)\\ fuses CoLSR maps + field\\ maps at 96\textsuperscript{2}, 48\textsuperscript{2}, 24\textsuperscript{2}};
+  \draw[arr] (in1) -- (tb);
+  \draw[arr] (in3.east) -- (in3.east -| tr.west);
+  \draw[arr] (in4.east) -- (in4.east -| tr.west);
+
+  % reasoner + context
+  \node[trained, text width=2.6cm, minimum height=3.35cm] (sr) at (1.35,-0.9)
+       {\textbf{Set reasoner}\\ 4 layers, each:\\[3pt] self-attention\\ $\downarrow$\\ cross-attention\\ $\downarrow$\\ feed-forward};
+  \node[trained, text width=2.6cm, minimum height=1.2cm] (ctx) at (1.35,-4.6)
+       {\textbf{Context tokens}\\ 2,880 map cells};
+  \draw[arr] (tb.east) -- (tb.east -| sr.west);
+  \draw[arr] (sl.east) -- (sl.east -| sr.west);
+  \draw[arr] (tr.east) -- (tr.east -| ctx.west);
+  \draw[arr] (ctx) -- (sr);
+
+  % outputs
+  \node[trained, text width=4.2cm, minimum height=1.2cm] (o1) at (6.15,0)
+       {\textbf{Probability + point}\\ for each token and slot};
+  \node[trained, text width=4.2cm, minimum height=1.2cm] (o2) at (6.15,-1.85)
+       {\textbf{Count classifier}\\ P(count = 1 \dots\ 25)};
+  \node[proc, text width=4.2cm, minimum height=1.2cm] (o3) at (6.15,-3.6)
+       {\textbf{Head estimate} $\rightarrow$ pool\\ expectation over top 3};
+  \node[trained, text width=4.2cm, minimum height=1.2cm] (o4) at (6.15,-6.3)
+       {\textbf{Density map} 96\,\texttimes\,96\\ (its sum: a second count)};
+  \draw[arr] (sr.east |- o1.west) -- (o1.west);
+  \draw[arr] ($(sr.east |- o2.west)+(0,0.25)$) -- ($(o2.west)+(0,0.25)$);
+  \draw[arr] (o2) -- (o3);
+  \draw[arr] (tr.south) |- (o4.west);
+  \draw[arr] (3.35,0 |- o4.west) -- ($(3.35,0 |- o2.west)+(0,-0.25)$) -- ($(o2.west)+(0,-0.25)$);
+  \fill[arrowc] (3.35,0 |- o4.west) circle (1.4pt);
+  \node[note, rotate=90] at (3.1,-3.4) {pooled maps};
+\end{tikzpicture}
+\caption{Inside one QSet head (colours as in Figure~\ref{fig:pipeline}). The inputs are the ROI crops of the CoLSR
+outputs and of the field. The count classifier reads a summary of the set plus pooled trunk maps; only its estimate goes
+to the pool.}
+\label{fig:head}
+\end{figure}
+
+\subsection*{5.\ Readout, pool and temporal filter}
+Each head's estimate is the expected value over its three most likely counts. If a head says 8 (60\,\%), 9 (30\,\%)
+and 7 (5\,\%), its estimate is $(8\cdot0.60 + 9\cdot0.30 + 7\cdot0.05)/0.95 \approx 8.26$. The \textbf{pool}
+averages the six estimates with equal weight and rounds. Quinn uses the checkpoint that fit the validation set best;
+Quentin uses its last epoch (40), a choice fixed before the real-footage test.
+
+Live, a hand over the stack spoils the count, so a simple \textbf{occlusion gate} compares the stack area with a
+reference built from recent clean updates. It flags the update if colours inside it shift toward skin or glove
+colours, or if the mask area changes by more than 25\,\%. The displayed count is the median of the \textbf{last 9
+unoccluded} pooled estimates, rounded; an occluded update keeps the previous count. If the gate stays on for 8 updates
+in a row, the scene is treated as changed and the history restarts.
+
+\subsection*{6.\ Training}
+The heads were trained on \textbf{synthetic renders only}: four sets of rendered stacks (n20, o400, out, rt230),
+40 epochs, three random seeds per design. CoLSR stays frozen, so its outputs on every training image were computed
+once and cached; training then runs only the small heads. No real footage was used for training.
+
+\begin{panel}[title={Tried and dropped}]{greyfill}
+Training small adapters inside CoLSR (LoRA), fusing the field into CoLSR's decoder, and 2-D map or strip-only heads
+were all tried. All of them lost to this design on real footage.
+\end{panel}
+
+\subsection*{7.\ Results and caveats}
+\begin{panel}[title={Results on real footage}]{procfill}
+\textbf{Test set:} 3 physical stacks of 5, 8 and 13 forceps, with exact SAM\,3.1 stack masks; 204 frames, 19 of them
+with a hand in view.
+\begin{itemize}
+  \item \textbf{Per frame} (185 clean frames): mean count error \textbf{0.09}, averaged over the three stacks
+        (average signed error $-0.19$ / 0 / $-0.08$).
+  \item \textbf{With a centred $\pm$15-frame median} (all 204 frames): \textbf{0 errors}.
+        The live filter can only look backwards. With the last-9 median on the Orin it made 4 errors in 204.
+  \item \textbf{Speed}, Jetson AGX Orin, fp32: \textbf{1.25\,s per update} (CoLSR 0.88\,s, six heads 0.26\,s, field
+        hidden on the CPU). fp16 would take 0.83\,s, but it changed 5 of 204 counts and failed the parity rule set in
+        advance, so it was not adopted. Mac (M1 Max) CPU: about 5--7\,s.
+\end{itemize}
+\end{panel}
+
+\begin{panel}[title={Caveats}]{trainfill}
+\begin{itemize}
+  \item \textbf{Only three real stacks.} Anything within about 0.3 average error is a tie.
+  \item \textbf{It needs a tight stack mask.} A loose hand-drawn polygon adds about +1 on the small stacks. Live
+        RF-DETR masks are coarser than SAM's (overlap 0.61--0.76 with the exact masks). The deploy record has no count
+        accuracy measured with them yet.
+  \item \textbf{Untested} above 13 instruments (synthetic error grows with count), and on other cameras or lighting.
+\end{itemize}
+\end{panel}
+
+\end{document}

@@ -1,0 +1,509 @@
+{
+ "bucket": "s3://DATA_BUCKET",
+ "groups": {
+  "phase1": "stack-mask segmenters, ONNX (the live apps)",
+  "phase2": "the counter: CoLSR + BERT + six QSet heads (the live apps)",
+  "train": ".pth checkpoints for export / fine-tuning",
+  "eval": "real_v2 eval frames",
+  "extra": "exported but unused (Z1 global)"
+ },
+ "items": [
+  {
+   "id": "colsr_released",
+   "group": "phase2",
+   "path": "colsr/weights/colsr_released_model_only.pth",
+   "size": 954840708,
+   "sha256": "eb242856a5175b9edd3d61faad1968e50b9dd77d4a306916fee1a0632a23991b",
+   "note": "Released CoLSR (WACV 2026) weights, frozen; the counter is fp32 with TF32 off.",
+   "sources": [
+    {
+     "local": "~/work/holomed/deployment/colsr_weights/colsr_released_model_only.pth"
+    },
+    {
+     "mirror": "colsr/weights/colsr_released_model_only.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/colsr_train/weights/colsr_released_model_only.pth"
+    },
+    {
+     "s3": "colsr_train/inputs/colsr_released_model_only.pth"
+    }
+   ]
+  },
+  {
+   "id": "bert_base_uncased",
+   "group": "phase2",
+   "kind": "dir",
+   "min_files": 6,
+   "path": "colsr/CoLSR/checkpoints/bert-base-uncased",
+   "note": "CoLSR's text encoder (config text_encoder_type=checkpoints/bert-base-uncased, repo-relative inside the submodule).",
+   "sources": [
+    {
+     "mirror": "colsr/CoLSR/checkpoints/bert-base-uncased"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/papers/CoLSR/checkpoints/bert-base-uncased/"
+    },
+    {
+     "hf": "bert-base-uncased"
+    }
+   ]
+  },
+  {
+   "id": "head_quinn_s0",
+   "group": "phase2",
+   "path": "quinn_quentin_pool_v1/heads/quinn_s0/best.pth",
+   "sha256": "e5a1deb03ed93e7bf35ee920e0814cbe202d36637fe7dc42a83de3a630895904",
+   "note": "QSet head of the pool v1 counter (Quinn x3 + Quentin-last x3).",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quinn_s0/best.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quinn_s0/best.pth"
+    },
+    {
+     "s3": "rfdetr_runs/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quinn_s0/best.pth"
+    }
+   ]
+  },
+  {
+   "id": "head_quinn_s1",
+   "group": "phase2",
+   "path": "quinn_quentin_pool_v1/heads/quinn_s1/best.pth",
+   "sha256": "06054ecc6af7535e8b12195d45350c1a3f2838eb4a02bfb0581ac9d5784fe78a",
+   "note": "QSet head of the pool v1 counter (Quinn x3 + Quentin-last x3).",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quinn_s1/best.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quinn_s1/best.pth"
+    },
+    {
+     "s3": "rfdetr_runs/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quinn_s1/best.pth"
+    }
+   ]
+  },
+  {
+   "id": "head_quinn_s2",
+   "group": "phase2",
+   "path": "quinn_quentin_pool_v1/heads/quinn_s2/best.pth",
+   "sha256": "9fe560950145711882e91b6979dac83b3e0596a3b9061e429308593d56f390df",
+   "note": "QSet head of the pool v1 counter (Quinn x3 + Quentin-last x3).",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quinn_s2/best.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quinn_s2/best.pth"
+    },
+    {
+     "s3": "rfdetr_runs/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quinn_s2/best.pth"
+    }
+   ]
+  },
+  {
+   "id": "head_quentin_last_s0",
+   "group": "phase2",
+   "path": "quinn_quentin_pool_v1/heads/quentin_last_s0/best.pth",
+   "sha256": "3a9bb64109f28e03416a40ee6014df712f3a0feeb53911e814cf13d9b8d4b50b",
+   "note": "QSet head of the pool v1 counter (Quinn x3 + Quentin-last x3).",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quentin_last_s0/best.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quentin_last_s0/best.pth"
+    },
+    {
+     "s3": "rfdetr_runs/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quentin_last_s0/best.pth"
+    }
+   ]
+  },
+  {
+   "id": "head_quentin_last_s1",
+   "group": "phase2",
+   "path": "quinn_quentin_pool_v1/heads/quentin_last_s1/best.pth",
+   "sha256": "9f7d1c13fe7149f906ff2d2eb8abed0acff16c06896de6f64b08b8f43078a585",
+   "note": "QSet head of the pool v1 counter (Quinn x3 + Quentin-last x3).",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quentin_last_s1/best.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quentin_last_s1/best.pth"
+    },
+    {
+     "s3": "rfdetr_runs/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quentin_last_s1/best.pth"
+    }
+   ]
+  },
+  {
+   "id": "head_quentin_last_s2",
+   "group": "phase2",
+   "path": "quinn_quentin_pool_v1/heads/quentin_last_s2/best.pth",
+   "sha256": "37c4b9228fd3fdf3ab6ecedd55f4f5ba742f73af49b05ebd0474bc8cc1272c59",
+   "note": "QSet head of the pool v1 counter (Quinn x3 + Quentin-last x3).",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quentin_last_s2/best.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quentin_last_s2/best.pth"
+    },
+    {
+     "s3": "rfdetr_runs/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quentin_last_s2/best.pth"
+    }
+   ]
+  },
+  {
+   "id": "seg7_432",
+   "group": "phase1",
+   "path": "top_model_serving/onnx/0_seg7_432/seg-medium_1k_30ep_op16.onnx",
+   "sha256": "e02c30f489ab14028757e6488794e35466c6325e9fa3c3b758cea5cc3ff0c7bc",
+   "note": "RF-DETR seg-medium 7-class, 432 px, opset 16: the live default (= the Orin model, md5 615ec344).",
+   "sources": [
+    {
+     "local": "~/work/holomed/rfdetr/export/seg-medium_1k_30ep_op16/inference_model.onnx"
+    },
+    {
+     "mirror": "top_model_serving/onnx/0_seg7_432/seg-medium_1k_30ep_op16.onnx"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/rfdetr/export/seg-medium_1k_30ep_op16/inference_model.onnx"
+    },
+    {
+     "s3": "rfdetr_runs/colsr_fusion/live_occ/models/seg-medium_1k_30ep_op16.onnx"
+    }
+   ]
+  },
+  {
+   "id": "k1_r1296_L1_pth",
+   "group": "train",
+   "path": "top_model/1_k1_r1296_1296px/L1_s42_final_ema.pth",
+   "sha256": "5d3ad0fad94784297baac8850f435eabf04bba1cc80404f19facfa5be4ce4c59",
+   "res": 1296,
+   "note": "Class-agnostic RF-DETR seg-medium checkpoint (rfdetr 1.7.1, RFDETRSegMedium(num_classes=1, resolution=res)). See top_model/README.md.",
+   "sources": [
+    {
+     "mirror": "top_model/1_k1_r1296_1296px/L1_s42_final_ema.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/top_model/1_k1_r1296_1296px/L1_s42_final_ema.pth"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/p1/kai/kai_s42_r1296_L1/run/final_ema.pth"
+    }
+   ]
+  },
+  {
+   "id": "k1_r1296_L2_pth",
+   "group": "train",
+   "path": "top_model/1_k1_r1296_1296px/L2_s42_final_ema.pth",
+   "sha256": "164d868cfa57543fdf8ff79f55a5be465f36a8c39ebd817b4dc369337b51e9df",
+   "res": 1296,
+   "note": "Class-agnostic RF-DETR seg-medium checkpoint (rfdetr 1.7.1, RFDETRSegMedium(num_classes=1, resolution=res)). See top_model/README.md.",
+   "sources": [
+    {
+     "mirror": "top_model/1_k1_r1296_1296px/L2_s42_final_ema.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/top_model/1_k1_r1296_1296px/L2_s42_final_ema.pth"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/p1/kai/kai_s42_r1296_L2/run/final_ema.pth"
+    }
+   ]
+  },
+  {
+   "id": "k1_r1296_L2",
+   "group": "phase1",
+   "path": "top_model_serving/onnx/1_k1_r1296_1296px/L2_s42_final_ema.onnx",
+   "sha256": "8d261c98054df899e7fbb05b4ffaa588ef759ee89e19d97bdb83946f4badee63",
+   "res": 1296,
+   "note": "ONNX opset 16 of the checkpoint above; not on S3 (yet): copied from a checkout or re-exported.",
+   "sources": [
+    {
+     "mirror": "top_model_serving/onnx/1_k1_r1296_1296px/L2_s42_final_ema.onnx"
+    },
+    {
+     "export": "k1_r1296_L2_pth"
+    }
+   ]
+  },
+  {
+   "id": "t1s_run1_L1_pth",
+   "group": "train",
+   "path": "top_model/2_z1_zoom_crop_specialist/global_T1s_run1_L1_final_ema.pth",
+   "sha256": "74748a1c581ba23d53d093b39634816d39f768535223a81b093b34f2d651b02d",
+   "res": 864,
+   "note": "Class-agnostic RF-DETR seg-medium checkpoint (rfdetr 1.7.1, RFDETRSegMedium(num_classes=1, resolution=res)). See top_model/README.md.",
+   "sources": [
+    {
+     "mirror": "top_model/2_z1_zoom_crop_specialist/global_T1s_run1_L1_final_ema.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/top_model/2_z1_zoom_crop_specialist/global_T1s_run1_L1_final_ema.pth"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/t1s/sc_t1s_run1/L1/final_ema.pth"
+    }
+   ]
+  },
+  {
+   "id": "t1s_run1_L1",
+   "group": "extra",
+   "path": "top_model_serving/onnx/2_z1_zoom_crop_specialist/global_T1s_run1_L1_final_ema.onnx",
+   "sha256": "89e1cf8db6119a344d124af3764710a075132029d1c75d2fa132ad176f3fac65",
+   "res": 864,
+   "note": "ONNX opset 16 of the checkpoint above; not on S3 (yet): copied from a checkout or re-exported.",
+   "sources": [
+    {
+     "mirror": "top_model_serving/onnx/2_z1_zoom_crop_specialist/global_T1s_run1_L1_final_ema.onnx"
+    },
+    {
+     "export": "t1s_run1_L1_pth"
+    }
+   ]
+  },
+  {
+   "id": "t1s_run1_L2_pth",
+   "group": "train",
+   "path": "top_model/2_z1_zoom_crop_specialist/global_T1s_run1_L2_final_ema.pth",
+   "sha256": "075baa28f326b4db5daf755670317ef1a231ab75245281e7f1fd5ded0fef4c28",
+   "res": 864,
+   "note": "Class-agnostic RF-DETR seg-medium checkpoint (rfdetr 1.7.1, RFDETRSegMedium(num_classes=1, resolution=res)). See top_model/README.md.",
+   "sources": [
+    {
+     "mirror": "top_model/2_z1_zoom_crop_specialist/global_T1s_run1_L2_final_ema.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/top_model/2_z1_zoom_crop_specialist/global_T1s_run1_L2_final_ema.pth"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/t1s/sc_t1s_run1/L2/final_ema.pth"
+    }
+   ]
+  },
+  {
+   "id": "z1_spec_L1_pth",
+   "group": "train",
+   "path": "top_model/2_z1_zoom_crop_specialist/specialist_L1_s42_final_ema.pth",
+   "sha256": "fdf67332607781332a6a938b9648121b6817201076e9b71f21eaade90d3d36c2",
+   "res": 864,
+   "note": "Class-agnostic RF-DETR seg-medium checkpoint (rfdetr 1.7.1, RFDETRSegMedium(num_classes=1, resolution=res)). See top_model/README.md.",
+   "sources": [
+    {
+     "mirror": "top_model/2_z1_zoom_crop_specialist/specialist_L1_s42_final_ema.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/top_model/2_z1_zoom_crop_specialist/specialist_L1_s42_final_ema.pth"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/p1/zara/zara_train_L1_s42/run/final_ema.pth"
+    }
+   ]
+  },
+  {
+   "id": "z1_spec_L2_pth",
+   "group": "train",
+   "path": "top_model/2_z1_zoom_crop_specialist/specialist_L2_s42_final_ema.pth",
+   "sha256": "c9eaa4a535356b221b71e47ef6684a74c688eadca843e9c67f2da3f19018a975",
+   "res": 864,
+   "note": "Class-agnostic RF-DETR seg-medium checkpoint (rfdetr 1.7.1, RFDETRSegMedium(num_classes=1, resolution=res)). See top_model/README.md.",
+   "sources": [
+    {
+     "mirror": "top_model/2_z1_zoom_crop_specialist/specialist_L2_s42_final_ema.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/top_model/2_z1_zoom_crop_specialist/specialist_L2_s42_final_ema.pth"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/p1/zara/zara_train_L2_s42/run/final_ema.pth"
+    }
+   ]
+  },
+  {
+   "id": "ctrl3k_L1_pth",
+   "group": "train",
+   "path": "top_model/3_ctrl3k_t1s_recipe_3k/L1_s42_final_ema.pth",
+   "sha256": "ed203b9434ecdeab7c4ade85fa010ba7f1198ddfbd83eedf6b286082d392f268",
+   "res": 864,
+   "note": "Class-agnostic RF-DETR seg-medium checkpoint (rfdetr 1.7.1, RFDETRSegMedium(num_classes=1, resolution=res)). See top_model/README.md.",
+   "sources": [
+    {
+     "mirror": "top_model/3_ctrl3k_t1s_recipe_3k/L1_s42_final_ema.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/top_model/3_ctrl3k_t1s_recipe_3k/L1_s42_final_ema.pth"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/p1/ctrl3k/sc_p1_ctrl3k_L1_s42/run/final_ema.pth"
+    }
+   ]
+  },
+  {
+   "id": "ctrl3k_L1",
+   "group": "phase1",
+   "path": "top_model_serving/onnx/3_ctrl3k_t1s_recipe_3k/L1_s42_final_ema.onnx",
+   "sha256": "589347bdbfde32ca66803874678f50b432c828ad372e6eb8f3fc5a22ad8c2ead",
+   "res": 864,
+   "note": "ONNX opset 16 of the checkpoint above; not on S3 (yet): copied from a checkout or re-exported.",
+   "sources": [
+    {
+     "mirror": "top_model_serving/onnx/3_ctrl3k_t1s_recipe_3k/L1_s42_final_ema.onnx"
+    },
+    {
+     "export": "ctrl3k_L1_pth"
+    }
+   ]
+  },
+  {
+   "id": "ctrl3k_L2_pth",
+   "group": "train",
+   "path": "top_model/3_ctrl3k_t1s_recipe_3k/L2_s42_final_ema.pth",
+   "sha256": "76134e52b757f4e2b963f1cdd168381997bb396f890339fd66358721a8e65b5d",
+   "res": 864,
+   "note": "Class-agnostic RF-DETR seg-medium checkpoint (rfdetr 1.7.1, RFDETRSegMedium(num_classes=1, resolution=res)). See top_model/README.md.",
+   "sources": [
+    {
+     "mirror": "top_model/3_ctrl3k_t1s_recipe_3k/L2_s42_final_ema.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/top_model/3_ctrl3k_t1s_recipe_3k/L2_s42_final_ema.pth"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/p1/ctrl3k/sc_p1_ctrl3k_L2_s42/run/final_ema.pth"
+    }
+   ]
+  },
+  {
+   "id": "ctrl3k_L2",
+   "group": "phase1",
+   "path": "top_model_serving/onnx/3_ctrl3k_t1s_recipe_3k/L2_s42_final_ema.onnx",
+   "sha256": "f2d49573b65ab4f3889bdaa179f7b93e9be577cfec6a90d4bd53b34e9245ddec",
+   "res": 864,
+   "note": "ONNX opset 16 of the checkpoint above; not on S3 (yet): copied from a checkout or re-exported.",
+   "sources": [
+    {
+     "mirror": "top_model_serving/onnx/3_ctrl3k_t1s_recipe_3k/L2_s42_final_ema.onnx"
+    },
+    {
+     "export": "ctrl3k_L2_pth"
+    }
+   ]
+  },
+  {
+   "id": "t1s_all_pth",
+   "group": "train",
+   "path": "top_model/4_t1s_all_deployed_6k/ALL_final_ema.pth",
+   "sha256": "83ba219ba16dd540480d143cc111d566ad402af268235769b5fe01c33b74f2b4",
+   "res": 864,
+   "note": "Class-agnostic RF-DETR seg-medium checkpoint (rfdetr 1.7.1, RFDETRSegMedium(num_classes=1, resolution=res)). See top_model/README.md.",
+   "sources": [
+    {
+     "mirror": "top_model/4_t1s_all_deployed_6k/ALL_final_ema.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/top_model/4_t1s_all_deployed_6k/ALL_final_ema.pth"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/t1s/sc_t1s_all_run1/ALL/final_ema.pth"
+    }
+   ]
+  },
+  {
+   "id": "t1s_all",
+   "group": "phase1",
+   "path": "top_model_serving/onnx/4_t1s_all_deployed_6k/ALL_final_ema.onnx",
+   "sha256": "5ffa04f9d46b23139c8fce0367a9bd4b53f69bc5f95cd3d177e9ee55d9879747",
+   "res": 864,
+   "note": "ONNX opset 16 of the checkpoint above; not on S3 (yet): copied from a checkout or re-exported.",
+   "sources": [
+    {
+     "mirror": "top_model_serving/onnx/4_t1s_all_deployed_6k/ALL_final_ema.onnx"
+    },
+    {
+     "export": "t1s_all_pth"
+    }
+   ]
+  },
+  {
+   "id": "t1s_all_nop1_3k_pth",
+   "group": "train",
+   "path": "top_model/5_t1s_all_nop1_3k_candidate/ALL_final_ema.pth",
+   "sha256": "b64f094daab97f0cafe12ba66d8e666466c247ae5ead87a09732200178fc3113",
+   "res": 864,
+   "note": "Class-agnostic RF-DETR seg-medium checkpoint (rfdetr 1.7.1, RFDETRSegMedium(num_classes=1, resolution=res)). See top_model/README.md.",
+   "sources": [
+    {
+     "mirror": "top_model/5_t1s_all_nop1_3k_candidate/ALL_final_ema.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/top_model/5_t1s_all_nop1_3k_candidate/ALL_final_ema.pth"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/t1s/sc_t1s_all_nop1_3k/ALL/final_ema.pth"
+    }
+   ]
+  },
+  {
+   "id": "t1s_all_nop1_3k",
+   "group": "phase1",
+   "path": "top_model_serving/onnx/5_t1s_all_nop1_3k_candidate/ALL_final_ema.onnx",
+   "sha256": "431c13464ec219df31873bd91189516066c0b1b5d2a5d4267f1a87063627229e",
+   "res": 864,
+   "note": "ONNX opset 16 of the checkpoint above; not on S3 (yet): copied from a checkout or re-exported.",
+   "sources": [
+    {
+     "mirror": "top_model_serving/onnx/5_t1s_all_nop1_3k_candidate/ALL_final_ema.onnx"
+    },
+    {
+     "export": "t1s_all_nop1_3k_pth"
+    }
+   ]
+  },
+  {
+   "id": "seg7_432_pth",
+   "group": "train",
+   "path": "checkpoints/seg-medium_1k_30ep_20260511_183837/checkpoint_best_ema.pth",
+   "sha256": "ed251633a229c8dd2a660bdd4c7ebab268a87f6a827129bb1ccbae96bb3ae086",
+   "note": "RF-DETR seg-medium 7-class 432 best EMA (rfdetr 1.6.5). Exact-resume state (last.ckpt, 541 MB) is next to it on S3.",
+   "sources": [
+    {
+     "local": "~/work/holomed/rfdetr/checkpoints/seg-medium_1k_30ep_20260511_183837/checkpoint_best_ema.pth"
+    },
+    {
+     "mirror": "checkpoints/seg-medium_1k_30ep_20260511_183837/checkpoint_best_ema.pth"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/rfdetr/checkpoints/seg-medium_1k_30ep_20260511_183837/checkpoint_best_ema.pth"
+    },
+    {
+     "s3": "rfdetr_runs/seg-medium_1k_30ep_20260511_183837/checkpoint_best_ema.pth"
+    }
+   ]
+  },
+  {
+   "id": "real_v2_frames",
+   "group": "eval",
+   "kind": "dir",
+   "min_files": 214,
+   "path": "data/real_v2/frames1080",
+   "note": "The 1080p real_v2 frames the Mayo tables were scored on (qq eval / parity).",
+   "sources": [
+    {
+     "mirror": "data/real_v2/frames1080"
+    },
+    {
+     "dev-workstation": "/home/user/holomed/colsr_fusion/mayo/eval/bundle/data_stage/real/frames1080/"
+    },
+    {
+     "s3-tar": "rfdetr_runs/colsr_fusion/eval_bundle_v1/eval_data.tar"
+    }
+   ],
+   "member": "./real/frames1080"
+  }
+ ]
+}

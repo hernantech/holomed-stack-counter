@@ -7,7 +7,7 @@ is edited. This module points that code at the local copies and patches the few 
   CoLSR released weights        deployment/colsr/weights/colsr_released_model_only.pth (sha256 eb242856...91b)
   real_v2 eval frames + masks   deployment/data/real_v2/      (the 214 1080p PNGs the Mayo tables were scored on)
   Mayo reference tables         deployment/data/cf_root/      (CF_ROOT, read by parity_compare.py)
-  RF-DETR seg-medium op16 ONNX  ~/work/holomed/rfdetr/export/seg-medium_1k_30ep_op16/inference_model.onnx
+  RF-DETR seg-medium op16 ONNX  deployment/top_model_serving/onnx/0_seg7_432/seg-medium_1k_30ep_op16.onnx (QQ_SEG7_ONNX overrides)
                                 (md5 615ec344... = the Orin's ~/models/rfdetr/seg-medium_1k_30ep_op16.onnx)
 
 Patches (applied by install(), only when CUDA is absent):
@@ -33,7 +33,8 @@ CKPT = os.path.join(PAPERS, 'weights', 'colsr_released_model_only.pth')
 DATA = os.path.join(DEPLOYMENT, 'data', 'real_v2')
 CF_ROOT = os.path.join(DEPLOYMENT, 'data', 'cf_root')
 OUT = os.path.join(DEPLOYMENT, 'out')
-ONNX = os.path.expanduser('~/work/holomed/rfdetr/export/seg-medium_1k_30ep_op16/inference_model.onnx')
+ONNX = os.path.abspath(os.path.expanduser(os.environ.get('QQ_SEG7_ONNX', os.path.join(
+    DEPLOYMENT, 'top_model_serving', 'onnx', '0_seg7_432', 'seg-medium_1k_30ep_op16.onnx'))))  # tools/fetch_models.py puts it here
 
 os.environ['CF_PAPERS'] = PAPERS
 os.environ['CF_ROOT'] = CF_ROOT

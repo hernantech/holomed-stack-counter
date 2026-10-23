@@ -1,0 +1,4 @@
+[submodule "colsr/CoLSR"]
+	path = colsr/CoLSR
+	url = https://github.com/rishi1134/CoLSR
+	ignore = untracked

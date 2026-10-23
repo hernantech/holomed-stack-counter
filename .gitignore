@@ -1,3 +1,44 @@
+# Weights and models are NOT in git. `python tools/fetch_models.py` puts them where the code expects them, from S3,
+# dev-workstation or Hugging Face, and verifies each against the sha256 in models.json.
+*.pth
+*.pt
+*.ckpt
+*.onnx
+*.engine
+*.safetensors
+*.bin
+colsr/weights/
+colsr_weights/
+top_model_serving/onnx/
+# (CoLSR's bert-base-uncased lives inside the colsr/CoLSR submodule at checkpoints/, ignored there via ignore=untracked)
+
+# Eval frames: tools/fetch_models.py --group eval (the 214 real_v2 1080p PNGs, ~830 MB)
+data/real_v2/frames1080/
+
+# Outputs, logs, caches, scratch
+out/
+logs/
+top_model_serving/logs/
+top_model_serving/smoke/*.npz
+quinn_quentin_pool_v1/jetson/*
+!quinn_quentin_pool_v1/jetson/scripts/
 __pycache__/
 *.pyc
+*.egg-info/
+*.bak
+*.bak_*
 .DS_Store
+.playwright-mcp/
+/20*.txt
+
+# Qt app builds (see .github/workflows and mac/packaging)
+build/
+dist/
+*.app/
+*.dmg
+*.zip
+
+# Secrets: camera login lives in $HOLOMED_CAM_AUTH or ~/.config/holomed/cam_auth, never here
+.env
+.env.*
+cam_auth

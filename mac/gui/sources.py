@@ -12,13 +12,14 @@ import os
 import socket
 import subprocess
 import threading
+import shutil
 import time
 
 import cv2
 import numpy as np
 
 W, H = 1920, 1080
-FFMPEG = os.environ.get('GUI_FFMPEG', '/Users/user/anaconda3/bin/ffmpeg')
+FFMPEG = os.environ.get('GUI_FFMPEG') or shutil.which('ffmpeg') or os.path.expanduser('~/anaconda3/bin/ffmpeg')
 SOCK = os.path.expanduser(os.environ.get('AGX_SOCK', '~/.ssh/agx-102.sock'))
 HOST = 'user@agx'
 # name -> (camera ip, local forward port, description). The GUI's own forwards, independent of 8554/8555.
@@ -26,7 +27,19 @@ CAMS = {
     'cam102': ('192.168.1.102', int(os.environ.get('GUI_PORT_102', 18554)), 'N803-HS5X wide tray view'),
     'cam129': ('192.168.1.129', int(os.environ.get('GUI_PORT_129', 18555)), 'N803-YDUPTZ-L-GW 25x zoom'),
 }
-RTSP_PATH = '$CAM_AUTH@127.0.0.1:{port}/media/live/1/1'
+
+
+def _cam_auth():
+    """'user:password@' for the PTZ cams' RTSP, never in the repo: $HOLOMED_CAM_AUTH, else ~/.config/holomed/cam_auth
+    (one line user:password, chmod 600), else no credentials."""
+    a = os.environ.get('HOLOMED_CAM_AUTH', '').strip()
+    f = os.path.expanduser('~/.config/holomed/cam_auth')
+    if not a and os.path.exists(f):
+        a = open(f).read().strip()
+    return (a + '@') if a else ''
+
+
+RTSP_PATH = _cam_auth() + '127.0.0.1:{port}/media/live/1/1'
 _ADDED = []      # (ip, port) forwards this process added -> cancelled at exit
 _TUN_LOCK = threading.Lock()
 
