@@ -153,7 +153,8 @@ function power(P) {
   document.querySelectorAll('#pw button[data-s]').forEach(b => b.classList.toggle('on', b.dataset.s === P.state));
   const freed = (P.rss_before_gb || 0) - (P.rss_after_gb || 0);
   $('#pw_st').innerHTML = P.state === 'paused' ? '<span class="warn">paused, models in memory</span>'
-    : P.state === 'off' ? `models off${P.rss_after_gb != null && freed > 0.05 ? ', ' + freed.toFixed(1) + ' GB freed' : ''}`
+    : P.state === 'off' ? (P.unload_s == null ? '<span class="warn">turning the models off after the update in flight…</span>'
+                           : `models off${P.rss_after_gb != null && freed > 0.05 ? ', ' + freed.toFixed(1) + ' GB freed' : ''}`)
     : P.loading ? `<span class="warn">loading models… ${Math.round(P.since_s)} s</span>`
     : (P.first_update_s != null && P.since_s < 20 ? `<span class="ok">counting again ${P.first_update_s} s after ${P.load_s != null ? 'reload' : 'resume'}</span>` : '');
 }

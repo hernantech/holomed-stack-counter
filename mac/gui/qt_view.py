@@ -375,6 +375,8 @@ def power_chrome(st):
     if state == 'paused':
         return dict(powerText='Paused: models in memory, no counting', powerTint=WARN)
     if state == 'off':
+        if P.get('unload_s') is None:                     # the worker unloads once the update in flight is done (up to one update)
+            return dict(powerText='Turning the models off after the update in flight…', powerTint=WARN)
         freed = (P.get('rss_before_gb') or 0) - (P.get('rss_after_gb') or 0)
         return dict(powerText='Models off' + (f', {freed:.1f} GB freed' if P.get('rss_after_gb') is not None and freed > 0.05 else ''), powerTint=MUTED)
     if P.get('loading'):

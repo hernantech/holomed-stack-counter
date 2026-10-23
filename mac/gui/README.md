@@ -152,7 +152,10 @@ The worker thread blocks on an event while paused or off (it wakes once a second
 polling of the source). The sidecar of a running recording gets `paused` / `unloading` / `unloaded` (with the RSS before /
 after and the unload seconds) / `resumed` (with the previous state) / `loaded` (the seconds from Run to the first count,
 plus the model load times) or `first_update_after_resume` lines. Off keeps the *selection*: Run reloads whatever mask model
-was selected (a registry model such as `t1s_all` included) and the counter, and the heads selection stays.
+was selected (a registry model such as `t1s_all` included) and the counter, and the heads selection stays. Pause and Off
+take hold after the update in flight (up to one update: about 7 s with `seg7_432`, 8-9 s with `t1s_all`); the header says
+"Turning the models off after the update in flight…" until the unload has run, and Run within that time simply cancels it
+(the sidecar then has `unloading` / `resumed` without an `unloaded` line).
 
 Measured 2026-10-23 on **cam102 live**, counter on (`seg7_432` + `pool_v1`, `--threads 6`), web app, quiet machine (nothing
 else running, the heavy-job lock held; `top -l 2 -s 10 -stats pid,cpu,mem,power` over the app tree = python + its ffmpeg;
@@ -322,6 +325,7 @@ Measured on 2026-10-22 with the Mac heavily loaded (load average 20 to 50, torch
 | counter switch | 0.18 to 0.38 s (web API, new reading already in `/api/state`); Qt click 0.19 to 0.25 s. Single heads read their own `e`; `quinn_x3` 13.292, `quentin_last_x3` 13.243 |
 | mask switch, model cached | 0.1 to 2 ms (the next update is the first with the new masks) |
 | mask switch, first load | `t1s_all` (864 px): session 0.3 to 0.6 s + warm-up run 5 to 10 s; K1 (1296 px): session 0.4 s + warm-up 41 s while loaded. The video ran at 11 to 13 fps through the load (13 before). (Measured when the old model still counted during the load; since 2026-10-23 the load and the updates take turns, see above) |
+| `t1s_all` + `quinn_x3` end to end (2026-10-23, 1080p file source, torch 2.8, `--threads 6`, quiet) | switch while recording: load 0.29 s + warm-up 2.3 s, active 9.3 s after the click (the update in flight finishes first), `mask_model` line in the sidecar, every later `update` from `t1s_all` with 13 `instrument` instances and their polys; 7.6-8.4 s per update (masks 2.4 s); `quinn_x3`: `counter_heads` line, `heads_used` = the three Quinn heads; Off -> Run reloads `t1s_all` (0.29 s) + the counter (1.7 s), first count 8.6 s; `render_labels.py` draws the outlines (523 of 800 rendered frames carry drawn pixels); app tree peaks 425-476 %, under the 80 % budget |
 | first update with the new masks | one dropped in-flight update + one full update (about 11 s each on this machine) |
 | mask inference (masks only part of an update) | `seg7_432` 0.6 to 0.9 s, `t1s_all` 3.6 to 5.2 s, K1 13 s (loaded machine) |
 
@@ -398,8 +402,13 @@ curl -s -X POST localhost:8765/api/record -H 'Content-Type: application/json' -d
   frame before the first keyframe is undecodable (the same two messages, up to 4 s of them); those are ignored until the
   process has output its first frame, and never shorten the stall limit. A frame that fails to decode *after* that is not
   output, while its packet is still copied into raw.mp4: each frame's ref, and so each label's `ref`, carries `errors` = the
-  decode errors so far in that ffmpeg. `errors: 0` (the normal case) means `index` is exactly the raw file's frame index;
-  otherwise the raw frame is up to `errors` frames later.
+  decode errors so far in that ffmpeg, and `pts_time`, the frame's timestamp in the stream's clock (from ffmpeg's `showinfo`
+  filter at the end of the decode chain; raw.mp4 keeps the same clock). `index` counts *decoded* frames, so it is also the
+  frame's position when the raw is decoded again with the same ffmpeg, which drops the same undecodable frames: measured
+  2026-10-23 on a 4K HEVC clip with damaged slice data looped as the camera (396 decode errors, 161 frames decoded out of
+  293 packets), the re-decode of raw.mp4 gave the same 161 frames, bit-identical by index and by `pts_time` (on the clean
+  clip 293 of 293). `render_labels.py` therefore matches by index; `pts_time` is the cross-reference for anything that
+  indexes packets (`ffprobe -show_packets`) or decodes with another decoder, which would see the dropped frames.
   **`-fflags nobuffer` is gone (2026-10-23):** it makes ffmpeg *discard* the packets it reads during stream analysis
   instead of replaying them, so a keyframe in that window is lost and the whole first GOP (up to 4 s) is undecodable. On a
   4K HEVC file loop (the camera's GOP and rate) the first frame came after 4.6 s and the record start / stop hitch was

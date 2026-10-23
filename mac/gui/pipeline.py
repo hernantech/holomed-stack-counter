@@ -328,6 +328,8 @@ class Pipeline:
         now = time.time()
         info = dict(state=state, since=now, previous=prev, pending=None, first_update_s=None, unload_s=self.power_info.get('unload_s'),
                     rss_before_gb=self.power_info.get('rss_before_gb'), rss_after_gb=self.power_info.get('rss_after_gb'), load_s=None)
+        if state == 'off':
+            info.update(unload_s=None, rss_before_gb=None, rss_after_gb=None)   # filled by _unload, which runs after the update in flight
         if state == 'running':
             self._power_t0 = time.monotonic()
             info['pending'] = 'reload' if prev == 'off' else 'resume'
