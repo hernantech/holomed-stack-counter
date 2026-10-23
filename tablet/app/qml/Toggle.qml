@@ -7,6 +7,13 @@ Switch {
 
     implicitHeight: 40
     spacing: 8
+    contentItem: Text {
+        text: sw.text
+        color: Theme.text
+        font.pixelSize: 15
+        leftPadding: 46
+        verticalAlignment: Text.AlignVCenter
+    }
     indicator: Rectangle {
         id: track
         anchors.verticalCenter: parent.verticalCenter

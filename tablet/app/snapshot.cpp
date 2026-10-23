@@ -19,12 +19,19 @@
 
 int runSnapshot(const SnapshotArgs &a)
 {
+    // The offscreen platform plugin makes Qt Quick pick its software renderer; the render-control path needs the RHI one.
+    QQuickWindow::setSceneGraphBackend(QStringLiteral("rhi"));   // not the auto choice (software, on offscreen)
+#ifdef __APPLE__
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::Metal);
+#else
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+#endif
     QQuickRenderControl rc;
     QQuickWindow win(&rc);
     win.setGeometry(0, 0, a.size.width(), a.size.height());
 
+    Backend backend;                                     // outlives the engine and the QML that binds to it
     QQmlEngine engine;
-    Backend backend;
     engine.addImageProvider(QStringLiteral("heat"), backend.overlay()->provider());
     engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
     QQmlComponent comp(&engine);
@@ -93,5 +100,7 @@ int runSnapshot(const SnapshotArgs &a)
         }
     });
     timer.start(50);
-    return qApp->exec();
+    const int code = qApp->exec();
+    delete root;                                         // the QML goes before the backend
+    return code;
 }

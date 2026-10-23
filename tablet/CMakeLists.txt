@@ -31,6 +31,7 @@ qt_add_executable(HoloTablet
     app/platform.h
 )
 
+set_source_files_properties(app/qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)   # before qt_add_qml_module
 qt_add_qml_module(HoloTablet
     URI HoloTablet
     VERSION 1.0
@@ -50,7 +51,6 @@ qt_add_qml_module(HoloTablet
         app/qml/Field.qml
         app/qml/Overlay.qml
 )
-set_source_files_properties(app/qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
 qt_add_shaders(HoloTablet "holotablet_shaders"
     PREFIX "/shaders"

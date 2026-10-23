@@ -62,8 +62,8 @@ int main(int argc, char **argv)
         return runSnapshot(a);
     }
 
+    Backend backend;                                     // outlives the engine: the QML binds to it until the end
     QQmlApplicationEngine engine;
-    Backend backend;
     engine.addImageProvider(QStringLiteral("heat"), backend.overlay()->provider());
     engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
     engine.loadFromModule("HoloTablet", "Main");
