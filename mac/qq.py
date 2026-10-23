@@ -92,16 +92,17 @@ def draw(bgr, masks, stacks, title):
 
 
 def cmd_image(a):
-    import numpy as np, cv2
+    import cv2
     img = os.path.abspath(a.image)
     out = os.path.abspath(a.out or os.path.join(macshim.OUT, 'image'))
+    mask_paths = [os.path.abspath(p) for p in a.mask]  # before install(): colsr_infer chdirs into the CoLSR repo
     LC, dev = macshim.install(a.device)
     bgr = cv2.imread(img, cv2.IMREAD_COLOR)
     if bgr is None:
         raise SystemExit(f'cannot read {img}')
     bgr = cv2.resize(bgr, LC.SIZE, interpolation=cv2.INTER_AREA) if bgr.shape[:2] != (LC.SIZE[1], LC.SIZE[0]) else bgr
     shape = (LC.SIZE[1], LC.SIZE[0])
-    masks = [read_mask(os.path.abspath(p), shape) for p in a.mask] + [poly_mask(p, shape) for p in a.poly]
+    masks = [read_mask(p, shape) for p in mask_paths] + [poly_mask(p, shape) for p in a.poly]
     min_rings = 0
     if a.auto:
         import live_masks as LM
