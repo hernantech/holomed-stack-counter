@@ -44,19 +44,28 @@ if [[ "$DEV" == *" "* ]]; then
     TC="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin"
     EXTRA=(-DCMAKE_C_COMPILER="$TC/clang" -DCMAKE_CXX_COMPILER="$TC/clang++" -DCMAKE_OBJCXX_COMPILER="$TC/clang++")
 fi
+DEST="generic/platform=iOS"
+REG=()
+if [ "${1:-}" = "--install" ]; then
+    DEV="${HOLO_IPAD:-$(xcrun devicectl list devices 2>/dev/null | awk '/iPad/ && /(connected|available)/ {for (i=1;i<=NF;i++) if ($i ~ /^[0-9A-F]{8}-/) {print $i; exit}}')}"
+    [ -n "$DEV" ] || { echo "no connected iPad (xcrun devicectl list devices)" >&2; exit 1; }
+    UDID="$(xcrun devicectl device info details --device "$DEV" 2>/dev/null | sed -n 's/.*udid: *\([0-9A-Fa-f-]*\).*/\1/p' | head -1)"
+    [ -n "$UDID" ] || { echo "could not read the iPad's UDID" >&2; exit 1; }
+    DEST="id=$UDID"                                  # builds for this iPad: Xcode registers it with the team and makes a profile
+    REG=(-allowProvisioningDeviceRegistration)
+    echo "iPad $DEV (udid $UDID)"
+fi
 "$QT/bin/qt-cmake" -S "$HERE" -B "$B" -G Xcode -DQT_HOST_PATH="$HOST_QT" -DHOLO_TEAM_ID="$TEAM" "${EXTRA[@]}" >/dev/null
 if [ -n "$NOSIGN" ]; then
     run_heavy tablet-build-ios bash -c 'cmake --build "$0" --config Release -- -jobs "${OMP_NUM_THREADS:-4}" -destination "generic/platform=iOS" -quiet CODE_SIGNING_ALLOWED=NO' "$B"
 else
-    run_heavy tablet-build-ios bash -c 'cmake --build "$0" --config Release -- -jobs "${OMP_NUM_THREADS:-4}" -allowProvisioningUpdates -destination "generic/platform=iOS" -quiet' "$B"
+    run_heavy tablet-build-ios bash -c 'cmake --build "$0" --config Release -- -jobs "${OMP_NUM_THREADS:-4}" -allowProvisioningUpdates "${@:2}" -destination "$1" -quiet' "$B" "$DEST" "${REG[@]}"
 fi
 APP="$(find "$B" -path '*Release-iphoneos/HoloTablet.app' -maxdepth 3 -type d | head -1)"
 [ -d "$APP" ] || { echo "build finished but HoloTablet.app not found under $B" >&2; exit 1; }
 echo "built $APP"
 
 if [ "${1:-}" = "--install" ]; then
-    DEV="${HOLO_IPAD:-$(xcrun devicectl list devices 2>/dev/null | awk '/iPad/ && /(connected|available)/ {for (i=1;i<=NF;i++) if ($i ~ /^[0-9A-F]{8}-/) {print $i; exit}}')}"
-    [ -n "$DEV" ] || { echo "no connected iPad (xcrun devicectl list devices)" >&2; exit 1; }
     xcrun devicectl device install app --device "$DEV" "$APP"
     echo "installed on $DEV. First launch: trust the developer in Settings > General > VPN & Device Management."
 fi

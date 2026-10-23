@@ -13,7 +13,12 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QQuickWindow>
 #include <QSettings>
+#include <QStandardPaths>
+#include <QTimer>
 
 int main(int argc, char **argv)
 {
@@ -30,9 +35,11 @@ int main(int argc, char **argv)
     QCommandLineOption oSnap(QStringLiteral("snapshot"), QStringLiteral("Render offscreen, save a PNG, exit."), QStringLiteral("png"));
     QCommandLineOption oAfter(QStringLiteral("after"), QStringLiteral("Seconds before the snapshot."), QStringLiteral("s"), QStringLiteral("6"));
     QCommandLineOption oSize(QStringLiteral("size"), QStringLiteral("Snapshot size."), QStringLiteral("WxH"), QStringLiteral("1366x1024"));
+    QCommandLineOption oGrab(QStringLiteral("grab"), QStringLiteral("After --after seconds (and a first frame), save the window to "
+                             "the app's Documents folder under this name (device tests; fetch it with devicectl copy from)."), QStringLiteral("name"));
     QCommandLineOption oSettings(QStringLiteral("settings"), QStringLiteral("Keep settings (pairings) as INI files in this folder (tests)."),
                                  QStringLiteral("dir"));
-    p.addOptions({oConnect, oCode, oSnap, oAfter, oSize, oSettings});
+    p.addOptions({oConnect, oCode, oSnap, oAfter, oSize, oSettings, oGrab});
     p.process(app);
     if (p.isSet(oSettings)) {
         QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -72,5 +79,25 @@ int main(int argc, char **argv)
     backend.bind(engine.rootObjects().first());
     if (!host.isEmpty())
         backend.connectServer(host, port, p.value(oCode));
+    if (p.isSet(oGrab)) {                                // a screenshot of the real window, for tests on a device
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        const QString name = p.value(oGrab);
+        const int afterMs = int(p.value(oAfter).toDouble() * 1000);
+        auto *t = new QTimer(&app);
+        QElapsedTimer *since = new QElapsedTimer;
+        since->start();
+        QObject::connect(t, &QTimer::timeout, &app, [=, &backend] {
+            if (since->elapsed() < afterMs || (backend.framesShown() == 0 && since->elapsed() < afterMs + 30000))
+                return;
+            t->stop();
+            const QString dir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+            QDir().mkpath(dir);
+            const QString path = dir + QLatin1Char('/') + name;
+            const bool ok = win && win->grabWindow().save(path);
+            qInfo("grab: %s %s (frames %llu, labels %llu)", ok ? "saved" : "FAILED", qPrintable(path),
+                  static_cast<unsigned long long>(backend.framesShown()), static_cast<unsigned long long>(backend.labelsSeen()));
+        });
+        t->start(250);
+    }
     return app.exec();
 }
