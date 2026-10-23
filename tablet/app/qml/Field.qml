@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 
 // A text field. C++ reads `text` when a button is pressed and sets it from the saved settings.
 TextField {

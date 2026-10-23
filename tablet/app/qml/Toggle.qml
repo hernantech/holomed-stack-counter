@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 
 // An on / off switch. C++ sets `checked` and listens for `toggled`.
 Switch {

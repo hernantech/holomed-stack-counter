@@ -32,9 +32,22 @@ run_heavy tablet-build-android bash -c '
     cmake --build "$0" --target apk -j "$N"; rc=$?
     for g in $(find "$0" -maxdepth 3 -name gradlew -type f); do "$g" --stop >/dev/null 2>&1 || true; done
     exit $rc' "$B"
-APK="$(find "$B" -name '*.apk' -path '*outputs/apk*' | head -1)"
-[ -f "$APK" ] || { echo "build finished but no APK under $B" >&2; exit 1; }
-echo "built $APK"
+UNSIGNED="$(find "$B" -name '*.apk' -path '*outputs/apk*' -newer "$B/CMakeCache.txt" | head -1)"
+[ -f "$UNSIGNED" ] || UNSIGNED="$(find "$B" -name '*.apk' -path '*outputs/apk*' | head -1)"
+[ -f "$UNSIGNED" ] || { echo "build finished but no APK under $B" >&2; exit 1; }
+# sideloading needs a signed APK: the release build is signed with the standard Android debug key (made if missing)
+KS="$HOME/.android/debug.keystore"
+if [ ! -f "$KS" ]; then
+    mkdir -p "$HOME/.android"
+    "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey \
+        -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null
+fi
+BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
+APK="$B/HoloTablet.apk"
+"$BT/zipalign" -f -p 4 "$UNSIGNED" "$B/HoloTablet-aligned.apk"
+"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$APK" "$B/HoloTablet-aligned.apk"
+rm -f "$B/HoloTablet-aligned.apk"
+echo "built $APK ($(du -h "$APK" | cut -f1), signed with the debug key)"
 
 if [ "${1:-}" = "--install" ]; then
     adb install -r "$APK"

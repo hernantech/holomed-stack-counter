@@ -1,0 +1,77 @@
+{
+ "summary": {
+  "ort": "1.31.0",
+  "opts": {
+   "ModelFormat": "MLProgram",
+   "MLComputeUnits": "CPUAndGPU",
+   "AllowLowPrecisionAccumulationOnGPU": "0",
+   "RequireStaticInputShapes": "1"
+  },
+  "providers": [
+   "CoreMLExecutionProvider",
+   "CPUExecutionProvider"
+  ],
+  "session_create_s": 47.2,
+  "n": 3,
+  "all_counts_same": true,
+  "min_union_iou": 1.0,
+  "min_comp0_iou": 1.0,
+  "note": "latency is contended unless stated; rf_infer only (pre/post excluded)"
+ },
+ "rows": [
+  {
+   "frame": "0492",
+   "n_inst": [
+    2,
+    2
+   ],
+   "classes_same": true,
+   "inst_iou_min": 1.0,
+   "union_iou": 1.0,
+   "n_comp": [
+    2,
+    2
+   ],
+   "comp0_iou": 1.0,
+   "max_d_score": 0.0,
+   "cpu_ms": 333.5,
+   "coreml_ms": 66.9
+  },
+  {
+   "frame": "0493",
+   "n_inst": [
+    2,
+    2
+   ],
+   "classes_same": true,
+   "inst_iou_min": 1.0,
+   "union_iou": 1.0,
+   "n_comp": [
+    2,
+    2
+   ],
+   "comp0_iou": 1.0,
+   "max_d_score": 0.0,
+   "cpu_ms": 330.7,
+   "coreml_ms": 75.8
+  },
+  {
+   "frame": "0494",
+   "n_inst": [
+    2,
+    2
+   ],
+   "classes_same": true,
+   "inst_iou_min": 1.0,
+   "union_iou": 1.0,
+   "n_comp": [
+    2,
+    2
+   ],
+   "comp0_iou": 1.0,
+   "max_d_score": 2e-05,
+   "cpu_ms": 339.6,
+   "coreml_ms": 69.5
+  }
+ ]
+}

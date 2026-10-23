@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 
 // One segment of a segmented control; `active` is set from C++.
 Button {
