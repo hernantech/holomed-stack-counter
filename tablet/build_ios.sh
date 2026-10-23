@@ -2,34 +2,54 @@
 # Build the iPad app with Xcode and sideload it onto a connected iPad.
 #   tablet/build_ios.sh                 configure + build (Release, signed with your Apple development team)
 #   tablet/build_ios.sh --install       ... and install on the connected iPad (USB or the same network)
+#   tablet/build_ios.sh --nosign        compile and link only, unsigned (a check before an Apple ID is set up)
 # Needs, once: an Apple ID in Xcode > Settings > Accounts (a free personal team works; its profiles last 7 days),
 # Developer Mode on the iPad (Settings > Privacy & Security), and an Xcode that supports the iPad's iPadOS (26.x: Xcode 26).
 # HOLO_TEAM_ID=XXXXXXXXXX picks the team; otherwise the team of the first "Apple Development" certificate is used.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-QT="${QT_IOS:-$HOME/Qt/6.11.0/ios}"
+# ~/Qt/6.11.0/ios on the dev Mac lacks QtQml_debug / QtQuick_debug (its CMake files still reference them), so a complete
+# kit from aqtinstall in ~/Qt-aqt wins when present.
+QT="${QT_IOS:-}"
+[ -n "$QT" ] || { [ -d "$HOME/Qt-aqt/6.11.0/ios" ] && QT="$HOME/Qt-aqt/6.11.0/ios" || QT="$HOME/Qt/6.11.0/ios"; }
 HOST_QT="${QT_MACOS:-$HOME/Qt/6.11.0/macos}"
 B="$ROOT/build/tablet-ios"
 HEAVY="$(cd "$ROOT/../.." 2>/dev/null && pwd)/build/heavy.sh"
 [ -x "$HEAVY" ] || HEAVY=""
 run_heavy() { if [ -n "$HEAVY" ]; then "$HEAVY" "$1" -- "${@:2}"; else "${@:2}"; fi; }
 
+NOSIGN=""
+[ "${1:-}" = "--nosign" ] && NOSIGN=1
 TEAM="${HOLO_TEAM_ID:-}"
-if [ -z "$TEAM" ]; then
+if [ -z "$TEAM" ] && [ -z "$NOSIGN" ]; then
     # the OU of an Apple Development certificate is its team id
     TEAM="$(security find-certificate -a -c "Apple Development" -p 2>/dev/null | openssl x509 -noout -subject 2>/dev/null \
             | sed -n 's/.*OU *= *\([A-Z0-9]\{10\}\).*/\1/p' | head -1 || true)"
 fi
-if [ -z "$TEAM" ]; then
+if [ -z "$TEAM" ] && [ -z "$NOSIGN" ]; then
     echo "No Apple development team found. Add your Apple ID in Xcode > Settings > Accounts (then 'Manage Certificates' >" >&2
     echo "'+' > Apple Development), or set HOLO_TEAM_ID." >&2
     exit 1
 fi
-echo "team $TEAM, Xcode $(xcodebuild -version | head -1 | awk '{print $2}')"
+echo "team ${TEAM:-none (unsigned)}, Xcode $(xcodebuild -version | head -1 | awk '{print $2}')"
 
-"$QT/bin/qt-cmake" -S "$HERE" -B "$B" -G Xcode -DQT_HOST_PATH="$HOST_QT" -DHOLO_TEAM_ID="$TEAM" >/dev/null
-run_heavy tablet-build-ios cmake --build "$B" --config Release -- -allowProvisioningUpdates -destination "generic/platform=iOS" -quiet
+# CMake 4.0 cannot take the compiler path from an Xcode whose path has a space ("Xcode 26.3.app"): go through a
+# space-free symlink and name the compilers.
+DEV="$(xcode-select -p)"
+EXTRA=()
+if [[ "$DEV" == *" "* ]]; then
+    ln -sfn "${DEV%/Contents/Developer}" "$ROOT/build/Xcode-active.app"
+    export DEVELOPER_DIR="$ROOT/build/Xcode-active.app/Contents/Developer"
+    TC="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin"
+    EXTRA=(-DCMAKE_C_COMPILER="$TC/clang" -DCMAKE_CXX_COMPILER="$TC/clang++" -DCMAKE_OBJCXX_COMPILER="$TC/clang++")
+fi
+"$QT/bin/qt-cmake" -S "$HERE" -B "$B" -G Xcode -DQT_HOST_PATH="$HOST_QT" -DHOLO_TEAM_ID="$TEAM" "${EXTRA[@]}" >/dev/null
+if [ -n "$NOSIGN" ]; then
+    run_heavy tablet-build-ios cmake --build "$B" --config Release -- -destination "generic/platform=iOS" -quiet CODE_SIGNING_ALLOWED=NO
+else
+    run_heavy tablet-build-ios cmake --build "$B" --config Release -- -allowProvisioningUpdates -destination "generic/platform=iOS" -quiet
+fi
 APP="$(find "$B" -path '*Release-iphoneos/HoloTablet.app' -maxdepth 3 -type d | head -1)"
 [ -d "$APP" ] || { echo "build finished but HoloTablet.app not found under $B" >&2; exit 1; }
 echo "built $APP"
