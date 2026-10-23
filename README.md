@@ -116,12 +116,17 @@ the flag:
 xattr -d com.apple.quarantine ~/Downloads/HolomedStackCounter-*-macos-arm64.zip 2>/dev/null   # before unzipping
 ditto -x -k --noqtn ~/Downloads/HolomedStackCounter-*-macos-arm64.zip /Applications       # ditto copies the flag unless --noqtn
 xattr -dr com.apple.quarantine /Applications/HolomedStackCounter.app                          # after; the usual fix
-codesign --force --deep -s - /Applications/HolomedStackCounter.app   # only if it still says "damaged"
 ```
+
+**"is damaged"** means the files don't match the signature: the download is incomplete or was changed. Re-download and run
+the `shasum -c` check from the release notes. Re-sign (`codesign --force --deep -s - /Applications/HolomedStackCounter.app`)
+only if that check printed OK and it still says "damaged"; re-signing a bad copy would hide the corruption. Safari unzips
+downloads by default and deletes the zip: then clear the flag on `~/Downloads/HolomedStackCounter.app` and move it to
+/Applications (or re-download the zip with `gh release download` to verify it).
 
 Without Terminal:
 - **macOS 15 and newer:** open the app once, then System Settings → Privacy & Security → **Open Anyway**. The button shows for
-  about an hour after the blocked attempt and may ask for an admin password.
+  about an hour after the blocked attempt and asks for your Mac login password (or Touch ID).
 - **macOS 14 and older:** right-click → Open → Open.
 
 Move the app into /Applications *before* its first launch, or macOS runs it from a temporary read-only location. Each new

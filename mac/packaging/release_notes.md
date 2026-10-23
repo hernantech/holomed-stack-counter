@@ -17,15 +17,34 @@ xattr -dr com.apple.quarantine /Applications/HolomedStackCounter.app   # clear t
 open /Applications/HolomedStackCounter.app
 ```
 
+**Safari may have unzipped it for you** (it does by default, and deletes the zip). If Downloads has
+`HolomedStackCounter.app` and no zip, the download can't be checksum-verified. Better: re-download the zip with
+"Download Linked File" or `gh release download`. Or use the app as it is:
+
+```bash
+xattr -dr com.apple.quarantine ~/Downloads/HolomedStackCounter.app
+mv ~/Downloads/HolomedStackCounter.app /Applications/ && open /Applications/HolomedStackCounter.app
+```
+
 ### If macOS blocks it ("Not Opened … Apple could not verify" or "is damaged")
 
 The app is ad-hoc signed, not notarized (no paid Apple Developer account). macOS Gatekeeper therefore blocks any copy that
-a browser downloaded. Clear the quarantine flag, and re-sign only if it still says "damaged":
+a browser downloaded:
 
-```bash
-xattr -dr com.apple.quarantine /Applications/HolomedStackCounter.app   # the usual fix
-codesign --force --deep -s - /Applications/HolomedStackCounter.app      # only if it still says "damaged"
-```
+- **"Not Opened" / "Apple could not verify":** the quarantine flag. Clear it:
+
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/HolomedStackCounter.app
+  ```
+
+- **"is damaged and can't be opened":** the app's files don't match its signature. The download is incomplete or was
+  changed. Delete it, download the zip again and run the `shasum` check above.
+  - Only if `shasum` printed **OK** and it *still* says "damaged" (some copy tools strip signatures), re-sign it locally.
+  - Re-signing a copy that failed the check would hide a corrupted or modified download.
+
+  ```bash
+  codesign --force --deep -s - /Applications/HolomedStackCounter.app      # only after shasum printed OK
+  ```
 
 Without Terminal:
 - **First, move it:** move `HolomedStackCounter.app` into **Applications** on its own *before* the first launch. Otherwise
@@ -33,7 +52,7 @@ Without Terminal:
 - **macOS 15 and newer:** open the app once (it is blocked), then go to **System Settings → Privacy & Security**, scroll to
   Security, click **Open Anyway** and confirm.
   - The button shows for about an hour after the blocked attempt.
-  - It may ask for an administrator's password.
+  - It asks for your Mac login password (or Touch ID), then click **Open Anyway** once more.
 - **macOS 14 and older:** right-click the app → **Open** → **Open**.
 
 Things to know:
