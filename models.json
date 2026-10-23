@@ -17,9 +17,6 @@
    "note": "Released CoLSR (WACV 2026) weights, frozen; the counter is fp32 with TF32 off.",
    "sources": [
     {
-     "local": "~/work/holomed/deployment/colsr_weights/colsr_released_model_only.pth"
-    },
-    {
      "mirror": "colsr/weights/colsr_released_model_only.pth"
     },
     {
@@ -222,10 +219,13 @@
    "path": "top_model_serving/onnx/1_k1_r1296_1296px/L2_s42_final_ema.onnx",
    "sha256": "8d261c98054df899e7fbb05b4ffaa588ef759ee89e19d97bdb83946f4badee63",
    "res": 1296,
-   "note": "ONNX opset 16 of the checkpoint above; not on S3 (yet): copied from a checkout or re-exported.",
+   "note": "ONNX opset 16 of the checkpoint above (on S3 with a .sha256 sidecar; re-exportable from the .pth).",
    "sources": [
     {
      "mirror": "top_model_serving/onnx/1_k1_r1296_1296px/L2_s42_final_ema.onnx"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/serving_onnx/1_k1_r1296_1296px/L2_s42_final_ema.onnx"
     },
     {
      "export": "k1_r1296_L2_pth"
@@ -257,10 +257,13 @@
    "path": "top_model_serving/onnx/2_z1_zoom_crop_specialist/global_T1s_run1_L1_final_ema.onnx",
    "sha256": "89e1cf8db6119a344d124af3764710a075132029d1c75d2fa132ad176f3fac65",
    "res": 864,
-   "note": "ONNX opset 16 of the checkpoint above; not on S3 (yet): copied from a checkout or re-exported.",
+   "note": "ONNX opset 16 of the checkpoint above (on S3 with a .sha256 sidecar; re-exportable from the .pth).",
    "sources": [
     {
      "mirror": "top_model_serving/onnx/2_z1_zoom_crop_specialist/global_T1s_run1_L1_final_ema.onnx"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/serving_onnx/2_z1_zoom_crop_specialist/global_T1s_run1_L1_final_ema.onnx"
     },
     {
      "export": "t1s_run1_L1_pth"
@@ -349,10 +352,13 @@
    "path": "top_model_serving/onnx/3_ctrl3k_t1s_recipe_3k/L1_s42_final_ema.onnx",
    "sha256": "589347bdbfde32ca66803874678f50b432c828ad372e6eb8f3fc5a22ad8c2ead",
    "res": 864,
-   "note": "ONNX opset 16 of the checkpoint above; not on S3 (yet): copied from a checkout or re-exported.",
+   "note": "ONNX opset 16 of the checkpoint above (on S3 with a .sha256 sidecar; re-exportable from the .pth).",
    "sources": [
     {
      "mirror": "top_model_serving/onnx/3_ctrl3k_t1s_recipe_3k/L1_s42_final_ema.onnx"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/serving_onnx/3_ctrl3k_t1s_recipe_3k/L1_s42_final_ema.onnx"
     },
     {
      "export": "ctrl3k_L1_pth"
@@ -384,10 +390,13 @@
    "path": "top_model_serving/onnx/3_ctrl3k_t1s_recipe_3k/L2_s42_final_ema.onnx",
    "sha256": "f2d49573b65ab4f3889bdaa179f7b93e9be577cfec6a90d4bd53b34e9245ddec",
    "res": 864,
-   "note": "ONNX opset 16 of the checkpoint above; not on S3 (yet): copied from a checkout or re-exported.",
+   "note": "ONNX opset 16 of the checkpoint above (on S3 with a .sha256 sidecar; re-exportable from the .pth).",
    "sources": [
     {
      "mirror": "top_model_serving/onnx/3_ctrl3k_t1s_recipe_3k/L2_s42_final_ema.onnx"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/serving_onnx/3_ctrl3k_t1s_recipe_3k/L2_s42_final_ema.onnx"
     },
     {
      "export": "ctrl3k_L2_pth"
@@ -419,10 +428,13 @@
    "path": "top_model_serving/onnx/4_t1s_all_deployed_6k/ALL_final_ema.onnx",
    "sha256": "5ffa04f9d46b23139c8fce0367a9bd4b53f69bc5f95cd3d177e9ee55d9879747",
    "res": 864,
-   "note": "ONNX opset 16 of the checkpoint above; not on S3 (yet): copied from a checkout or re-exported.",
+   "note": "ONNX opset 16 of the checkpoint above (on S3 with a .sha256 sidecar; re-exportable from the .pth).",
    "sources": [
     {
      "mirror": "top_model_serving/onnx/4_t1s_all_deployed_6k/ALL_final_ema.onnx"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/serving_onnx/4_t1s_all_deployed_6k/ALL_final_ema.onnx"
     },
     {
      "export": "t1s_all_pth"
@@ -454,10 +466,13 @@
    "path": "top_model_serving/onnx/5_t1s_all_nop1_3k_candidate/ALL_final_ema.onnx",
    "sha256": "431c13464ec219df31873bd91189516066c0b1b5d2a5d4267f1a87063627229e",
    "res": 864,
-   "note": "ONNX opset 16 of the checkpoint above; not on S3 (yet): copied from a checkout or re-exported.",
+   "note": "ONNX opset 16 of the checkpoint above (on S3 with a .sha256 sidecar; re-exportable from the .pth).",
    "sources": [
     {
      "mirror": "top_model_serving/onnx/5_t1s_all_nop1_3k_candidate/ALL_final_ema.onnx"
+    },
+    {
+     "s3": "rfdetr_runs/segcls/serving_onnx/5_t1s_all_nop1_3k_candidate/ALL_final_ema.onnx"
     },
     {
      "export": "t1s_all_nop1_3k_pth"
