@@ -57,7 +57,10 @@ def register_logit():
             x = mb.clip(x=x, alpha=float(eps), beta=float(1 - eps))
         one_minus = mb.sub(x=1.0, y=x)
         context.add(mb.log(x=mb.real_div(x=x, y=one_minus), name=node.name))
-    register_torch_op(logit, torch_alias=['logit'])
+    try:
+        register_torch_op(logit, torch_alias=['logit'])
+    except ValueError:              # coremltools 9.0 ships its own logit converter (the check step verifies the numbers)
+        pass
 
 
 def capture_inputs(lc, LC, macshim, frame):
