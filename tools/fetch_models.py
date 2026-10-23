@@ -5,7 +5,8 @@ Weights are not in git. Each models.json item has a repo-relative `path`, a `sha
   {"local": "<abs path>"}       copy from a path on this machine (e.g. ~/work/holomed/rfdetr/...), if it exists
   {"mirror": "<rel path>"}       copy (APFS clone / hardlink when possible) from another checkout given with --mirror DIR
   {"dev-workstation": "<abs path>"}   rsync over ssh from --remote (default user@dev.example); a trailing / means a directory
-  {"s3": "<key>"}                aws s3 cp from the manifest's bucket (profile $AWS_PROFILE, default holomed)
+  {"s3": "<key>"}                the manifest's bucket: the aws CLI if installed (handles SSO), else tools/s3lite.py (stdlib)
+                                 with an org key from env vars or ~/.aws/credentials [--profile] (default $AWS_PROFILE, else holomed)
   {"s3-tar": "<key>", "member": "<dir in tar>"}   download a tar once, extract one directory
   {"hf": "<repo id>"}            Hugging Face save_pretrained (bert-base-uncased for CoLSR; needs transformers)
   {"export": "<item id>"}        build an ONNX from another item's .pth (top_model_serving/scripts/export_onnx.py, needs
@@ -18,11 +19,19 @@ Usage:
   python tools/fetch_models.py --source s3           # force one source kind (mirror | dev-workstation | s3 | hf | export)
   python tools/fetch_models.py --dest DIR            # fetch into another root (default: $HOLOMED_ROOT, else this checkout)
   python tools/fetch_models.py --group app           # only what the Qt app needs: seg7_432 + phase2 (~1.7 GB)
+S3 with your own org AWS key (no aws CLI or boto3 needed):
+  python tools/fetch_models.py --setup-s3            # paste your access key once -> ~/.aws/credentials [holomed] (chmod 600)
+  python tools/fetch_models.py --check-s3            # which S3 objects your key can read (HEAD only, nothing downloaded)
+  python tools/fetch_models.py --source s3           # fetch from S3 only (bert-base-uncased is not on S3: drop --source for it)
+  python tools/fetch_models.py --print-iam-policy    # the read-only IAM policy an admin attaches to org users
 Inside the packaged app (HolomedStackCounter.app/Contents/MacOS/fetch-models) the defaults are --group app and
 --dest ~/Library/Application Support/HolomedStackCounter (or $HOLOMED_ROOT), the app's data root.
 Stdlib only. Never overwrites a file whose sha256 already matches; a mismatching file is moved aside to <name>.bad.
 """
-import argparse, hashlib, json, os, shutil, subprocess, sys, tarfile, tempfile
+import argparse, configparser, getpass, hashlib, json, os, shutil, subprocess, sys, tarfile, tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import s3lite  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANIFEST = os.path.join(ROOT, 'models.json')
@@ -71,6 +80,39 @@ def run(cmd, **kw):
     return subprocess.run(cmd, **kw).returncode == 0
 
 
+def bucket_region(M):
+    return M['bucket'].replace('s3://', '').strip('/'), M.get('region', 'us-west-2')
+
+
+def s3_get(M, key, out, a):
+    """aws CLI first (covers SSO / credential_process), then the stdlib signer with env / ~/.aws/credentials keys."""
+    if shutil.which('aws'):
+        env = dict(os.environ)
+        if not env.get('AWS_ACCESS_KEY_ID'):
+            env['AWS_PROFILE'] = a.profile
+        if run(['aws', 's3', 'cp', '--only-show-errors', f"{M['bucket']}/{key}", out], env=env):
+            return True
+        print('  (aws CLI failed; trying the built-in S3 client)')
+    cred = s3lite.credentials(a.profile)
+    if not cred:
+        print(f'  (no AWS credentials: run with --setup-s3, or set AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)')
+        return False
+    b, r = bucket_region(M)
+    print(f'  s3lite GET s3://{b}/{key}  ({cred["source"]})', flush=True)
+    return s3lite.download(b, r, key, out, cred)
+
+
+def ssh_ok(a):
+    if a.no_ssh:
+        return False
+    if a._ssh is None:
+        a._ssh = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', a.remote, 'true'],
+                                capture_output=True).returncode == 0
+        if not a._ssh:
+            print(f'  (dev-workstation {a.remote} not reachable: skipping it for the rest of this run)')
+    return a._ssh
+
+
 def try_source(kind, src, it, dest, a, M):
     p = os.path.join(dest, it['path'])
     os.makedirs(os.path.dirname(p.rstrip('/')) or '.', exist_ok=True)
@@ -88,26 +130,17 @@ def try_source(kind, src, it, dest, a, M):
         os.replace(tmp, p)
         return True
     if kind == 'dev-workstation':
-        if subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', a.remote, 'true'],
-                          capture_output=True).returncode != 0:
-            print(f'  (dev-workstation {a.remote} not reachable)')
+        if not ssh_ok(a):
             return False
         if src.endswith('/'):
             return run(['rsync', '-a', '--partial', f'{a.remote}:{src}', p.rstrip('/') + '/'])
         return run(['rsync', '-a', '--partial', f'{a.remote}:{src}', p])
     if kind == 's3':
-        if not shutil.which('aws'):
-            print('  (aws CLI not installed)')
-            return False
-        return run(['aws', 's3', 'cp', '--only-show-errors', f"{M['bucket']}/{src}", p],
-                   env=dict(os.environ, AWS_PROFILE=os.environ.get('AWS_PROFILE', 'holomed')))
+        return s3_get(M, src, p, a)
     if kind == 's3-tar':
-        if not shutil.which('aws'):
-            return False
         with tempfile.TemporaryDirectory(dir=dest) as td:
             tar = os.path.join(td, 'x.tar')
-            if not run(['aws', 's3', 'cp', '--only-show-errors', f"{M['bucket']}/{src}", tar],
-                       env=dict(os.environ, AWS_PROFILE=os.environ.get('AWS_PROFILE', 'holomed'))):
+            if not s3_get(M, src, tar, a):
                 return False
             member = it['member'].rstrip('/')
             with tarfile.open(tar) as t:
@@ -159,6 +192,74 @@ def fetch(it, dest, a, M):
     return False
 
 
+def s3_keys(items):
+    return [(it, next(iter(s.values()))) for it in items for s in it['sources'] if next(iter(s)) in ('s3', 's3-tar')]
+
+
+def check_s3(items, a, M):
+    """HEAD every S3 object the selected items use. True if the key can read all of them."""
+    cred = s3lite.credentials(a.profile)
+    b, r = bucket_region(M)
+    if not cred:
+        print(f'No AWS key found (env vars, or [{a.profile}] / [default] in ~/.aws/credentials). Run with --setup-s3.')
+        return False
+    kid = cred['key']
+    print(f"AWS key {kid[:4]}…{kid[-4:]} from {cred['source']}; bucket s3://{b} ({r})")
+    ok = True
+    for it, key in s3_keys(items):
+        st, info = s3lite.head(b, r, key, cred)
+        ok &= st == 'ok'
+        print(f"  {st:<7} {it['id']:<26} {key}  " + (f'{info / 2**20:.0f} MB' if st == 'ok' else info))
+    nos3 = [it['id'] for it in items if not any(next(iter(s)) in ('s3', 's3-tar') for s in it['sources'])]
+    if nos3:
+        print(f"  (not on S3, fetched another way: {', '.join(nos3)})")
+    if not ok:
+        print('\nSome objects are not readable with this key: ask an admin to attach the policy from --print-iam-policy.')
+    return ok
+
+
+def setup_s3(a, M):
+    """Store an org access key as profile a.profile in ~/.aws/credentials (chmod 600) + its region in ~/.aws/config."""
+    b, r = bucket_region(M)
+    print(f'Store an AWS access key that can read s3://{b} as profile [{a.profile}] in ~/.aws/credentials.')
+    print('(Ask an admin for an IAM user key with the policy from --print-iam-policy. The secret is not echoed.)')
+    kid = input('AWS Access Key ID: ').strip()
+    secret = getpass.getpass('AWS Secret Access Key: ').strip()
+    if not kid or not secret:
+        sys.exit('nothing stored')
+    d = os.path.expanduser('~/.aws')
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    cpath, gpath = os.path.join(d, 'credentials'), os.path.join(d, 'config')
+    cp = configparser.RawConfigParser()
+    cp.read(cpath)
+    if cp.has_section(a.profile) and input(f'[{a.profile}] already exists in {cpath}; replace it? [y/N] ').strip().lower() != 'y':
+        sys.exit('kept the existing profile')
+    if not cp.has_section(a.profile):
+        cp.add_section(a.profile)
+    cp.set(a.profile, 'aws_access_key_id', kid)
+    cp.set(a.profile, 'aws_secret_access_key', secret)
+    fd = os.open(cpath, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        cp.write(f)
+    os.chmod(cpath, 0o600)
+    gp = configparser.RawConfigParser()
+    gp.read(gpath)
+    sec = a.profile if a.profile == 'default' else f'profile {a.profile}'
+    if not gp.has_section(sec):
+        gp.add_section(sec)
+    gp.set(sec, 'region', r)
+    with open(gpath, 'w') as f:
+        gp.write(f)
+    print(f'saved [{a.profile}] in {cpath} (600), region {r} in {gpath}\n')
+
+
+def iam_policy(items, M):
+    b, _ = bucket_region(M)
+    res = sorted({f'arn:aws:s3:::{b}/{key}' for _, key in s3_keys(items)})
+    return dict(Version='2012-10-17', Statement=[dict(Sid='HolomedStackCounterModelsRead', Effect='Allow',
+                                                       Action=['s3:GetObject'], Resource=res)])
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--group', action='append', help='phase1 | phase2 | app (seg7_432 + phase2) | eval | train | extra | all '
@@ -171,14 +272,29 @@ def main():
     ap.add_argument('--dest', default=default_dest(), help='data root to fetch into (default %(default)s)')
     ap.add_argument('--python', default='', help='python with transformers, for the hf source (default: this one)')
     ap.add_argument('--export-python', default='', help='segcls-serve env python, for the export source')
+    ap.add_argument('--profile', default=os.environ.get('AWS_PROFILE') or 'holomed', help='AWS profile for S3 (default %(default)s)')
+    ap.add_argument('--no-ssh', action='store_true', help='never try the dev-workstation source')
+    ap.add_argument('--setup-s3', action='store_true', help='store your org AWS key as --profile, then check access')
+    ap.add_argument('--check-s3', action='store_true', help='check which S3 objects your key can read; nothing downloaded')
+    ap.add_argument('--print-iam-policy', action='store_true', help='print the read-only IAM policy for the selected groups '
+                    '(default: all groups)')
     a = ap.parse_args()
+    a._ssh = None
     M = json.load(open(MANIFEST))
-    groups = set(a.group or (['app'] if BUNDLED else ['phase1', 'phase2']))
+    groups = set(a.group or (['all'] if a.print_iam_policy else ['app'] if BUNDLED else ['phase1', 'phase2']))
     items = [it for it in M['items'] if in_groups(it, groups)]
     if a.only:
         ids = set(a.only.split(','))
         items = [it for it in M['items'] if it['id'] in ids]
     dest = os.path.abspath(os.path.expanduser(a.dest))
+    if a.print_iam_policy:
+        print(json.dumps(iam_policy(items, M), indent=2))
+        return
+    if a.setup_s3:
+        setup_s3(a, M)
+        sys.exit(0 if check_s3(items, a, M) else 1)
+    if a.check_s3:
+        sys.exit(0 if check_s3(items, a, M) else 1)
     if a.list:
         for it in items:
             st, info = status(it, dest)

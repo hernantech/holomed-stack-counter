@@ -31,13 +31,32 @@ mac/gui/run_qt.sh --source cam102             # Qt app (or mac/gui/run_gui.sh fo
 
 | group | what | where it lands | fetched from |
 |---|---|---|---|
-| `phase1` | mask ONNX models: `seg7_432` (live default), `t1s_all` (deployable segcls), `k1_r1296_L2`, `ctrl3k_L1/L2`, `t1s_all_nop1_3k` | `top_model_serving/onnx/` | seg7: S3 / dev-workstation. segcls: re-exported from the .pth (`--export-python <segcls-serve python>`), or `--mirror` an existing checkout |
+| `phase1` | mask ONNX models: `seg7_432` (live default), `t1s_all` (deployable segcls), `k1_r1296_L2`, `ctrl3k_L1/L2`, `t1s_all_nop1_3k` | `top_model_serving/onnx/` | S3 (segcls exports under `rfdetr_runs/segcls/serving_onnx/`) / dev-workstation / re-export from the .pth (`--export-python <segcls-serve python>`) |
 | `phase2` | CoLSR released weights, `bert-base-uncased`, the six QSet heads | `colsr/weights/`, `colsr/CoLSR/checkpoints/`, `quinn_quentin_pool_v1/heads/` | S3 / dev-workstation / Hugging Face |
 | `train` | `.pth` checkpoints: 10 segcls (`top_model/`), seg7 432 best EMA | `top_model/`, `checkpoints/` | S3 (exact keys, matched by sha256) / dev-workstation |
 | `eval` | real_v2 frames | `data/real_v2/frames1080/` | dev-workstation / S3 tar |
 
 Useful flags: `--list` (status, no transfer), `--group all`, `--group app` (only what the Qt app needs: `seg7_432` + phase2),
-`--only id,id`, `--source s3|dev-workstation|mirror|hf|export`, `--dest DIR`.
+`--only id,id`, `--source s3|dev-workstation|mirror|hf|export`, `--dest DIR`, `--no-ssh`.
+
+### From S3 with your own org AWS key
+
+No aws CLI, boto3 or dev-workstation access needed: `tools/s3lite.py` signs the S3 requests itself (stdlib, SigV4). It reads the
+key from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, else from `~/.aws/credentials` (profile `--profile`, default
+`$AWS_PROFILE`, else `holomed`, then `[default]`). If the aws CLI is installed it is tried first, so SSO profiles work too.
+
+```bash
+tools/fetch_from_s3.sh --group app      # check access, ask for your key if needed, then fetch (run in the colsr-mac env)
+python tools/fetch_models.py --setup-s3 # store a key as [holomed] in ~/.aws/credentials (chmod 600) + region us-west-2
+python tools/fetch_models.py --check-s3 # which objects your key can read (HEAD requests only, nothing downloaded)
+```
+
+In the packaged app: `HolomedStackCounter.app/Contents/MacOS/fetch-models --setup-s3`, then `fetch-models`.
+
+**Admins:** give org users an IAM user or role with the read-only policy in `docs/iam/holomed-models-readonly.json`
+(every manifest object, `s3:GetObject` only) or `docs/iam/holomed-models-readonly-app.json` (just the Qt app's set).
+Regenerate both with `python tools/fetch_models.py --print-iam-policy [--group app]` after `models.json` changes.
+`bert-base-uncased` is not on S3; it comes from Hugging Face.
 
 The mask models available at runtime are listed in `top_model_serving/registry.json`. Pick one in either app:
 - **Qt:** the Models tab;

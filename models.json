@@ -1,5 +1,6 @@
 {
  "bucket": "s3://DATA_BUCKET",
+ "region": "us-west-2",
  "groups": {
   "phase1": "stack-mask segmenters, ONNX (the live apps)",
   "phase2": "the counter: CoLSR + BERT + six QSet heads (the live apps)",
