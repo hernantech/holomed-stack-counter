@@ -43,6 +43,19 @@ First run on the iPad Pro 12.9" 4th gen (2026-10-23):
 - The server was this Mac (counter on the GPU, looping clip). The iPad (iPadOS 26.7.1) reached it over the tailnet, routed directly over the LAN.
 - It paired with the code, showed live video at 18 fps, received 8 count updates (2.8 s each) and drew the overlay.
 
+## Background and reopen
+
+**Keep running in the background** is a switch on the Connect tab, on by default.
+- In the background the app stays connected: the video pauses and the counts and state keep coming. The video is back about 1 s after you return.
+- On iOS a silent audio session holds the process. It mixes with your other audio and never interrupts it. This is for sideloading only; App Store review would need Picture in Picture instead.
+- On Android a foreground service holds the process and shows the counts in its notification. Swiping the app away stops it.
+
+**Reopened after a close:** the app reconnects to the last server, unless you pressed Disconnect, and comes back on the last tab. The recent-servers list keeps up to 6 servers, for example the Mac and the Jetson, each with its own pairing.
+
+**Checked on the iPad (2026-10-23, live cam102 server on this Mac):**
+- Sent to the background (Settings opened): still connected, and the server's encoder stopped. Back in the app: the encoder restarted.
+- Process terminated, then relaunched without arguments: it reconnected by itself with the saved pairing.
+
 ## USB
 
 | tablet | how |
