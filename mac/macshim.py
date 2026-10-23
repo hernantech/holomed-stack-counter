@@ -15,7 +15,7 @@ Patches (applied by install(), only when CUDA is absent):
     defaults to 'cuda'; TokExtractor moves the model to the real device afterwards.
   - torch.cuda.synchronize -> torch.mps.synchronize once a counter uses the GPU, else a no-op, for live_count's stage timing.
   - torch.cuda.max_memory_allocated / _reserved -> MPS driver memory (or 0), for live_count's eval summary.
-  - device 'metal' (opt-in: qq --device metal, HOLOMED_DEVICE=metal, or load_counter('metal')): MacCounter is built on the
+  - device 'metal' (the apps' default via APP_DEVICE; qq --device metal, HOLOMED_DEVICE=metal, load_counter('metal')): built on the
     CPU, then mac/metal.py moves only CoLSR's forward to the Apple GPU and fixes the one MPS op that drifted
     (BiMultiHeadAttention). Without a usable GPU it falls back to the cpu with a message. devices() lists the choices.
   - live_count.LiveCounter -> MacCounter (Mac defaults, fp32 only: autocast('cuda') would silently be a no-op here).
@@ -160,7 +160,7 @@ def devices():
     return [dict(d, available=d['id'] == 'cpu' or ok, reason='' if d['id'] == 'cpu' else why) for d in DEVICES]
 
 
-APP_DEVICE = 'cpu'  # the apps' preferred device when the GPU is usable ('metal' once confirmed); `qq` keeps auto = cpu
+APP_DEVICE = 'metal'  # the apps' device (falls back to cpu without a usable GPU); `qq` keeps auto = cpu, the parity reference
 
 
 def app_device_name():

@@ -330,7 +330,8 @@ Measured on 2026-10-22 with the Mac heavily loaded (load average 20 to 50, torch
 - `cpu` is everything on the CPU: the validated default and the parity reference.
 - `metal` runs CoLSR's forward on the Apple GPU (PyTorch MPS, fp32). The post-processing, the six heads, the orientation
   field and the mask model stay on the CPU, inside the same `--threads` budget, so the 80 % rule is unchanged.
-- The default is `$HOLOMED_DEVICE`, else `macshim.APP_DEVICE`, which is still `cpu`.
+- The default is `$HOLOMED_DEVICE`, else `macshim.APP_DEVICE` = `metal` (decided 2026-10-23); `qq` keeps cpu as the
+  parity reference.
 - `metal` without a usable GPU falls back to the CPU and says why under the drop-down. The option is greyed out when torch
   reports no Metal GPU.
 

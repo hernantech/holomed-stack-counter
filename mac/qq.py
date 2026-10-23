@@ -9,7 +9,7 @@
   qq feed SOURCE [live_feed.py flags]            the Orin live loop, headless: SOURCE = video file, rtsp://..., dir:FRAMES.
                                                  Writes <out>/latest.jpg, live.jsonl (+ live.mp4 with --mp4)
   --device (before the command)                  auto = $HOLOMED_DEVICE, else cpu (the validated default); metal = CoLSR's
-                                                 forward on the Apple GPU (opt-in, fp32; parity + timings in mac/README.md)
+                                                 forward on the Apple GPU (fp32; the apps' default; parity + timings in mac/README.md)
 
 The counter needs a stack mask: its readout is calibrated inside a tight (exact) stack mask; a loose polygon adds ~+1 on
 small stacks (README "Performance"). Outputs go to deployment/out/ unless --out is given.
@@ -154,7 +154,7 @@ def cmd_feed(a, rest):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--device', default='auto', help='auto = $HOLOMED_DEVICE, else cpu (the validated default); metal = '
-                    "CoLSR's forward on the Apple GPU, fp32, opt-in (mac/metal.py; falls back to cpu without a GPU); "
+                    "CoLSR's forward on the Apple GPU, fp32 (mac/metal.py; falls back to cpu without a GPU); "
                     'mps = everything on MPS, no fix (debug only)')
     ap.add_argument('--profile', action='store_true', help='sample CPU / RAM / GPU every 1 s (mac/resmon.py) to '
                     'out/resources/<cmd>_<time>.csv and print mean / peak at the end')

@@ -2,8 +2,8 @@
 
 Runs the counter of record, **Quinn x3 + Quentin-last x3**, on this Mac (M1 Max). That is frozen released CoLSR, the
 structure-tensor orientation field, and six QSet heads, with their count expectations averaged and rounded. Same code
-and weights as the Mayo eval and the Orin deploy. It runs on the CPU by default; `--device metal` (opt-in) runs CoLSR's
-forward on the Apple GPU (see "Device").
+and weights as the Mayo eval and the Orin deploy. The apps run CoLSR's forward on the Apple GPU (`metal`); `qq` runs on
+the CPU unless given `--device metal` (see "Device").
 
 ## Layout (`~/work/holomed/deployment/`)
 
@@ -14,7 +14,7 @@ forward on the Apple GPU (see "Device").
 | `data/real_v2/` | the 214 1080p real frames the Mayo tables were scored on, SAM 3.1 exact masks, labels |
 | `data/cf_root/` | Mayo reference tables (6 heads) for the parity check |
 | `mac/macshim.py` | points the deploy code at the above and patches its CUDA-only calls (see its docstring); device selection (`devices()`, `load_counter()`) |
-| `mac/metal.py` | the opt-in Apple-GPU path: CoLSR's forward on MPS + the one-op MPS fix |
+| `mac/metal.py` | the Apple-GPU path: CoLSR's forward on MPS + the one-op MPS fix |
 | `mac/metal_diag.py` | GPU tools: the parity bar on two eval outputs (`compare`), per-update timing (`bench`), MPS-vs-CPU drift finders |
 | `mac/metal_masks.py` | the RF-DETR mask models on onnxruntime's CoreML EP vs its CPU EP (mask IoU, latency) |
 | `mac/qq`, `mac/qq.py` | the CLI |
@@ -35,7 +35,7 @@ because `~/.local/lib/python3.9` holds broken packages that otherwise shadow the
 cd ~/work/holomed/deployment
 ./mac/qq eval                       # 204 real_v2 frames, exact masks, then parity vs the Mayo tables
 ./mac/qq eval --limit 3             # quick smoke
-./mac/qq --device metal eval        # the same with CoLSR on the Apple GPU (opt-in, see "Device"); --device goes first
+./mac/qq --device metal eval        # the same with CoLSR on the Apple GPU (see "Device"); --device goes first
 ./mac/qq image FRAME.png --mask STACK_MASK.png      # mask: png/npz, > 0 = stack, any size
 ./mac/qq image FRAME.png --poly "x,y x,y x,y ..."   # polygon in image pixels (loose: expect ~+1 on small stacks)
 ./mac/qq image FRAME.png --auto                     # RF-DETR seg-medium stack masks (the live grouping rule)
@@ -66,7 +66,8 @@ Both GUIs have three selectors that switch at runtime, and CLI flags for the sta
   the last 3 models (`--mask-cache`).
 - **Counter heads**: `pool_v1` (all six, default, bit-identical to before), `quinn_x3`, `quentin_last_x3`, or one of the six heads.
   All six heads always run; a selection only changes which expectations are averaged (`MacCounter.reselect` in `macshim.py`).
-- **Device** (`--device`): `cpu` (default) or `metal`, CoLSR's forward on the Apple GPU (see "Device" below). Switching reloads
+- **Device** (`--device`): `metal` (the default where the GPU is usable: CoLSR's forward on the Apple GPU, see "Device" below)
+  or `cpu`. Switching reloads
   the counter on the new device in a few seconds while the video plays on.
 
 Switching resets the tracks and the median history. A counter switch re-derives the last count at once (about 0.2 s, no model runs).
@@ -91,9 +92,10 @@ is identical on every frame.
 
 The one flip in the 2.2.1 run is frame 0517, a 5-stack with the pool on the 4.5 boundary: Mac 4.49 → 4, Mayo 4.56 → 5. Two heads' third-ranked count swaps at p = 0.07 (3 vs 6), which is a readout tie, not drift. The Orin flagged the same frame. Timing: median 5.7 s/frame (CoLSR forward 4.5 s, heads 1.0 s, field 0.18 s on a parallel thread), with other jobs on the machine.
 
-## Device: CPU (default) or the Apple GPU (`metal`, opt-in)
+## Device: the Apple GPU (`metal`, the apps' default) or the CPU (`qq`'s default, the parity reference)
 
-`auto` is the CPU, the validated default. `metal` runs **only CoLSR's forward** (Swin + BERT + the deformable
+For `qq`, `auto` is the CPU, the parity reference. The apps start on `metal` (`macshim.APP_DEVICE`). `metal` runs **only
+CoLSR's forward** (Swin + BERT + the deformable
 transformer, about 80 % of the CPU time) on the GPU through PyTorch MPS, in fp32. Its outputs are copied back, and the
 post-processing, the six heads and the orientation field run the unchanged CPU code. No op falls back to the CPU: the
 evals below ran with `PYTORCH_ENABLE_MPS_FALLBACK=0`.
@@ -219,15 +221,17 @@ The columns:
 
 ### Recommendation
 
-- **`qq` keeps `auto` = cpu as the parity reference.** The apps start on `macshim.app_default_device()`, which stays cpu
-  until `APP_DEVICE` is switched.
+- **Decided 2026-10-23: the apps default to metal on torch 2.8** (`macshim.APP_DEVICE = 'metal'`). They fall back to the
+  CPU where MPS is missing, and the CPU is one click away in the device selector. `qq` keeps `auto` = cpu, the parity
+  reference.
 - **Make metal on torch 2.8 the apps' default where the GPU is available, falling back to the CPU elsewhere.**
   - It is the fastest placement: 3.3 s against 6.4 s per update, at well under half the CPU.
   - Its Mayo parity matches the CPU's: 203 / 204, macro 0.100.
   - It passes bar v2 against the shipped CPU (2.2.1). Against CPU 2.8 it fails only on edge frame 0526.
   - Its counts don't move with the thread count.
-  - The switch is one line (`APP_DEVICE = 'metal'`) once confirmed. It is worth a live soak of about an hour on the PTZ
-    feed first (steady GPU memory, unaffected video), and the GUI device selector, so a user can go back to the CPU.
+  - Bar v2, stated as it is: metal 2.8 passes against the shipped CPU 2.2.1, and fails against CPU 2.8 only on edge frame
+    0526.
+  - Still worth doing: a live soak of about an hour on the PTZ feed (steady GPU memory, unaffected video).
 - **Metal on torch 2.2.1 isn't worth it:** 5.3 s per update against 6.4 s.
 - **Core ML or MPS for the Mac app: ship MPS now.**
   - **MPS's case:** it is already in the app (one torch model, any input size, no extra file), packaged and smoke-tested

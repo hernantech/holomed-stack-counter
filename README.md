@@ -152,8 +152,10 @@ loads both screens, then exits 0. The live cameras also need `ffmpeg` on the PAT
 
 ## Things to know
 
-- **CPU by default; the Apple GPU is opt-in.** `mac/qq --device metal` (or `HOLOMED_DEVICE=metal`) runs CoLSR's forward
-  on the GPU in fp32, and the rest stays on the CPU. Parity, timings and the recommendation are in `mac/README.md`
+- **The apps run on the Apple GPU; `qq` runs on the CPU.** The apps default to `metal` (CoLSR's forward on the GPU in
+  fp32, the rest on the CPU), which is about twice as fast per update. They fall back to the CPU without a usable GPU, and
+  the CPU is one click away in the Models tab. `mac/qq` defaults to the CPU, the parity reference (`--device metal` to
+  compare). Parity, timings and the recommendation are in `mac/README.md`
   ("Device"). Plain MPS read every head 0.2–0.7 low because of one in-place op on torch 2.2.1, which `mac/metal.py`
   fixes exactly. CoLSR must stay fp32 with TF32 off: on an H100, TF32 changed counts on 6% of frames, and fp16 failed
   its parity rule on the Orin.

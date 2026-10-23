@@ -105,7 +105,7 @@ def add_args(ap):
     ap.add_argument('--device', default=None, choices=[d['id'] for d in macshim.DEVICES],
                     help="the counter's device (switchable at runtime): cpu, or metal = CoLSR's forward on the Apple GPU, the rest on "
                          "the CPU within --threads (falls back to cpu without a usable GPU). Default: $HOLOMED_DEVICE, else "
-                         "macshim.APP_DEVICE (cpu)")
+                         "macshim.APP_DEVICE (metal)")
     ap.add_argument('--registry', default=modelzoo.REGISTRY, help='mask-model registry json (see modelzoo.py)')
     ap.add_argument('--mask-cache', type=int, default=3, help='loaded mask models kept in memory (switching back to one is instant)')
     ap.add_argument('--min-rings', type=int, default=2)
@@ -190,6 +190,7 @@ class Pipeline:
         self.device_sel = (a.device or macshim.app_device_name()).strip().lower()   # the counter's device (cpu | metal)
         self.dev_opts = [dict(d, available=None, reason='') for d in macshim.DEVICES]   # availability is known once torch loads
         self._dev_req = False                                        # set_device asked for a counter reload on device_sel
+        self._trim_req = False                                       # Pause asked for the GPU cache to be emptied
         self.entries, reg_problem = modelzoo.load_registry(a.registry, self.classes)
         if reg_problem:
             self.rt['error'] = reg_problem
@@ -344,6 +345,8 @@ class Pipeline:
             self.run_ev.clear()                                     # the worker blocks after the update in flight (if any)
             if state == 'off':
                 self._unload_req = True
+            else:
+                self._trim_req = True                               # paused: the GPU's cached buffers go back (weights stay)
             self.power_info = info
             self.rec.note(dict(type='paused' if state == 'paused' else 'unloading'))
         S.log(f'power: {prev} -> {state}')
@@ -431,6 +434,7 @@ class Pipeline:
         rec = getattr(self, 'rec', None)              # a recording logs the switch (the labels after it carry the new mask_model)
         if rec is not None:
             rec.note(dict(type='mask_model', id=mid, label=e['label'], res=e['res'], classes=list(e['classes']), tau=e['tau'],
+                          device=self.lc.load_report.get('device') if self.lc is not None else self.device_sel,
                           load_s=inf['load_s'], warm_s=inf['warm_s']))
 
     def set_counter(self, cid):
@@ -474,6 +478,19 @@ class Pipeline:
         elif self.rt['counter'] == 'failed':
             self.rt['counter'] = 'pending'                # a failed load may work on the other device
         self.rec.note(dict(type='device', id=dev))
+
+    def _trim_gpu(self):
+        """Worker thread, Pause: hand the GPU allocator's cached buffers back to the system. The counter's weights stay loaded,
+        so Run resumes at once; Off (_unload) releases everything."""
+        self._trim_req = False
+        if self.lc is None or self.lc.load_report.get('device') != 'metal':
+            return
+        import torch
+        before = torch.mps.driver_allocated_memory()
+        torch.mps.empty_cache()
+        after = torch.mps.driver_allocated_memory()
+        S.log(f'paused: GPU memory {before / 2 ** 30:.2f} -> {after / 2 ** 30:.2f} GB (cache emptied, counter kept)')
+        self.rec.note(dict(type='gpu_trimmed', before_gb=round(before / 2 ** 30, 2), after_gb=round(after / 2 ** 30, 2)))
 
     def _drop_counter(self):
         """Worker thread, under the compute lock: release the counter (and its GPU memory) so the next update reloads it."""
@@ -536,6 +553,9 @@ class Pipeline:
             sw = self.switch
             if sw and sw['kind'] == 'device' and sw['active_ms'] is None:
                 sw['active_ms'] = round((time.perf_counter() - self._sw_t0) * 1000, 1)
+            self.rec.note(dict(type='counter_loaded', device=rep['device'], device_requested=self.device_sel,
+                               device_note=rep.get('device_note'), torch=rep.get('torch'), load_s=self.rt['load_s']['counter'],
+                               warm_up_s=rep.get('warm_up_s')))
             S.log(f'counter loaded in {time.time() - t0:.1f} s: {rep}')
         except Exception as e:
             self.rt['counter'], self.counter_on = 'failed', False
@@ -556,6 +576,8 @@ class Pipeline:
             if not self.run_ev.is_set():                             # paused / off: block here (no polling), unload first if asked
                 if self._unload_req:
                     self._unload()
+                elif self._trim_req:
+                    self._trim_gpu()
                 self.run_ev.wait(1.0)
                 continue
             src, gen = self.src, self.gen
@@ -903,7 +925,9 @@ class Pipeline:
                               tau=act and act['tau'], path=act and act['path'], sha256=act and act['sha256'], load_s=act and act['load_s'],
                               selected=m['selected'], loading=m['loading'], error=m['error']),
                     counter=dict(id=cs['id'], label=cs['label'], heads=list(cs['heads']),
-                                 device=self.lc.load_report.get('device') if self.lc is not None else self.device_sel))
+                                 device=self.lc.load_report.get('device') if self.lc is not None else None,
+                                 device_requested=self.device_sel,
+                                 device_note=self.lc.load_report.get('device_note') if self.lc is not None else None))
 
     def resources(self, n=120):
         """Latest resmon sample + the last n samples as columns + the update marks inside that window."""

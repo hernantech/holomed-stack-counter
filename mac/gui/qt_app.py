@@ -728,7 +728,7 @@ class IdlePipeline(P.Pipeline):
         self.rt = dict(masker='not loaded (selftest)', counter='off', device=None, error=None, load_s={})
         self.counter_sel = a.counter_heads
         self.device_sel = (a.device or macshim.app_device_name()).strip().lower()
-        self.dev_opts, self._dev_req = macshim.devices(), False
+        self.dev_opts, self._dev_req, self._trim_req = macshim.devices(), False, False
         self.entries, _ = modelzoo.load_registry(a.registry, self.classes)
         self.mm = modelzoo.MaskerManager(self.entries)
         self.switch, self.stream_ts, self.n_updates, self.marks, self.last_snapshot, self.lc = None, [], 0, [], None, None
@@ -804,10 +804,12 @@ def selftest(a, app, ui):
         ui.backend.pick('counter', 1)
         assert ui.backend.pl.counter_sel == macshim.COUNTERS[1]['id']
         gpu_ok = macshim.gpu_available()[0]                          # the device selector: metal where the GPU is usable, else refused
-        ui.backend.pick('device', [d['id'] for d in macshim.DEVICES].index('metal'))
-        assert ui.backend.pl.device_sel == ('metal' if gpu_ok else 'cpu'), (ui.backend.pl.device_sel, ui.backend.toast)
-        ui.backend.pick('device', 0)
+        ids = [d['id'] for d in macshim.DEVICES]
+        ui.backend.pick('device', ids.index('cpu'))
         assert ui.backend.pl.device_sel == 'cpu'
+        ui.backend.pick('device', ids.index('metal'))
+        assert ui.backend.pl.device_sel == ('metal' if gpu_ok else 'cpu'), (ui.backend.pl.device_sel, ui.backend.toast)
+        say(f"app default device {macshim.app_device_name()} -> {macshim.app_default_device()} here")
         say(f"device selector ok ({', '.join(d['id'] + ('' if d['available'] else ' (n/a)') for d in macshim.devices())})")
         ui.backend.power('paused')                                   # the power switch's round trip (no models to unload here)
         assert ui.backend.pl.power == 'paused' and not ui.backend.pl.run_ev.is_set()
