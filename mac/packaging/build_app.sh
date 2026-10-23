@@ -93,7 +93,7 @@ done
 # ---------------------------------------------------------------- 4. app code: tracked files only (no weights, caches, logs)
 say "copying the app code"
 git ls-files -z -- mac ':(exclude)mac/packaging' quinn_quentin_pool_v1/code quinn_quentin_pool_v1/assets \
-    quinn_quentin_pool_v1/README.md quinn_quentin_pool_v1/SHA256SUMS colsr/colsr_infer.py tools/fetch_models.py models.json \
+    quinn_quentin_pool_v1/README.md quinn_quentin_pool_v1/SHA256SUMS colsr/colsr_infer.py tools/fetch_models.py tools/s3lite.py models.json \
     top_model_serving/registry.json requirements-mac.txt README.md | tar --null -T - -cf - | tar -xf - -C "$RES/app"
 mkdir -p "$RES/app/colsr/CoLSR"
 (cd colsr/CoLSR && git ls-files -z | tar --null -T - -cf -) | tar -xf - -C "$RES/app/colsr/CoLSR"
