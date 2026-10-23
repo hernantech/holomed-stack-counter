@@ -111,7 +111,8 @@ def add_args(ap):
     ap.add_argument('--count-period', type=float, default=0.0, help='min seconds between counter updates (0 = back to back, freshest overlay)')
     ap.add_argument('--threads', type=int, default=None,
                     help=f'compute threads: torch / OpenMP for the counter (also OpenBLAS), the mask model\'s ONNX Runtime pool (at most 4) and '
-                         f'cv2 (at most 3). Default: $OMP_NUM_THREADS if set, else {DEFAULT_THREADS} (measured, see the README)')
+                         f'cv2 (at most 3). Default: $OMP_NUM_THREADS if set, else {DEFAULT_THREADS} = floor({BUDGET_FRACTION} x {NCPU} cores) - '
+                         f'{RESERVE}; values above {BUDGET} are clamped (the app stays under {BUDGET_FRACTION:.0%} of the machine)')
     ap.add_argument('--torch-threads', dest='threads', type=int, help=argparse.SUPPRESS)       # the old name of --threads
     ap.add_argument('--cv-threads', type=int, default=None, help=argparse.SUPPRESS)              # default: min(3, threads)
     ap.add_argument('--no-record-raw', dest='record_raw', action='store_false',
@@ -128,25 +129,44 @@ def add_args(ap):
 
 
 POWER_STATES = ('running', 'paused', 'off')
-DEFAULT_THREADS = 6            # the counter's torch threads on this 8P + 2E Mac (measured in the README's thread-budget table)
+# The CPU rule: the whole app (python + its ffmpeg children) never takes more than 80 % of the machine, as a peak over 1 s
+# samples, so the rest of the Mac keeps 20 %. The counter's torch threads are the one big knob: budget = floor(0.8 * cores);
+# RESERVE cores of that are left for what runs beside the torch threads during an update (the counter's orientation-field
+# thread, the decoder, the publisher, a recording's encoder, the UI: measured about 1.5 cores in the README's peak table).
+NCPU = os.cpu_count() or 8
+BUDGET_FRACTION = 0.8
+RESERVE = 2
+BUDGET = max(1, int(BUDGET_FRACTION * NCPU))                   # 8 of 10 cores on an M1 Max
+DEFAULT_THREADS = max(1, min(NCPU - 1, BUDGET - RESERVE))       # 6 on an M1 Max, 4 on an 8-core Mac, 10 on a 16-core
 _THREAD_ENV = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS')
 
 
-def thread_budget(a):
+def thread_budget(a, log=None):
     """Resolve --threads into (torch, ort, cv2) counts and put them in the environment, BEFORE torch is imported (OpenMP and
     OpenBLAS read their variables at load). --threads wins over the environment; without it $OMP_NUM_THREADS (heavy.sh,
-    a shell) wins over DEFAULT_THREADS. Returns dict(torch, ort, cv2)."""
-    n = a.threads
+    a shell) wins over DEFAULT_THREADS. Anything above BUDGET is clamped (the rule), above DEFAULT_THREADS warned about.
+    KMP_BLOCKTIME (how long an idle OpenMP thread spins before it sleeps; libomp's default is 200 ms) defaults to 0: with
+    CoLSR's thousands of small kernels per forward the spinning doubled the counter's CPU seconds for no speed (README).
+    Returns dict(torch, ort, cv2, budget, ncpu, note)."""
+    n, note = a.threads, None
     if n is None:
         try:
             n = int(os.environ.get('OMP_NUM_THREADS') or 0) or DEFAULT_THREADS
         except ValueError:
             n = DEFAULT_THREADS
-    n = max(1, min(64, n))
+    n = max(1, n)
+    if n > BUDGET:
+        note = f'--threads {n} clamped to {BUDGET}: the app must stay under {BUDGET_FRACTION:.0%} of {NCPU} cores'
+        n = BUDGET
+    elif n > DEFAULT_THREADS:
+        note = f'--threads {n}: above the default {DEFAULT_THREADS}, the app can peak over {BUDGET_FRACTION:.0%} of {NCPU} cores while recording'
+    if note and log:
+        log(note)
     for k in _THREAD_ENV:
         os.environ[k] = str(n)
+    os.environ.setdefault('KMP_BLOCKTIME', '0')
     cv = a.cv_threads if a.cv_threads is not None else min(3, n)
-    return dict(torch=n, ort=min(4, n), cv2=max(1, cv))
+    return dict(torch=n, ort=min(4, n), cv2=max(1, cv), budget=BUDGET, ncpu=NCPU, note=note)
 
 
 class Pipeline:
@@ -158,9 +178,10 @@ class Pipeline:
         self.gen, self.result = 0, None
         self.counter_on, self.masks_on, self.overlay_on, self.inst_on = a.counter, True, True, True
         self.boxes_on, self.points_on, self.heat_on, self.minp = True, True, False, 0.2
-        self.threads = thread_budget(a)                              # env set here, before the worker imports torch
+        self.threads = thread_budget(a, log=S.log)                   # env set here, before the worker imports torch
         self.rt = dict(masker='loading', counter='off' if not a.counter else 'pending', device=None, error=None, load_s={},
-                       threads=f"counter {self.threads['torch']}, masks {self.threads['ort']}, cv2 {self.threads['cv2']}")
+                       threads=f"counter {self.threads['torch']}, masks {self.threads['ort']}, cv2 {self.threads['cv2']} "
+                               f"(cap {self.threads['budget']} of {self.threads['ncpu']} cores)")
         self.counter_sel = a.counter_heads                           # which heads are averaged (macshim.COUNTERS id)
         self.entries, reg_problem = modelzoo.load_registry(a.registry, self.classes)
         if reg_problem:
@@ -170,7 +191,12 @@ class Pipeline:
         if a.mask_model not in {e['id'] for e in self.entries} or bad:
             raise SystemExit(f"--mask-model {a.mask_model}: " + (bad[0]['reason'] if bad else
                              'unknown; options: ' + ', '.join(e['id'] + ('' if e['enabled'] else ' (disabled)') for e in self.entries)))
-        self.mm = modelzoo.MaskerManager(self.entries, threads=self.threads['ort'], cache=a.mask_cache, on_activate=self._mask_activated, log=S.log)
+        # one piece of model compute at a time: an update (masks + counter), a counter load, a mask model's build + warm-up. The
+        # old model used to keep counting while a new one warmed up; that stacked ORT's 4 threads on torch's 6 and broke the
+        # 80 % rule, so a load now waits for the update in flight and the next update waits for the load (the video plays on).
+        self.compute = threading.Lock()
+        self.mm = modelzoo.MaskerManager(self.entries, threads=self.threads['ort'], cache=a.mask_cache, on_activate=self._mask_activated, log=S.log,
+                                         lock=self.compute)
         # the power switch: running (inference), paused (models in RAM, worker blocked), off (models unloaded, worker blocked)
         self.power = 'off' if a.start_off else 'paused' if a.start_paused else 'running'
         self.run_ev = threading.Event()                              # set = the worker may run updates
@@ -391,6 +417,10 @@ class Pipeline:
         self._raw = None
         self.bump()                                   # tracks and median history reset; the in-flight update is dropped
         S.log(f"mask model -> {mid} ({e['res']} px, {','.join(e['classes'])}, tau {e['tau']})")
+        rec = getattr(self, 'rec', None)              # a recording logs the switch (the labels after it carry the new mask_model)
+        if rec is not None:
+            rec.note(dict(type='mask_model', id=mid, label=e['label'], res=e['res'], classes=list(e['classes']), tau=e['tau'],
+                          load_s=inf['load_s'], warm_s=inf['warm_s']))
 
     def set_counter(self, cid):
         """Switch which heads are averaged. All six always run, so this is a re-read: the last counter result is re-derived
@@ -409,6 +439,7 @@ class Pipeline:
                     S.log(f'counter re-derive failed: {e!r}')
             ms = round((time.perf_counter() - t0) * 1000, 1)
             self.switch = dict(kind='counter', id=cid, call_ms=ms, active_ms=ms, t=time.time())
+            self.rec.note(dict(type='counter_heads', id=cid, heads=list(macshim.COUNTER_BY_ID[cid]['heads']), rederived=self.lc is not None))
 
     def shutdown(self):
         """Stop everything (the source first, so a raw file gets its trailer, then the recording); returns the resource summary."""
@@ -476,13 +507,15 @@ class Pipeline:
                 time.sleep(0.02); continue
             last = (id(src), seq)
             if self.counter_on and self.lc is None and self.rt['counter'] != 'failed':
-                self._load_counter()
+                with self.compute:
+                    self._load_counter()
             counting = self.counter_on and self.lc is not None
             mark = [round(time.time() - self.mon.t0, 2) if self.mon else 0.0, None, counting]
             self.marks = (self.marks + [mark])[-300:]
             t_upd = time.monotonic()
             try:
-                self._update(src, gen, frame, seq)
+                with self.compute:                                   # not while a mask model builds / warms up (the 80 % rule)
+                    self._update(src, gen, frame, seq)
                 mark[1] = round(time.time() - self.mon.t0, 2) if self.mon else 0.0
             except Exception as e:
                 import traceback

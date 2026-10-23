@@ -19,6 +19,7 @@ env vars (HOLOMED_RES / HOLOMED_CLASSES); nothing here sets them, and the frozen
 the frozen RfdetrMasker itself.
 """
 import collections
+import contextlib
 import hashlib
 import json
 import os
@@ -189,9 +190,10 @@ class MaskerManager:
     A failed load reverts the selection to the active model and records the error. The loader waits for `gate` (set once
     macshim.install() has run), and loads one model at a time."""
 
-    def __init__(self, entries, threads=4, cache=3, on_activate=None, log=print):
+    def __init__(self, entries, threads=4, cache=3, on_activate=None, log=print, lock=None):
         self.entries = collections.OrderedDict((e['id'], e) for e in entries)
         self.threads, self.cache_n, self.on_activate, self.log = threads, max(1, cache), on_activate, log
+        self.lock = lock                                  # held while a model builds + warms up: the app's compute lock (one model running at a time)
         self.gate = threading.Event()
         self.cache = collections.OrderedDict()            # id -> masker, least recently used first
         self.info = {i: dict(state='idle' if e['enabled'] else 'disabled', load_s=None, warm_s=None, error=None, t_start=None, sha_ok=None)
@@ -242,7 +244,7 @@ class MaskerManager:
         e = self.entries[mid]
         try:
             self.gate.wait()
-            with self._load_lock:
+            with self._load_lock, (self.lock if self.lock is not None else contextlib.nullcontext()):
                 t0 = time.monotonic()
                 self.info[mid]['t_start'] = t0
                 if e.get('sha256'):

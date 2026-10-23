@@ -151,7 +151,8 @@ is for saving power when nobody needs counts:
 The worker thread blocks on an event while paused or off (it wakes once a second to notice a quit; no inference, no
 polling of the source). The sidecar of a running recording gets `paused` / `unloading` / `unloaded` (with the RSS before /
 after and the unload seconds) / `resumed` (with the previous state) / `loaded` (the seconds from Run to the first count,
-plus the model load times) or `first_update_after_resume` lines.
+plus the model load times) or `first_update_after_resume` lines. Off keeps the *selection*: Run reloads whatever mask model
+was selected (a registry model such as `t1s_all` included) and the counter, and the heads selection stays.
 
 Measured 2026-10-23 on **cam102 live**, counter on (`seg7_432` + `pool_v1`, `--threads 6`), web app, quiet machine (nothing
 else running, the heavy-job lock held; `top -l 2 -s 10 -stats pid,cpu,mem,power` over the app tree = python + its ffmpeg;
@@ -197,15 +198,24 @@ What runs at once while the counter is on (Apple M1 Max: 8 performance + 2 effic
   GPU scaler, one nv12 -> bgr24 swscale at 1080p), the **publisher** (compose + resize at up to 15 fps, cv2 at min(3, threads)),
   the **recorder** thread when a labelled video is on, the resource monitor (1 Hz, an `ioreg` child) and the GUI thread.
 
-`--threads N` (default: `$OMP_NUM_THREADS` if set, else 6) is the one knob: it sets `OMP_NUM_THREADS` / `OPENBLAS_NUM_THREADS`
-/ `VECLIB_MAXIMUM_THREADS` before torch is imported and `torch.set_num_threads(N)` after, the mask model's ORT pool to
-min(4, N) and cv2 to min(3, N) (`--cv-threads` overrides that one). The Models tab / web Runtime card show the setting
-("Threads: counter 6, masks 4, cv2 3"). `qq eval` is **not** affected: it keeps torch's default (all 10 cores, default
-blocktime), because CoLSR on the CPU is thread-count-sensitive at rounding edges (frame 0492: pool 4.506 at the default,
-4.500 at OMP=4), and the parity numbers (4.505 / 4.563 / 4.624 for `--limit 3`; re-checked 2026-10-23: 4.506 / 4.565 /
-4.624) are defined at the default. `KMP_BLOCKTIME` (how long an idle OpenMP thread spins before it sleeps; libomp's default
-is 200 ms) is read from the environment: with CoLSR's thousands of small kernels per forward that spinning **doubles the
-counter's CPU seconds for no speed** (table below), so `KMP_BLOCKTIME=0` is the setting to run with.
+**The rule: the app never takes more than 80 % of the machine** (the whole tree, python + its ffmpeg children, as a peak
+over 1 s samples), so the rest of the Mac keeps 20 %. The budget is derived, not hard-coded: `budget = floor(0.8 x
+os.cpu_count())` cores (8 of 10 here), and the counter's torch threads default to `budget - 2`: the 2 reserved cores are
+for what runs *beside* the torch threads during an update (the orientation-field thread, the decoder, the publisher, a
+recording's encoder, the UI; about 1.5 cores measured, see the peak table). That gives 6 on this M1 Max, 4 on an 8-core
+Mac, 10 on a 16-core one.
+
+`--threads N` (default: `$OMP_NUM_THREADS` if set, else `budget - 2`) is the one knob: it sets `OMP_NUM_THREADS` /
+`OPENBLAS_NUM_THREADS` / `VECLIB_MAXIMUM_THREADS` before torch is imported and `torch.set_num_threads(N)` after, the mask
+model's ORT pool to min(4, N) and cv2 to min(3, N) (`--cv-threads` overrides that one). A value above the budget is clamped
+to it (logged); one above the default is allowed with a logged warning (the tree can then peak over 80 % while recording).
+The app also sets `KMP_BLOCKTIME=0` unless the environment has it: libomp's default lets every idle OpenMP thread spin for
+200 ms after each parallel region, and with CoLSR's thousands of small kernels that spinning **doubled the counter's CPU
+seconds for no speed** (table below). The Models tab / web Runtime card show the setting ("Threads: counter 6, masks 4,
+cv2 3 (cap 8 of 10 cores)"). `qq eval` is **not** affected: it keeps torch's default (all 10 cores, default blocktime),
+because CoLSR on the CPU is thread-count-sensitive at rounding edges (frame 0492: pool 4.506 at the default, 4.500 at
+OMP=4), and the parity numbers (4.505 / 4.563 / 4.624 for `--limit 3`; re-checked 2026-10-23: 4.506 / 4.565 / 4.624) are
+defined at the default.
 
 Measured 2026-10-23, quiet machine (lock held), one update = RF-DETR masks + the counter on frames 0492 / 0493 / 0494 (RF-DETR
 masks, so the pools differ from the exact-mask parity table), mean of the second pass; CPU seconds = user + system of the
@@ -218,7 +228,7 @@ whole process over the update (the energy proxy a process can measure without su
 | 8 | 200 ms | 0.42 s / 2.5 | 5.15 s / 37.3 (9.8) | 5.6 s / 39.8 | 5.921 / 5.962 / 6.004 |
 | 10 (torch's default) | 200 ms | 0.41 s / 2.4 | 5.23 s / 42.6 (15.8) | 5.6 s / 45.0 | 5.923 / 5.962 / 6.004 |
 | 4 | 0 | 0.39 s / 1.5 | 5.37 s / 14.8 (2.8) | 5.8 s / 16.2 | 5.921 / 5.962 / 6.004 |
-| **6** | **0** | 0.39 s / 1.5 | 5.16 s / 16.1 (3.1) | 5.6 s / 17.6 | 5.923 / 5.962 / 6.004 |
+| **6 (the app's default)** | **0** | 0.39 s / 1.5 | 5.16 s / 16.1 (3.1) | 5.6 s / 17.6 | 5.923 / 5.962 / 6.004 |
 | 8 | 0 | 0.39 s / 1.5 | 4.89 s / 17.4 (3.7) | 5.3 s / 18.9 | 5.921 / 5.962 / 6.004 |
 | 6, ORT `allow_spinning` 0 | 200 ms | 0.64 s / 2.3 | 5.15 s / 30.5 (4.8) | 5.8 s / 32.8 | (ORT's own spinning is not the problem) |
 
@@ -227,6 +237,23 @@ uses 16 CPU-s instead of 31 at 6 threads and is not slower, and the mask model (
 OpenMP threads would still be spinning) gets faster too. The pools depend on the thread count (rounding order), not on the
 blocktime. Live on cam102 (one small stack, 3 updates each, `top` over 15 s, default blocktime at the time of the run):
 `--threads 4` 402 % / 7.4 s per update, 6: 523 % / 7.4 s, 8: 571 % / 7.5 s, so beyond 6 the live app only burns more.
+
+**The 80 % rule, measured** 2026-10-23 (the whole app tree = python + its ffmpeg children, 1 s samples; budget 800 % = 80 % of
+10 cores; 6 threads, `KMP_BLOCKTIME=0`, the compute lock in place):
+
+| phase | peak | p99 | mean | samples over budget | notes |
+|---|---|---|---|---|---|
+| Alex's live app on cam102, 10 min (counter on, the metal agent's nice-20 eval in the background) | 414 % | 398 % | 313 % | 0 of 587 | read-only 1 Hz `psutil` sampling of python + ffmpeg; RSS 6.06 GB |
+| 1080p file source, start-up (imports + model loads + 2 counts) | 385 % | 385 % | 282 % | 0 of 23 | the file-source rows ran *alongside* Alex's live app (both at 6 threads), which slows the updates (10.5 s) and, if anything, lowers the peaks |
+| Running (4 updates) | 396 % | 396 % | 312 % | 0 of 41 | |
+| Running + recording labelled 1080p30 (+ labels) | 436 % | 436 % | 320 % | 0 of 44 | 705 frames, recorder 28 ms per frame, 20 dropped under that contention; a camera adds the free raw copy |
+| mask-model switch `seg7_432` -> `k1_r1296_L2` (1296 px) while counting | 466 % | 446 % | 354 % | 0 of 72 | K1's 26 s build + warm-up (serialized with the updates), then its first update, 21 s |
+| Off -> Run (mask model + counter reload, first count) | 413 % | 413 % | 315 % | 0 of 26 | first count 23.7 s after Run under that contention |
+| source switch video -> frames folder, and back | 354 % / 384 % | | 272 % / 300 % | 0 of 39 | |
+
+Why so low: with `KMP_BLOCKTIME=0` the six torch threads sleep between kernels instead of spinning, so even the busiest
+second averages about four cores (the default-blocktime build measured 546 % over 10 s on a quiet machine at the same
+thread count), and the mask model's four ORT threads never run at the same time as the counter.
 
 ## Web app (still has JavaScript: index.html)
 
@@ -270,9 +297,14 @@ A file that is not there is listed disabled with the reason ("file missing: ..."
 tagged "research". Grouping uses each model's own classes (`instrument` for the 1-class models; `--classes` only applies to
 `seg7_432`). If the registry carries a `sha256` it is checked at load and a mismatch is shown, not fatal.
 Loading: `select` returns at once; a loader thread builds the ONNX session and runs one warm-up frame (state `loading`, with the
-seconds so far); the old model and the counts keep running until the new one is ready, then it takes over and the tracks and median
-history reset (the in-flight update is dropped, so counts from two models are never mixed). The last 3 models stay loaded, so
-switching back is instant. A failed load (bad file) reverts the drop-down to the running model and shows the error.
+seconds so far); the video keeps playing, the new model takes over when ready and the tracks and median history reset (the
+in-flight update is dropped, so counts from two models are never mixed). The build + warm-up and the worker's updates take turns
+on one compute lock: the load waits for the update in flight and the next update waits for the load, so counting pauses for
+the load (t1s_all about 1 s + 5-10 s, K1 about 40 s) instead of ORT's 4 threads stacking on the counter's 6 and the field
+thread, which would break the 80 % rule below. The last 3 models stay loaded, so switching back is instant. A failed load
+(bad file) reverts the drop-down to the running model and shows the error. A running recording gets a `mask_model` line
+(id, res, classes, tau, load / warm-up seconds) when a model takes over and a `counter_heads` line when the heads selection
+changes; the `update` lines after them carry the new `mask_model` / `counter_heads`.
 
 **Counter heads** (`macshim.COUNTERS`, `MacCounter.reselect`): `pool_v1` (all six, the default and bit-identical to the frozen
 readout), `quinn_x3`, `quentin_last_x3`, or one head (`quinn_s0` ... `quentin_last_s2`). All six heads always run (one CoLSR
@@ -289,7 +321,7 @@ Measured on 2026-10-22 with the Mac heavily loaded (load average 20 to 50, torch
 | generic `OnnxMasker` on the 7-class file vs the frozen `RfdetrMasker` | same 9 instances, same raw 13.268 |
 | counter switch | 0.18 to 0.38 s (web API, new reading already in `/api/state`); Qt click 0.19 to 0.25 s. Single heads read their own `e`; `quinn_x3` 13.292, `quentin_last_x3` 13.243 |
 | mask switch, model cached | 0.1 to 2 ms (the next update is the first with the new masks) |
-| mask switch, first load | `t1s_all` (864 px): session 0.3 to 0.6 s + warm-up run 5 to 10 s; K1 (1296 px): session 0.4 s + warm-up 41 s while loaded. The video ran at 11 to 13 fps through the load (13 before), and the old model kept counting |
+| mask switch, first load | `t1s_all` (864 px): session 0.3 to 0.6 s + warm-up run 5 to 10 s; K1 (1296 px): session 0.4 s + warm-up 41 s while loaded. The video ran at 11 to 13 fps through the load (13 before). (Measured when the old model still counted during the load; since 2026-10-23 the load and the updates take turns, see above) |
 | first update with the new masks | one dropped in-flight update + one full update (about 11 s each on this machine) |
 | mask inference (masks only part of an update) | `seg7_432` 0.6 to 0.9 s, `t1s_all` 3.6 to 5.2 s, K1 13 s (loaded machine) |
 
