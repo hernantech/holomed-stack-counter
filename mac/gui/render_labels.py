@@ -54,9 +54,14 @@ def probe(ffprobe, path):
 
 
 def frames_ffmpeg(ffmpeg, path, start=0.0):
-    """Decode with ffmpeg (VideoToolbox for HEVC / H.264), scaled to 1080p with the live app's filter -> yields bgr frames."""
-    cmd = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-hwaccel', 'videotoolbox'] + (['-ss', f'{start:.3f}'] if start else []) + \
-          ['-i', path, '-an', '-sn', '-vf', f'scale={W}:{H}:flags=area', '-pix_fmt', 'bgr24', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-']
+    """Decode with ffmpeg (VideoToolbox for HEVC / H.264), scaled to 1080p with the live app's filter (scale_vt on the GPU when
+    this ffmpeg has it, else swscale area on the CPU; GUI_HW_SCALE=0 forces the CPU one) -> yields bgr frames."""
+    import sources as S
+    hw = S.hw_scale_available(ffmpeg)
+    cmd = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-hwaccel', 'videotoolbox'] + \
+          (['-hwaccel_output_format', 'videotoolbox_vld'] if hw else []) + (['-ss', f'{start:.3f}'] if start else []) + \
+          ['-i', path, '-an', '-sn', '-vf', f'scale_vt=w={W}:h={H},hwdownload,format=nv12' if hw else f'scale={W}:{H}:flags=area',
+           '-pix_fmt', 'bgr24', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-']
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
     nbytes = W * H * 3
     try:
