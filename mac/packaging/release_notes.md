@@ -6,27 +6,54 @@ them (about 1.7 GB).
 
 ## Install
 
-1. Download `{{ZIP}}` and check it: `shasum -a 256 -c {{ZIP}}.sha256` (with both files in one folder).
-2. Unzip it and move `HolomedStackCounter.app` to `/Applications` (or anywhere).
-3. The app is not notarized (ad-hoc signed), so macOS blocks the first launch. Either:
-   - run `xattr -dr com.apple.quarantine /Applications/HolomedStackCounter.app` once, then open it normally; or
-   - on macOS 14 and older, right-click the app → **Open** → **Open**; on macOS 15 and newer, open it once, then go to
-     **System Settings → Privacy & Security** and click **Open Anyway**.
-
-## Fetch the models
-
-The first launch opens a "Models needed" screen with a **Fetch models** button. Or, from a terminal:
+Download `{{ZIP}}` and `{{ZIP}}.sha256` into Downloads, then in Terminal:
 
 ```bash
-/Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models            # into ~/Library/Application Support/HolomedStackCounter
-/Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models --list     # what is there, nothing transferred
-/Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models --group phase1   # optional: the other mask models (Models tab)
+cd ~/Downloads
+shasum -a 256 -c {{ZIP}}.sha256                                        # must print: OK
+xattr -d com.apple.quarantine {{ZIP}} 2>/dev/null                      # clear the browser-download flag
+ditto -x -k {{ZIP}} /Applications                                      # unzip into /Applications
+xattr -dr com.apple.quarantine /Applications/HolomedStackCounter.app   # clear the flag on the app too
+open /Applications/HolomedStackCounter.app
 ```
 
-Sources are tried in order: dev-workstation over ssh (`user@dev.example`), then S3 with the `aws` CLI (`AWS_PROFILE=holomed`), then
-Hugging Face for `bert-base-uncased`. Each file is checked against its sha256. Set `HOLOMED_ROOT=/some/folder` to keep the
-weights and outputs somewhere else (the app and `fetch-models` both read it). Snapshots and resource logs go to
-`<data root>/out/gui/`.
+### If macOS blocks it ("Not Opened … Apple could not verify" or "is damaged")
+
+The app is ad-hoc signed, not notarized (no paid Apple Developer account). macOS Gatekeeper therefore blocks any copy that
+a browser downloaded. Clear the quarantine flag, and re-sign only if it still says "damaged":
+
+```bash
+xattr -dr com.apple.quarantine /Applications/HolomedStackCounter.app   # the usual fix
+codesign --force --deep -s - /Applications/HolomedStackCounter.app      # only if it still says "damaged"
+```
+
+Without Terminal:
+- **macOS 15 and newer:** open the app once (it is blocked), then go to **System Settings → Privacy & Security**, scroll to
+  Security, click **Open Anyway** and confirm.
+- **macOS 14 and older:** right-click the app → **Open** → **Open**.
+
+`gh release download` and `curl` never set the flag, so a copy fetched with them opens directly.
+
+## Fetch the models (once, about 1.9 GB)
+
+The first launch opens a "Models needed" screen with a **Fetch models** button. Or, from Terminal, with your org AWS key
+(an admin issues it with the read-only policy in `docs/iam/`):
+
+```bash
+A=/Applications/HolomedStackCounter.app/Contents/MacOS
+$A/fetch-models --setup-s3          # paste your AWS access key + secret once (saved to ~/.aws/credentials, chmod 600)
+$A/fetch-models --no-ssh            # download and sha256-check everything from S3
+$A/fetch-models --list              # what is there, nothing transferred
+$A/fetch-models --group phase1 --no-ssh   # optional: the other mask models (Models tab)
+```
+
+Sources are tried in this order:
+1. dev-workstation over ssh (team machines only; `--no-ssh` skips it);
+2. the org S3 bucket (the aws CLI if installed, otherwise the app's built-in client);
+3. Hugging Face, only as a last resort for `bert-base-uncased`.
+
+Weights go to `~/Library/Application Support/HolomedStackCounter`; set `HOLOMED_ROOT=/some/folder` to use another place.
+Snapshots and resource logs go to `<data root>/out/gui/`.
 
 ## Notes
 
