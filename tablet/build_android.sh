@@ -25,7 +25,7 @@ fi
 
 "$QT/bin/qt-cmake" -S "$HERE" -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release -DQT_HOST_PATH="$HOST_QT" \
     -DANDROID_SDK_ROOT="$SDK" -DANDROID_NDK_ROOT="$NDK" -DANDROID_OPENSSL_DIR="$SSL" >/dev/null
-run_heavy tablet-build-android cmake --build "$B" --target apk -j 4
+run_heavy tablet-build-android bash -c 'cmake --build "$0" --target apk -j "${OMP_NUM_THREADS:-4}"' "$B"
 APK="$(find "$B" -name '*.apk' -path '*outputs/apk*' | head -1)"
 [ -f "$APK" ] || { echo "build finished but no APK under $B" >&2; exit 1; }
 echo "built $APK"

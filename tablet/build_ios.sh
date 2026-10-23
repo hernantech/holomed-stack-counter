@@ -46,9 +46,9 @@ if [[ "$DEV" == *" "* ]]; then
 fi
 "$QT/bin/qt-cmake" -S "$HERE" -B "$B" -G Xcode -DQT_HOST_PATH="$HOST_QT" -DHOLO_TEAM_ID="$TEAM" "${EXTRA[@]}" >/dev/null
 if [ -n "$NOSIGN" ]; then
-    run_heavy tablet-build-ios cmake --build "$B" --config Release -- -destination "generic/platform=iOS" -quiet CODE_SIGNING_ALLOWED=NO
+    run_heavy tablet-build-ios bash -c 'cmake --build "$0" --config Release -- -jobs "${OMP_NUM_THREADS:-4}" -destination "generic/platform=iOS" -quiet CODE_SIGNING_ALLOWED=NO' "$B"
 else
-    run_heavy tablet-build-ios cmake --build "$B" --config Release -- -allowProvisioningUpdates -destination "generic/platform=iOS" -quiet
+    run_heavy tablet-build-ios bash -c 'cmake --build "$0" --config Release -- -jobs "${OMP_NUM_THREADS:-4}" -allowProvisioningUpdates -destination "generic/platform=iOS" -quiet' "$B"
 fi
 APP="$(find "$B" -path '*Release-iphoneos/HoloTablet.app' -maxdepth 3 -type d | head -1)"
 [ -d "$APP" ] || { echo "build finished but HoloTablet.app not found under $B" >&2; exit 1; }

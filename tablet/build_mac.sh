@@ -14,7 +14,7 @@ HEAVY="$(cd "$ROOT/../.." 2>/dev/null && pwd)/build/heavy.sh"
 run_heavy() { if [ -n "$HEAVY" ]; then "$HEAVY" "$1" -- "${@:2}"; else "${@:2}"; fi; }
 
 "$QT/bin/qt-cmake" -S "$HERE" -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_EXPORT_COMPILE_COMMANDS=ON >/dev/null
-run_heavy tablet-build-mac cmake --build "$B" -j 4
+run_heavy tablet-build-mac bash -c 'cmake --build "$0" -j "${OMP_NUM_THREADS:-4}"' "$B"   # heavy.sh's thread grant
 APP="$B/HoloTablet.app/Contents/MacOS/HoloTablet"
 echo "built $APP"
 
