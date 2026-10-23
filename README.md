@@ -159,8 +159,9 @@ loads both screens, then exits 0. The live cameras also need `ffmpeg` on the PAT
   its parity rule on the Orin.
 - **The count needs a tight stack mask.** A loose polygon adds about +1 on small stacks.
 - **A count at a rounding edge can move between setups.** On torch 2.2.1 the thread count alone moved frame 0492 between
-  4.506 (default threads) and 4.500 (4 threads, rounds to 4). Torch 2.8.0 gives identical results at 4 and 8 threads.
-  A torch version or the device still moves the same few edge frames, so compare parity runs on one setup.
+  4.506 (default threads) and 4.500 (4 threads, rounds to 4). On torch 2.8.0 the CPU path is identical at 4 and 8
+  threads but not at 6, and the metal path does not change with the thread count. A torch version or the device still
+  moves the same few edge frames, so compare parity runs on one setup.
 - **Camera login is never in the repo.** Put `user:password` in `~/.config/holomed/cam_auth` (chmod 600) or set
   `$HOLOMED_CAM_AUTH`. The PTZ cams are reached through an SSH tunnel to the AGX (`mac/gui/README.md`).
 - **The deploy bundle code is a 2026-10-14 snapshot.** dev-workstation `~/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1`

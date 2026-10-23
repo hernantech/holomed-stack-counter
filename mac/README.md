@@ -25,7 +25,7 @@ forward on the Apple GPU (see "Device").
 
 Env: conda `colsr-mac`: py3.9, torch 2.8.0, transformers 4.39.1, timm 0.9.16, opencv 4.9, numpy 1.26.4 (the
 `surgcount` versions), plus onnxruntime 1.19.2 for the RF-DETR masks. Torch was 2.2.1 until 2026-10-23 (2.8.0 makes the
-GPU path ~3x faster and gives the same CPU result at any thread count, see "Device"). An env made earlier still has 2.2.1
+GPU path's CoLSR forward 3.5x faster, see "Device"). An env made earlier still has 2.2.1
 and stays valid on the CPU; `PYTHONNOUSERSITE=1 pip install -r requirements-mac.txt` brings it to 2.8.0. `mac/qq` runs it with `PYTHONNOUSERSITE=1`,
 because `~/.local/lib/python3.9` holds broken packages that otherwise shadow the env's.
 
@@ -162,36 +162,58 @@ and later:
 
 Torch 2.8's CPU path gives identical results at 4 and 8 threads.
 
-### Timing
+### Timing (2026-10-23 15:00, live app closed, no other jobs; `out/metal/timing_quiet/`)
 
-**Not measured on a quiet machine yet.** That needs a window with the live app closed and no other jobs.
-`metal_diag.py bench` records it: per-stage medians over 10 frames after a warm-up, at the GUI's 6 torch threads, plus
-CPU % and energy impact (`top`) and GPU utilisation (`resmon`).
+`metal_diag.py bench --threads 6 --masks` ran 10 real_v2 frames after one warm-up count. It used 6 torch threads, the
+GUI's setting, and the seg7_432 masks on the ORT CPU EP at 4 threads, the GUI's setting, timed before each count.
 
-Spot checks so far all ran with other work on the machine, so they are indications only:
+The columns:
 
-- **CoLSR forward, median over the 204-frame evals at 4 threads:** CPU about 4.3 s; metal on torch 2.2.1 about 3.5 s;
-  metal on torch 2.8 about 1.2 s.
-- **Heads:** 0.9–1.1 s on the CPU. The metal 2.8 eval measured 2.1 s, but it ran while the live app loaded the
-  machine.
-- **Field:** about 0.2 s, on its parallel thread.
-- **Per update:** a single metal count with the packaged torch 2.8 app took 1.8 s (CoLSR forward 0.8 s). The 4-thread CPU
-  eval's median was 5.4 s.
-- **GPU:** utilisation about 65 % during metal updates; peak GPU memory 3–5 GB.
+- **Stage times:** medians in seconds. The orientation field runs on its own thread in parallel with CoLSR and never
+  delays it (field_wait 0).
+- **CPU %:** this process, from resmon's 1 s samples; 100 = one core, and Alex's cap is 800.
+- **GPU:** ioreg "Device Utilization" for the whole machine.
+
+| config | CoLSR fwd | post | heads | field ∥ | counter | masks | **update** | CPU % mean / peak | GPU % mean / peak | GPU mem GB | warm-up s |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| cpu, torch 2.2.1 (shipped) | 4.95 | 0.08 | 0.94 | 0.19 | 5.95 | 0.44 | **6.39** | 547 / 641 | 0 / 3 | 0.7 | 5.7 |
+| cpu, torch 2.8 | 4.86 | 0.10 | 1.06 | 0.20 | 6.02 | 0.44 | **6.46** | 282 / 331 | 47 / 79 | 0.9 | 5.0 |
+| metal, torch 2.2.1 | 3.76 | 0.09 | 1.04 | 0.17 | 4.91 | 0.41 | **5.32** | 212 / 620 | 78 / 100 | 5.9 | 5.9 |
+| **metal, torch 2.8** (CoLSR on the GPU) | 1.08 | 0.10 | 1.36 | 0.22 | 2.64 | 0.70 | **3.34** | 203 / 329 | 62 / 89 | 5.5 | 3.1 |
+| metal + heads on the GPU, torch 2.8 | 1.17 | 0.14 | 3.32 | 0.27 | 4.69 | 0.71 | **5.40** | 85 / 312 | 90 / 100 | 4.9 | 5.0 |
+| mps (post and heads on the GPU too), torch 2.8 | 0.90 | 4.82 | 2.77 | 0.32 | 8.59 | 0.59 | **9.17** | 46 / 313 | 96 / 100 | 5.6 | 10.3 |
+
+- **The best placement is CoLSR's forward on the GPU and everything else on the CPU: `metal` on torch 2.8.**
+  - An update takes 3.3 s against 6.4 s on the CPU (1.9x). The counter alone is 2.3x faster.
+  - It uses about 200 % CPU on average, against 550 % for the shipped CPU path.
+  - Heads on the GPU are 2.4x slower than on the CPU, and post-processing on the GPU is 48x slower.
+  - The orientation field is numpy/OpenCV with no GPU path, and it is already hidden behind CoLSR.
+  - Masks on the GPU need CoreML MLProgram, which needs Python 3.11 (next section).
+- **Every config stays under the 800 % cap,** at 641 % at most, in this process.
+- **Thread count:**
+  - Metal 2.8 gives the same expectations at 6 threads as at 4 (|Δe| ≤ 5e-6).
+  - The CPU on torch 2.8 is identical at 4 and 8 threads, but 6 threads moves 0493 by 0.008.
+- **Not explained yet:** in metal mode the CPU stages run 30–60 % slower than in the CPU config. Heads take 1.36 vs
+  1.06 s, and masks 0.70 vs 0.44 s. One guess is that the cores clock down while the GPU works.
+- **Possible next speed-up:** run the next frame's masks while the GPU computes CoLSR. This would be a pipeline change in
+  the app.
+- **Not measured:**
+  - Energy. top's "energy impact" here equals its CPU %, with no GPU share, and power needs `sudo powermetrics`.
+  - The cause of the 47 % GPU utilisation during the torch 2.8 CPU config. Nothing of ours was on the GPU then.
+  - The timings are medians of 10 frames on a quiet machine, apart from background UI processes.
 
 ### Recommendation
 
-- **Default stays `cpu` on this branch.** Metal is opt-in, and the CPU is what the Mayo parity was proven on.
-- **Metal on torch 2.2.1 is not worth it.** Its CoLSR forward is only about 20 % faster than the CPU's.
-- **Metal on torch 2.8 is the candidate for the app's default.**
-  - Its parity with Mayo is as good as the CPU's: 203 / 204 rounded, macro 0.100.
-  - It fails the registered bar only on rounding-edge frames, as any change of CPU setup does.
-  - It takes the update from about 5 s to about 2 s and moves most of the work off the CPU, which the live camera feed
-    shares.
-- **Switch the app to metal once all three hold:**
-  1. a quiet-machine `bench` confirms the speed-up and the lower CPU load;
-  2. the GUI's device selector lands, so a user can go back to the CPU;
-  3. a live soak of about an hour on the PTZ feed shows steady GPU memory and an unaffected video feed.
+- **`qq` keeps `auto` = cpu as the parity reference.** The apps start on `macshim.app_default_device()`, which stays cpu
+  until `APP_DEVICE` is switched.
+- **Make metal on torch 2.8 the apps' default where the GPU is available, falling back to the CPU elsewhere.**
+  - It is the fastest placement: 3.3 s against 6.4 s per update, at well under half the CPU.
+  - Its Mayo parity matches the CPU's: 203 / 204, macro 0.100.
+  - It passes bar v2 against the shipped CPU (2.2.1). Against CPU 2.8 it fails only on edge frame 0526.
+  - Its counts don't move with the thread count.
+  - The switch is one line (`APP_DEVICE = 'metal'`) once confirmed. It is worth a live soak of about an hour on the PTZ
+    feed first (steady GPU memory, unaffected video), and the GUI device selector, so a user can go back to the CPU.
+- **Metal on torch 2.2.1 isn't worth it:** 5.3 s per update against 6.4 s.
 
 ### Mask models on the GPU (onnxruntime CoreML EP, `mac/metal_masks.py`)
 
