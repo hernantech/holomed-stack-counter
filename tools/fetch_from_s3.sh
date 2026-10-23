@@ -3,7 +3,7 @@
 #   tools/fetch_from_s3.sh                  what the apps need (phase1 + phase2). The first run asks for your key if none works.
 #   tools/fetch_from_s3.sh --group app      just the Qt app's set (~1.7 GB);  --group all = everything incl. training .pth
 #   tools/fetch_from_s3.sh --profile NAME   another AWS profile (default $AWS_PROFILE, else holomed)
-# bert-base-uncased is not on S3: it comes from Hugging Face, so run this inside the colsr-mac env (it needs transformers).
+# Everything is on S3 (bert-base-uncased too), so any python3 works; nothing else needs installing.
 # The packaged app has the same thing built in: HolomedStackCounter.app/Contents/MacOS/fetch-models --setup-s3 | --check-s3
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

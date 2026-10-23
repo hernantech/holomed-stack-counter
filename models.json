@@ -34,7 +34,7 @@
    "kind": "dir",
    "min_files": 6,
    "path": "colsr/CoLSR/checkpoints/bert-base-uncased",
-   "note": "CoLSR's text encoder (config text_encoder_type=checkpoints/bert-base-uncased, repo-relative inside the submodule).",
+   "note": "CoLSR's text encoder (config text_encoder_type=checkpoints/bert-base-uncased, repo-relative inside the submodule). On S3 (6 files + SHA256SUMS); Hugging Face as the last resort (may not be byte-identical).",
    "sources": [
     {
      "mirror": "colsr/CoLSR/checkpoints/bert-base-uncased"
@@ -43,9 +43,20 @@
      "dev-workstation": "/home/user/holomed/papers/CoLSR/checkpoints/bert-base-uncased/"
     },
     {
+     "s3-files": "colsr_train/inputs/bert-base-uncased/"
+    },
+    {
      "hf": "bert-base-uncased"
     }
-   ]
+   ],
+   "files": {
+    "config.json": "f2375bb637ff0932102389231414227f0517017a8b8d724d084d9229fd5966e1",
+    "model.safetensors": "5875f83030335d194f35b15a32e7f4e654aa302aa83af032a3f36d035dcaf8af",
+    "special_tokens_map.json": "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3",
+    "tokenizer_config.json": "f62a57a75856b93282501c92a86f62b169997c81e93cf6f75b7cc15d6285968e",
+    "tokenizer.json": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+    "vocab.txt": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3"
+   }
   },
   {
    "id": "head_quinn_s0",

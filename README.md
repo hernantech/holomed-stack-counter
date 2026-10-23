@@ -32,7 +32,7 @@ mac/gui/run_qt.sh --source cam102             # Qt app (or mac/gui/run_gui.sh fo
 | group | what | where it lands | fetched from |
 |---|---|---|---|
 | `phase1` | mask ONNX models: `seg7_432` (live default), `t1s_all` (deployable segcls), `k1_r1296_L2`, `ctrl3k_L1/L2`, `t1s_all_nop1_3k` | `top_model_serving/onnx/` | S3 (segcls exports under `rfdetr_runs/segcls/serving_onnx/`) / dev-workstation / re-export from the .pth (`--export-python <segcls-serve python>`) |
-| `phase2` | CoLSR released weights, `bert-base-uncased`, the six QSet heads | `colsr/weights/`, `colsr/CoLSR/checkpoints/`, `quinn_quentin_pool_v1/heads/` | S3 / dev-workstation / Hugging Face |
+| `phase2` | CoLSR released weights, `bert-base-uncased`, the six QSet heads | `colsr/weights/`, `colsr/CoLSR/checkpoints/`, `quinn_quentin_pool_v1/heads/` | S3 / dev-workstation (Hugging Face as a fallback for BERT) |
 | `train` | `.pth` checkpoints: 10 segcls (`top_model/`), seg7 432 best EMA | `top_model/`, `checkpoints/` | S3 (exact keys, matched by sha256) / dev-workstation |
 | `eval` | real_v2 frames | `data/real_v2/frames1080/` | dev-workstation / S3 tar |
 
@@ -56,7 +56,7 @@ In the packaged app: `HolomedStackCounter.app/Contents/MacOS/fetch-models --setu
 **Admins:** give org users an IAM user or role with the read-only policy in `docs/iam/holomed-models-readonly.json`
 (every manifest object, `s3:GetObject` only) or `docs/iam/holomed-models-readonly-app.json` (just the Qt app's set).
 Regenerate both with `python tools/fetch_models.py --print-iam-policy [--group app]` after `models.json` changes.
-`bert-base-uncased` is not on S3; it comes from Hugging Face.
+Everything the apps need is on S3, `bert-base-uncased` included (Hugging Face is only the last-resort fallback).
 
 The mask models available at runtime are listed in `top_model_serving/registry.json`. Pick one in either app:
 - **Qt:** the Models tab;

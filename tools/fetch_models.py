@@ -8,6 +8,7 @@ Weights are not in git. Each models.json item has a repo-relative `path`, a `sha
   {"s3": "<key>"}                the manifest's bucket: the aws CLI if installed (handles SSO), else tools/s3lite.py (stdlib)
                                  with an org key from env vars or ~/.aws/credentials [--profile] (default $AWS_PROFILE, else holomed)
   {"s3-tar": "<key>", "member": "<dir in tar>"}   download a tar once, extract one directory
+  {"s3-files": "<prefix/>"}      a directory item: download each name in the item's "files" {name: sha256} from the prefix
   {"hf": "<repo id>"}            Hugging Face save_pretrained (bert-base-uncased for CoLSR; needs transformers)
   {"export": "<item id>"}        build an ONNX from another item's .pth (top_model_serving/scripts/export_onnx.py, needs
                                  the segcls-serve env: --export-python)
@@ -22,7 +23,7 @@ Usage:
 S3 with your own org AWS key (no aws CLI or boto3 needed):
   python tools/fetch_models.py --setup-s3            # paste your access key once -> ~/.aws/credentials [holomed] (chmod 600)
   python tools/fetch_models.py --check-s3            # which S3 objects your key can read (HEAD only, nothing downloaded)
-  python tools/fetch_models.py --source s3           # fetch from S3 only (bert-base-uncased is not on S3: drop --source for it)
+  python tools/fetch_models.py --source s3           # fetch only from S3 objects (bert-base-uncased: --source s3-files)
   python tools/fetch_models.py --print-iam-policy    # the read-only IAM policy an admin attaches to org users
 Inside the packaged app (HolomedStackCounter.app/Contents/MacOS/fetch-models) the defaults are --group app and
 --dest ~/Library/Application Support/HolomedStackCounter (or $HOLOMED_ROOT), the app's data root.
@@ -35,7 +36,7 @@ import s3lite  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANIFEST = os.path.join(ROOT, 'models.json')
-ORDER = ('local', 'mirror', 'dev-workstation', 's3', 's3-tar', 'hf', 'export')
+ORDER = ('local', 'mirror', 'dev-workstation', 's3', 's3-tar', 's3-files', 'hf', 'export')
 BUNDLED = os.path.isfile(os.path.join(ROOT, 'BUNDLE.json'))   # running from inside the packaged app (mac/packaging)
 APP_MASK = 'seg7_432'                                          # group "app" = the default mask model + phase2
 
@@ -62,6 +63,16 @@ def sha256(p, buf=1 << 22):
 
 def status(it, dest):
     p = os.path.join(dest, it['path'])
+    if it.get('kind') == 'dir' and it.get('files'):           # per-file sha256 (e.g. bert-base-uncased)
+        if os.path.isfile(os.path.join(p, '.from_hf')):         # Hugging Face fallback: same model, not byte-identical
+            return 'ok', 'from Hugging Face (not sha256-checked)'
+        have = [f for f in it['files'] if os.path.isfile(os.path.join(p, f))]
+        if not have:
+            return 'missing', ''
+        bad = [f for f in have if sha256(os.path.join(p, f)) != it['files'][f]]
+        if bad:
+            return 'bad', f"sha256 mismatch: {', '.join(bad)}"
+        return ('ok', f'{len(have)} files') if len(have) == len(it['files']) else ('partial', f"{len(have)}/{len(it['files'])} files")
     if it.get('kind') == 'dir':
         n = sum(len(fs) for _, _, fs in os.walk(p)) if os.path.isdir(p) else 0
         want = it.get('min_files', 1)
@@ -150,11 +161,24 @@ def try_source(kind, src, it, dest, a, M):
                     m.name = os.path.basename(m.name)
                     t.extract(m, p)
             return bool(ms)
+    if kind == 's3-files':
+        os.makedirs(p, exist_ok=True)
+        for f, sha in it['files'].items():
+            q = os.path.join(p, f)
+            if os.path.isfile(q) and sha256(q) == sha:
+                continue
+            if not s3_get(M, src.rstrip('/') + '/' + f, q, a):
+                return False
+        return True
     if kind == 'hf':
         code = ('import sys; from transformers import BertConfig, BertModel, AutoTokenizer as T; n, out = sys.argv[1:3]; '
                 'c = BertConfig.from_pretrained(n); BertModel.from_pretrained(n, add_pooling_layer=False, config=c).save_pretrained(out); '
                 'c.save_pretrained(out); T.from_pretrained(n).save_pretrained(out)')
-        return run([a.python or sys.executable, '-c', code, src, p])
+        if not run([a.python or sys.executable, '-c', code, src, p]):
+            return False
+        if it.get('files'):
+            open(os.path.join(p, '.from_hf'), 'w').write(src + '\n')
+        return True
     if kind == 'export':
         if not a.export_python:
             print('  (export needs --export-python <segcls-serve env python>)')
@@ -193,7 +217,15 @@ def fetch(it, dest, a, M):
 
 
 def s3_keys(items):
-    return [(it, next(iter(s.values()))) for it in items for s in it['sources'] if next(iter(s)) in ('s3', 's3-tar')]
+    out = []
+    for it in items:
+        for s in it['sources']:
+            kind, v = next(iter(s.items()))
+            if kind in ('s3', 's3-tar'):
+                out.append((it, v))
+            elif kind == 's3-files':
+                out += [(it, v.rstrip('/') + '/' + f) for f in it['files']]
+    return out
 
 
 def check_s3(items, a, M):
@@ -210,7 +242,7 @@ def check_s3(items, a, M):
         st, info = s3lite.head(b, r, key, cred)
         ok &= st == 'ok'
         print(f"  {st:<7} {it['id']:<26} {key}  " + (f'{info / 2**20:.0f} MB' if st == 'ok' else info))
-    nos3 = [it['id'] for it in items if not any(next(iter(s)) in ('s3', 's3-tar') for s in it['sources'])]
+    nos3 = [it['id'] for it in items if not any(next(iter(s)) in ('s3', 's3-tar', 's3-files') for s in it['sources'])]
     if nos3:
         print(f"  (not on S3, fetched another way: {', '.join(nos3)})")
     if not ok:
