@@ -60,7 +60,7 @@ The server listens only when asked: `--tablet [PORT]`, default port 8770. It nev
 - **tablet -> server:**
   - `pair {code, device, name}`, first time only
   - `hello {token, device, v:1}`
-  - `cmd {id, op, args}`. `op` is one of `power`, `toggle`, `counter`, `mask_model`, `record`, `snapshot` or `source` (cameras only). It mirrors `mac/gui/app.py`'s `/api/*`.
+  - `cmd {id, op, args}`. `op` is one of `power`, `toggle`, `counter`, `mask_model`, `device` (cpu / metal), `record`, `snapshot` or `source` (cameras only). It mirrors `mac/gui/app.py`'s `/api/*`.
 - **server -> tablet:**
   - `paired {token, server}`
   - `welcome {server, video:{codec,w,h,fps}, frame:{w:1920,h:1080}}`

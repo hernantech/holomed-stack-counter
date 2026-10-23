@@ -718,6 +718,8 @@ class TabletLink:
                 pl.set_counter(str(a.get('id')))
             elif op == 'mask_model':
                 pl.set_mask_model(str(a.get('id')))
+            elif op == 'device':                         # the counter's device: cpu | metal (main 62ba2c4)
+                pl.set_device(str(a.get('id')))
             elif op == 'record':
                 pl.record_config(**{k: a[k] for k in ('res', 'fps', 'raw', 'video') if k in a})
                 if 'on' in a:
