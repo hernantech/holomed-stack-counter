@@ -68,7 +68,8 @@ if(APPLE)
 endif()
 
 if(IOS)
-    target_sources(HoloTablet PRIVATE app/platform_ios.mm)
+    target_sources(HoloTablet PRIVATE app/platform_ios.mm platform/ios/Assets.xcassets)     # AppIcon: the HoloMedX mark
+    set_source_files_properties(platform/ios/Assets.xcassets PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     target_link_libraries(HoloTablet PRIVATE "-framework UIKit")
     set_target_properties(HoloTablet PROPERTIES
         MACOSX_BUNDLE TRUE
@@ -82,6 +83,7 @@ if(IOS)
         XCODE_ATTRIBUTE_CODE_SIGN_STYLE "Automatic"
         XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "2"
         XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "17.0"
+        XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
     )
 elseif(ANDROID)
     target_sources(HoloTablet PRIVATE app/platform_android.cpp app/mcdecoder.cpp)
