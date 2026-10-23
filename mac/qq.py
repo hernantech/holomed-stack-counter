@@ -25,7 +25,20 @@ def cmd_eval(a):
     out = out or os.path.join(macshim.OUT, f'parity_{dev}' + (f'_n{a.limit}' if a.limit else ''))
     ns = argparse.Namespace(data=macshim.DATA, out=out, ckpt=macshim.CKPT, papers=macshim.PAPERS, device=dev,
                             precision='fp32', limit=a.limit, masks='', no_thread=False)
-    LC.cmd_eval(ns)
+    Mac = LC.LiveCounter
+
+    class EvalCounter(Mac):     # live_count.cmd_eval json-dumps each stack: drop MacCounter's viz (numpy density maps) first
+        def count(self, *args, **kw):
+            r = super().count(*args, **kw)
+            for s in r['stacks']:
+                if s:
+                    s.pop('viz', None)
+            return r
+    LC.LiveCounter = EvalCounter
+    try:
+        LC.cmd_eval(ns)
+    finally:
+        LC.LiveCounter = Mac
     if a.limit:
         print(f'\n(--limit: parity_compare needs all three stacks; run without --limit for the verdict) -> {out}/rows.csv')
         return

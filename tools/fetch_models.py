@@ -16,7 +16,10 @@ Usage:
   python tools/fetch_models.py --only seg7_432,colsr_released
   python tools/fetch_models.py --list                # what is present / missing / wrong, no transfers
   python tools/fetch_models.py --source s3           # force one source kind (mirror | dev-workstation | s3 | hf | export)
-  python tools/fetch_models.py --dest DIR            # fetch into another root (e.g. the packaged app's data dir)
+  python tools/fetch_models.py --dest DIR            # fetch into another root (default: $HOLOMED_ROOT, else this checkout)
+  python tools/fetch_models.py --group app           # only what the Qt app needs: seg7_432 + phase2 (~1.7 GB)
+Inside the packaged app (HolomedStackCounter.app/Contents/MacOS/fetch-models) the defaults are --group app and
+--dest ~/Library/Application Support/HolomedStackCounter (or $HOLOMED_ROOT), the app's data root.
 Stdlib only. Never overwrites a file whose sha256 already matches; a mismatching file is moved aside to <name>.bad.
 """
 import argparse, hashlib, json, os, shutil, subprocess, sys, tarfile, tempfile
@@ -24,6 +27,20 @@ import argparse, hashlib, json, os, shutil, subprocess, sys, tarfile, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANIFEST = os.path.join(ROOT, 'models.json')
 ORDER = ('local', 'mirror', 'dev-workstation', 's3', 's3-tar', 'hf', 'export')
+BUNDLED = os.path.isfile(os.path.join(ROOT, 'BUNDLE.json'))   # running from inside the packaged app (mac/packaging)
+APP_MASK = 'seg7_432'                                          # group "app" = the default mask model + phase2
+
+
+def default_dest():
+    """$HOLOMED_ROOT, else the packaged app's Application Support folder, else this checkout (== mac/macshim.data_root)."""
+    r = os.environ.get('HOLOMED_ROOT', '').strip()
+    if r:
+        return os.path.abspath(os.path.expanduser(r))
+    return os.path.expanduser('~/Library/Application Support/HolomedStackCounter') if BUNDLED else ROOT
+
+
+def in_groups(it, groups):
+    return 'all' in groups or it['group'] in groups or ('app' in groups and (it['group'] == 'phase2' or it['id'] == APP_MASK))
 
 
 def sha256(p, buf=1 << 22):
@@ -144,19 +161,20 @@ def fetch(it, dest, a, M):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--group', action='append', help='phase1 | phase2 | eval | train | all (default phase1 + phase2)')
+    ap.add_argument('--group', action='append', help='phase1 | phase2 | app (seg7_432 + phase2) | eval | train | extra | all '
+                    '(default phase1 + phase2; app inside the packaged app)')
     ap.add_argument('--only', default='', help='comma list of item ids')
     ap.add_argument('--list', action='store_true')
     ap.add_argument('--source', default='auto', choices=('auto',) + ORDER)
     ap.add_argument('--mirror', default='', help='another checkout to copy from (same layout)')
     ap.add_argument('--remote', default='user@dev.example')
-    ap.add_argument('--dest', default=ROOT)
+    ap.add_argument('--dest', default=default_dest(), help='data root to fetch into (default %(default)s)')
     ap.add_argument('--python', default='', help='python with transformers, for the hf source (default: this one)')
     ap.add_argument('--export-python', default='', help='segcls-serve env python, for the export source')
     a = ap.parse_args()
     M = json.load(open(MANIFEST))
-    groups = set(a.group or ['phase1', 'phase2'])
-    items = [it for it in M['items'] if 'all' in groups or it['group'] in groups]
+    groups = set(a.group or (['app'] if BUNDLED else ['phase1', 'phase2']))
+    items = [it for it in M['items'] if in_groups(it, groups)]
     if a.only:
         ids = set(a.only.split(','))
         items = [it for it in M['items'] if it['id'] in ids]

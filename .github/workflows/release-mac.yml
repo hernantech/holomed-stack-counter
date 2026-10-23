@@ -1,0 +1,84 @@
+# Build the Qt stack counter as an Apple-silicon .app, smoke-test it headless, and publish it as a GitHub Release.
+#   push a tag v*        -> build + smoke test + Release named after the tag (zip + .sha256 attached)
+#   workflow_dispatch    -> build + smoke test + workflow artifact only (a Release only when run on a v* tag)
+# The same build runs locally: mac/packaging/build_app.sh, then mac/packaging/smoke_test.sh. No weights are packed.
+name: release-mac
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version label for a manual build (the artifact name; no Release is made unless the run is on a v* tag)
+        required: false
+        default: ''
+
+permissions:
+  contents: write          # gh release create
+
+concurrency:
+  group: release-mac-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: macOS app (arm64)
+    runs-on: macos-15      # Apple silicon
+    timeout-minutes: 60
+    env:
+      OMP_NUM_THREADS: '3'
+    steps:
+      - name: Check out (with the CoLSR submodule)
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0   # tags, for git describe
+
+      - name: Cache the Python download and pip's wheels
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/cache
+            ~/Library/Caches/pip
+          key: mac-app-${{ runner.arch }}-${{ hashFiles('requirements-mac.txt', 'mac/packaging/constraints-mac.txt', 'mac/packaging/build_app.sh') }}
+          restore-keys: |
+            mac-app-${{ runner.arch }}-
+
+      - name: Build HolomedStackCounter.app
+        id: build
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
+        run: mac/packaging/build_app.sh
+
+      - name: Smoke test (offscreen, no weights, no camera)
+        run: mac/packaging/smoke_test.sh dist/HolomedStackCounter.app
+
+      - name: Upload the build as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HolomedStackCounter-${{ steps.build.outputs.version }}-macos-arm64
+          path: |
+            ${{ steps.build.outputs.zip }}
+            ${{ steps.build.outputs.sha256_file }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish the GitHub Release
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          ZIP: ${{ steps.build.outputs.zip }}
+          SHA_FILE: ${{ steps.build.outputs.sha256_file }}
+        run: |
+          min_os="$(plutil -extract LSMinimumSystemVersion raw dist/HolomedStackCounter.app/Contents/Info.plist)"
+          sed -e "s|{{VERSION}}|${TAG#v}|g" -e "s|{{ZIP}}|$(basename "$ZIP")|g" -e "s|{{MIN_OS}}|$min_os|g" \
+              -e "s|{{SHA}}|${GITHUB_SHA::7}|g" mac/packaging/release_notes.md > "$RUNNER_TEMP/notes.md"
+          pre=()
+          if [[ "$TAG" == *-* ]]; then pre=(--prerelease); fi       # v1.2.0-rc1 -> pre-release
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" "$SHA_FILE" --clobber
+          else
+            gh release create "$TAG" "$ZIP" "$SHA_FILE" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "${pre[@]}"
+          fi

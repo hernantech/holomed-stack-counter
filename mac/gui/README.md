@@ -38,6 +38,11 @@ Two front ends on one backend (`pipeline.py`, `sources.py`): a **Qt/QML desktop 
 - `qml/`: `main.qml`, `Seg`, `Select` (the drop-down: a `ComboBox` whose rows, colours and notes are model roles from Python), `Chip`,
   `Btn`, `Toggle`, `TabBtn`, `KV`, `Divider`, `Heading`, `LayerRow`, `Theme`. `Backend.bind()` connects each drop-down's
   `activated(int)` to `Backend.pick`, and `_poll` sets its `currentIndex` from the pipeline (so a failed load reverts it).
+- **No weights yet.** If the default mask model or the counter's weights are missing from the data root (the checkout, or
+  `$HOLOMED_ROOT`, or `~/Library/Application Support/HolomedStackCounter` in the packaged app), the app opens a "Models needed"
+  screen (`qml/Setup.qml`, class `Setup`) instead: what is missing and where it goes, the fetch command, and a Fetch models
+  button that runs `tools/fetch_models.py --group app` and opens the counter when everything is there.
+  `--selftest` imports everything and loads both screens without weights (`QT_QPA_PLATFORM=offscreen` works), exit 0 = ok.
 - Env: `pip install PySide6-Essentials "numpy==1.26.4"` in `colsr-mac` (PySide6 6.10.3, Qt 6.10.3; the Basic Quick Controls
   style is used because the native macOS style ignores custom colours). Closing the window or Ctrl-C quits cleanly in about
   a second: ffmpeg killed, the forwards it added cancelled, resource summary printed.

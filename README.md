@@ -36,8 +36,8 @@ mac/gui/run_qt.sh --source cam102             # Qt app (or mac/gui/run_gui.sh fo
 | `train` | `.pth` checkpoints: 10 segcls (`top_model/`), seg7 432 best EMA | `top_model/`, `checkpoints/` | S3 (exact keys, matched by sha256) / dev-workstation |
 | `eval` | real_v2 frames | `data/real_v2/frames1080/` | dev-workstation / S3 tar |
 
-Useful flags: `--list` (status, no transfer), `--group all`, `--only id,id`, `--source s3|dev-workstation|mirror|hf|export`,
-`--dest DIR`.
+Useful flags: `--list` (status, no transfer), `--group all`, `--group app` (only what the Qt app needs: `seg7_432` + phase2),
+`--only id,id`, `--source s3|dev-workstation|mirror|hf|export`, `--dest DIR`.
 
 The mask models available at runtime are listed in `top_model_serving/registry.json`. Pick one in either app:
 - **Qt:** the Models tab;
@@ -58,12 +58,62 @@ Class-agnostic models group stacks on class `instrument`.
 | `data/` | real_v2 labels, exact SAM masks, Mayo reference tables (frames fetched) |
 | `docs/` | architecture write-up, H100 estimate |
 | `tools/fetch_models.py` | the weights fetcher |
+| `mac/packaging/`, `.github/workflows/release-mac.yml` | the macOS app build and its release workflow (see Releases) |
+
+## Releases (macOS app)
+
+The Qt app ships as `HolomedStackCounter.app` for Apple-silicon Macs, attached to a GitHub Release as
+`HolomedStackCounter-<version>-macos-arm64.zip` plus its `.sha256`. **The app holds no weights**: on first launch it shows a
+"Models needed" screen with the fetch command and a **Fetch models** button.
+
+**Cut a release:** push a version tag. `.github/workflows/release-mac.yml` builds the app on an Apple-silicon runner, runs the
+headless smoke test and publishes the Release named after the tag (a tag with a `-`, like `v1.2.0-rc1`, becomes a
+pre-release). Running the workflow by hand (`workflow_dispatch`) builds and tests only, and keeps the zip as a workflow
+artifact.
+
+```bash
+git tag -a v1.0.0 -m "Stack counter 1.0.0" && git push origin v1.0.0
+```
+
+**Build it locally** (same script as CI; about a minute with warm caches, needs the Xcode command line tools):
+
+```bash
+git submodule update --init
+mac/packaging/build_app.sh                     # -> dist/HolomedStackCounter.app, dist/HolomedStackCounter-<version>-macos-arm64.zip (+ .sha256)
+mac/packaging/smoke_test.sh                    # offscreen --selftest with an empty data root, signature, no weights in the bundle
+```
+
+How it is built: a relocatable CPython 3.9.25 (python-build-standalone, sha256-pinned) lives inside the bundle, with
+`requirements-mac.txt` installed from binary wheels and constrained by `mac/packaging/constraints-mac.txt` (the validated
+`colsr-mac` env, package for package; the build fails if they differ). The code is copied from git-tracked files plus the
+CoLSR submodule, and a small compiled launcher (`mac/packaging/launcher.c`) runs it in-process. Tk, pip, tests, headers, Qt dev
+tools and unused Qt Quick styles are pruned, and universal2 binaries are thinned to arm64. The app is ad-hoc signed, not
+notarized: open it the first time with `xattr -dr com.apple.quarantine HolomedStackCounter.app`, or right-click → Open
+(macOS 14 and older) / System Settings → Privacy & Security → Open Anyway (macOS 15 and newer).
+
+**Data root.** The bundle is read-only, so weights and outputs live in a data root with the repo layout (`colsr/weights/`,
+`colsr/CoLSR/checkpoints/bert-base-uncased`, `quinn_quentin_pool_v1/heads/`, `top_model_serving/onnx/`, `out/`):
+`$HOLOMED_ROOT` if set, else `~/Library/Application Support/HolomedStackCounter` for the app, else the checkout itself (so a
+checkout behaves exactly as before). Fill it with the app's own fetcher:
+
+```bash
+/Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models            # --group app into the data root (~1.7 GB)
+/Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models --list     # status only
+/Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models --group phase1   # optional: the other mask models (S3)
+HOLOMED_ROOT=~/holomed-data /Applications/HolomedStackCounter.app/Contents/MacOS/HolomedStackCounter --source file:/path/to/frames
+```
+
+`HolomedStackCounter --selftest` (works with `QT_QPA_PLATFORM=offscreen`) imports every module, parses the CoLSR config and
+loads both screens, then exits 0. The live cameras also need `ffmpeg` on the PATH (`brew install ffmpeg`; the launcher adds
+`/opt/homebrew/bin` and `/usr/local/bin`) and the AGX tunnel; video files and frame folders do not.
 
 ## Things to know
 
 - **CPU, not MPS.** On MPS every head reads 0.2–0.7 low. CPU fp32 matches Mayo per head to 0.00. CoLSR must stay fp32
   with TF32 off: on an H100, TF32 changed counts on 6% of frames, and fp16 failed its parity rule on the Orin.
 - **The count needs a tight stack mask.** A loose polygon adds about +1 on small stacks.
+- **Thread count can move a count at a rounding edge.** `qq eval --limit 3` gives 0492 = 4.506 with torch's default threads
+  but 4.500 (rounds to 4) with `OMP_NUM_THREADS=4`; compare parity runs at the same thread setting.
 - **Camera login is never in the repo.** Put `user:password` in `~/.config/holomed/cam_auth` (chmod 600) or set
   `$HOLOMED_CAM_AUTH`. The PTZ cams are reached through an SSH tunnel to the AGX (`mac/gui/README.md`).
 - **The deploy bundle code is a 2026-10-14 snapshot.** dev-workstation `~/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1`

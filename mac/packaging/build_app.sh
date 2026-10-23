@@ -1,0 +1,202 @@
+#!/bin/bash
+# build_app.sh - package the Qt stack counter as dist/HolomedStackCounter.app (Apple silicon), plus a zip and its sha256.
+#
+#   mac/packaging/build_app.sh                   # version from `git describe --tags` (v1.2.3 -> 1.2.3)
+#   VERSION=1.2.3 mac/packaging/build_app.sh     # what the release workflow does
+#
+# How: a relocatable CPython 3.9 (python-build-standalone, pinned by sha256) goes inside the bundle; the pinned requirements
+# (requirements-mac.txt, constrained by constraints-mac.txt = the validated colsr-mac env) are pip-installed into it as
+# binary wheels; the app's code (git-tracked files only, plus the CoLSR submodule's) is copied next to it; and a small
+# compiled launcher (launcher.c) runs it in-process. The bundle holds NO weights: on first run the app shows where they go
+# and how to fetch them (Contents/MacOS/fetch-models). Unused parts are pruned and universal2 binaries thinned to arm64.
+#
+# Needs: Xcode command line tools (clang, lipo, codesign), git, network for the first run (Python and wheels; cached in
+# build/cache and pip's cache afterwards), about 3 GB free. Env: VERSION, BUILD_DIR (default build/app), CACHE_DIR
+# (default build/cache), DIST_DIR (default dist).
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+HERE="$REPO/mac/packaging"
+NAME=HolomedStackCounter
+WORK="${BUILD_DIR:-$REPO/build/app}"
+CACHE="${CACHE_DIR:-$REPO/build/cache}"
+DIST="${DIST_DIR:-$REPO/dist}"
+PBS_TAG=20251031
+PBS_PY=3.9.25
+PBS_FILE="cpython-$PBS_PY+$PBS_TAG-aarch64-apple-darwin-install_only_stripped.tar.gz"
+PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/$PBS_TAG/$PBS_FILE"
+PBS_SHA256=1dca0e37d56b7da3ec6a7d2f75cc72a2df3bd05751606300934b2dc6fd7026ea
+
+export PYTHONDONTWRITEBYTECODE=1        # build-time Python must not leave __pycache__ in the bundle
+T0=$(date +%s)
+say() { printf '[build %4ss] %s\n' "$(( $(date +%s) - T0 ))" "$*"; }
+die() { echo "build_app.sh: $*" >&2; exit 1; }
+[ "$(uname -s)/$(uname -m)" = Darwin/arm64 ] || die "build on an Apple-silicon Mac (got $(uname -s)/$(uname -m))"
+for t in clang lipo codesign ditto git shasum install_name_tool; do command -v "$t" >/dev/null || die "$t not found"; done
+
+cd "$REPO"
+GIT_SHA="$(git rev-parse --short HEAD)"
+GIT_DIRTY=false; [ -z "$(git status --porcelain --untracked-files=no)" ] || GIT_DIRTY=true
+VERSION="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo "$GIT_SHA")}"
+VERSION="${VERSION#v}"
+if [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then SHORT="$VERSION"; else SHORT=0.0.0; fi
+[ -f colsr/CoLSR/main.py ] || die "colsr/CoLSR is empty: git submodule update --init"
+say "version $VERSION (git $GIT_SHA, dirty $GIT_DIRTY) -> $DIST"
+
+APP="$WORK/$NAME.app"
+C="$APP/Contents"
+RES="$C/Resources"
+PY="$RES/python/bin/python3.9"
+SP="$RES/python/lib/python3.9/site-packages"
+rm -rf "$APP"
+mkdir -p "$C/MacOS" "$RES/app" "$CACHE"
+
+# ---------------------------------------------------------------- 1. Python
+if [ ! -f "$CACHE/$PBS_FILE" ] || [ "$(shasum -a 256 "$CACHE/$PBS_FILE" | cut -d' ' -f1)" != "$PBS_SHA256" ]; then
+    say "downloading $PBS_FILE"
+    curl -fL --retry 3 -o "$CACHE/$PBS_FILE.part" "$PBS_URL"
+    mv "$CACHE/$PBS_FILE.part" "$CACHE/$PBS_FILE"
+fi
+[ "$(shasum -a 256 "$CACHE/$PBS_FILE" | cut -d' ' -f1)" = "$PBS_SHA256" ] || die "$PBS_FILE: sha256 mismatch"
+tar -xzf "$CACHE/$PBS_FILE" -C "$RES"                              # -> $RES/python
+"$PY" -c 'import sys; assert sys.version_info[:2] == (3, 9), sys.version'
+
+# ---------------------------------------------------------------- 2. packages (binary wheels, pinned like colsr-mac)
+say "pip install -r requirements-mac.txt -c constraints-mac.txt"
+PYTHONNOUSERSITE=1 PIP_DISABLE_PIP_VERSION_CHECK=1 "$PY" -I -B -m pip install --quiet --no-compile --only-binary :all: \
+    --no-warn-script-location -r "$REPO/requirements-mac.txt" -c "$HERE/constraints-mac.txt"
+PYTHONNOUSERSITE=1 "$PY" -I -B -m pip check
+PYTHONNOUSERSITE=1 "$PY" -I -B -m pip list --format=freeze --exclude pip --exclude setuptools --exclude wheel > "$WORK/freeze.txt"
+"$PY" -I -B - "$HERE/constraints-mac.txt" "$WORK/freeze.txt" <<'PYEOF'      # the env must equal colsr-mac, package for package
+import re, sys
+norm = lambda path: {re.sub(r'[-_.]+', '-', l.split('==')[0].lower()): l.split('==')[1].strip()
+                     for l in open(path) if '==' in l and not l.startswith('#')}
+want, got = norm(sys.argv[1]), norm(sys.argv[2])
+diff = sorted(f'{k}: want {want.get(k)}, got {got.get(k)}' for k in set(want) | set(got) if want.get(k) != got.get(k))
+sys.exit('installed packages differ from constraints-mac.txt:\n  ' + '\n  '.join(diff) if diff else 0)
+PYEOF
+QT_MIN="$(find "$SP" -maxdepth 2 -ipath '*pyside6_essentials-*.dist-info/WHEEL' -exec sed -n 's/^Tag: .*macosx_\([0-9]*\)_\([0-9]*\)_.*/\1.\2/p' {} + | sort -V | tail -1 || true)"
+MIN_OS="${QT_MIN:-13.0}"
+
+# ---------------------------------------------------------------- 3. launchers (before include/ is pruned)
+say "compiling the launchers"
+PYLIB="$RES/python/lib/libpython3.9.dylib"
+PYLIB_ID="$(otool -D "$PYLIB" | tail -1)"
+for exe in "$NAME:mac/gui/qt_app.py" "fetch-models:tools/fetch_models.py"; do
+    out="$C/MacOS/${exe%%:*}"
+    clang -arch arm64 -mmacosx-version-min=11.0 -O2 -Wall -Werror -I"$RES/python/include/python3.9" \
+        -DSCRIPT="\"${exe#*:}\"" "$HERE/launcher.c" -L"$RES/python/lib" -lpython3.9 -o "$out"
+    install_name_tool -change "$PYLIB_ID" "@executable_path/../Resources/python/lib/libpython3.9.dylib" "$out" 2>/dev/null
+    otool -L "$out" | grep -q '@executable_path/../Resources/python/lib/libpython3.9.dylib' || die "$out: libpython not relinked"
+done
+
+# ---------------------------------------------------------------- 4. app code: tracked files only (no weights, caches, logs)
+say "copying the app code"
+git ls-files -z -- mac ':(exclude)mac/packaging' quinn_quentin_pool_v1/code quinn_quentin_pool_v1/assets \
+    quinn_quentin_pool_v1/README.md quinn_quentin_pool_v1/SHA256SUMS colsr/colsr_infer.py tools/fetch_models.py models.json \
+    top_model_serving/registry.json requirements-mac.txt README.md | tar --null -T - -cf - | tar -xf - -C "$RES/app"
+mkdir -p "$RES/app/colsr/CoLSR"
+(cd colsr/CoLSR && git ls-files -z | tar --null -T - -cf -) | tar -xf - -C "$RES/app/colsr/CoLSR"
+cp "$HERE/constraints-mac.txt" "$RES/app/"
+cat > "$RES/app/BUNDLE.json" <<EOF
+{
+ "name": "$NAME",
+ "version": "$VERSION",
+ "git": "$GIT_SHA",
+ "dirty": $GIT_DIRTY,
+ "built": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+ "python": "$PBS_PY (python-build-standalone $PBS_TAG)",
+ "colsr": "$(git -C colsr/CoLSR rev-parse --short HEAD)",
+ "data_root": "~/Library/Application Support/$NAME (or \$HOLOMED_ROOT)"
+}
+EOF
+
+# ---------------------------------------------------------------- 5. prune what the app never loads
+say "pruning"
+P="$RES/python"
+rm -rf "$P/include" "$P/share" "$P/lib/pkgconfig" "$P/lib/tcl8" "$P/lib/tcl8.6" "$P/lib/tk8.6" "$P/lib/itcl"* "$P/lib/thread"* \
+       "$P/lib/libtcl"* "$P/lib/libtk"* "$P/lib/python3.9/"{idlelib,tkinter,turtledemo,ensurepip,turtle.py} \
+       "$P/lib/python3.9/lib-dynload/_tkinter"*
+find "$P/bin" -mindepth 1 ! -name python3.9 ! -name python3 ! -name python -exec rm -rf {} +
+rm -rf "$SP"/pip "$SP"/pip-*.dist-info
+rm -rf "$SP/torch/include" "$SP/torch/share" "$SP"/torch/bin/protoc* "$SP/onnxruntime/datasets"
+Q="$SP/PySide6"
+rm -rf "$Q"/*.app "$Q/include" "$Q/typesystems" "$Q/glue" "$Q/doc" "$Q/scripts" "$Q"/*.pyi \
+       "$Q/Qt/translations" "$Q/Qt/metatypes" "$Q/Qt/libexec" "$Q/Qt/plugins/designer" \
+       "$Q"/QtDesigner.abi3.so "$Q"/QtHelp.abi3.so "$Q"/QtUiTools.abi3.so \
+       "$Q"/Qt/lib/QtDesigner.framework "$Q"/Qt/lib/QtDesignerComponents.framework "$Q"/Qt/lib/QtHelp.framework \
+       "$Q"/Qt/lib/QtUiTools.framework
+find "$Q" -maxdepth 1 -type f -perm +111 ! -name '*.so' ! -name '*.dylib' -delete       # lupdate, qmlls, ... (dev tools)
+for s in FluentWinUI3 iOS Material Universal Imagine; do                                  # the app uses the Basic style
+    rm -rf "$Q/Qt/qml/QtQuick/Controls/$s" "$Q"/Qt/lib/QtQuickControls2"$s"*.framework
+done
+rm -rf "$Q/Qt/qml/QtQuick/Controls/designer" "$Q"/Qt/lib/QtQuickControls2IOSStyleImpl.framework
+find "$SP" -type d -name tests -prune -exec rm -rf {} +
+
+# ---------------------------------------------------------------- 6. thin universal2 binaries to arm64
+say "thinning universal2 binaries"
+n_thin=0
+while IFS= read -r -d '' f; do
+    if lipo -info "$f" 2>/dev/null | grep -q '^Architectures in the fat file'; then
+        lipo -thin arm64 "$f" -output "$f.thin" && mv "$f.thin" "$f"
+        codesign -v "$f" 2>/dev/null || codesign -f -s - "$f" 2>/dev/null
+        n_thin=$((n_thin + 1))
+    fi
+done < <("$PY" -I -B -c '
+import os, sys
+for d, _, fs in os.walk(sys.argv[1]):                 # fat Mach-O magic, whatever the file is called
+    for f in fs:
+        p = os.path.join(d, f)
+        if not os.path.islink(p) and os.path.getsize(p) > 4096:
+            with open(p, "rb") as fh:
+                if fh.read(4) == b"\xca\xfe\xba\xbe":
+                    sys.stdout.write(p + "\0")' "$RES")
+say "thinned $n_thin binaries"
+
+# ---------------------------------------------------------------- 7. Info.plist, sign
+cat > "$C/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Stack Counter</string>
+    <key>CFBundleDisplayName</key><string>Holomed Stack Counter</string>
+    <key>CFBundleIdentifier</key><string>com.holomed.stackcounter</string>
+    <key>CFBundleExecutable</key><string>$NAME</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$SHORT</string>
+    <key>CFBundleVersion</key><string>$SHORT</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>HolomedBuild</key><string>$VERSION ($GIT_SHA)</string>
+    <key>LSMinimumSystemVersion</key><string>$MIN_OS</string>
+    <key>LSArchitecturePriority</key><array><string>arm64</string></array>
+    <key>LSApplicationCategoryType</key><string>public.app-category.medical</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+    <key>NSLocalNetworkUsageDescription</key><string>The stack counter reads the tray cameras' video over the site network.</string>
+</dict>
+</plist>
+EOF
+plutil -lint "$C/Info.plist" >/dev/null
+"$PY" -I -B "$HERE/make_icon.py" "$RES/AppIcon.icns"               # drawn with the bundled Qt (offscreen)
+plutil -insert CFBundleIconFile -string AppIcon "$C/Info.plist"
+find "$APP" \( -name __pycache__ -type d -prune -exec rm -rf {} + \) -o \( -name '*.pyc' -type f -delete \)
+say "signing (ad hoc)"
+codesign --force --deep -s - "$APP"
+codesign --verify --deep --strict "$APP"
+
+# ---------------------------------------------------------------- 8. dist: .app, zip, sha256
+mkdir -p "$DIST"
+rm -rf "${DIST:?}/$NAME.app"
+mv "$APP" "$DIST/"
+ZIP="$NAME-$VERSION-macos-arm64.zip"
+rm -f "$DIST/$ZIP" "$DIST/$ZIP.sha256"
+say "zipping"
+(cd "$DIST" && ditto -c -k --keepParent "$NAME.app" "$ZIP" && shasum -a 256 "$ZIP" > "$ZIP.sha256")
+APP_MB=$(du -sm "$DIST/$NAME.app" | cut -f1)
+ZIP_MB=$(( $(stat -f %z "$DIST/$ZIP") / 1048576 ))
+say "done: $DIST/$NAME.app ($APP_MB MB), $DIST/$ZIP ($ZIP_MB MB), sha256 $(cut -d' ' -f1 "$DIST/$ZIP.sha256")"
+if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    { echo "zip=$DIST/$ZIP"; echo "sha256_file=$DIST/$ZIP.sha256"; echo "version=$VERSION"; } >> "$GITHUB_OUTPUT"
+fi

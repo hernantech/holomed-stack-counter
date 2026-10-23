@@ -8,6 +8,9 @@ runs. Today's is `seg7_432` (RF-DETR seg-medium, 7 classes, 432 px, conf 0.5). T
       entry: id, label, path (absolute, or relative to the registry's folder), res, classes, tau, deployable, sha256;
              optional cls_cols (logit column of each class), kind ('onnx' | 'pipeline'), group (classes to group), note.
 
+With a separate data root (macshim.ROOT, e.g. the packaged app) the ONNX files live in ROOT/top_model_serving/onnx/. A
+registry.json there is used if present; otherwise the code root's, with its relative paths resolved against ROOT's folder.
+
 Entries whose file is missing are listed as disabled with the reason; a two-model pipeline (Z1) is listed as not yet supported.
 
 OnnxMasker has RfdetrMasker's call contract, bgr -> (instances [name, score, class_id, xyxy, mask], {rf_pre, rf_infer, rf_post}),
@@ -26,8 +29,10 @@ import numpy as np
 
 import macshim
 
-SERVING = os.path.join(macshim.DEPLOYMENT, 'top_model_serving')
-REGISTRY = os.path.join(SERVING, 'registry.json')
+SERVING = os.path.join(macshim.ROOT, 'top_model_serving')                  # onnx/ (fetched)
+CODE_SERVING = os.path.join(macshim.DEPLOYMENT, 'top_model_serving')       # == SERVING in a checkout
+REGISTRY = next((p for p in (os.path.join(SERVING, 'registry.json'), os.path.join(CODE_SERVING, 'registry.json'))
+                 if os.path.exists(p)), os.path.join(SERVING, 'registry.json'))
 DEFAULT_ID = 'seg7_432'
 ALL7 = ('forcep', 'forcep_stack', 'fork', 'retractor', 'scalpel', 'suction', 'tweezer')
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -69,8 +74,11 @@ def load_registry(path=REGISTRY, group7=ALL7):
             if isinstance(rows, dict):
                 rows = [dict(v, id=v.get('id', k)) for k, v in rows.items()]
             seen = {DEFAULT_ID}
+            base = os.path.dirname(os.path.abspath(path))
+            if base == os.path.abspath(CODE_SERVING):     # the shipped registry: its models were fetched into the data root
+                base = SERVING
             for r in rows:
-                e = _entry(r, os.path.dirname(os.path.abspath(path)))
+                e = _entry(r, base)
                 if e['id'] not in seen:
                     seen.add(e['id'])
                     entries.append(e)

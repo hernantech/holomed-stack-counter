@@ -10,12 +10,20 @@ resource monitor). The QML (qml/) holds no JavaScript: all logic is Python.
     as Python-drawn items, keeps the QML controls in sync (checked / active / currentIndex) and connects every control's
     signal to a Python slot (Backend.bind), so the QML has no signal handlers either.
 View only: no PTZ / zoom / focus / settings commands are sent.
+
+While the weights it needs are missing (macshim.missing_weights), the app opens a setup screen instead (qml/Setup.qml, class
+Setup): what is missing, where it goes (the data root, macshim.ROOT), the fetch command, and a button that runs it.
+--selftest imports every module, parses the CoLSR config and loads both screens (no weights, camera or network needed; works
+with QT_QPA_PLATFORM=offscreen), then exits 0, or 1 with the error.
 """
 import argparse
 import os
+import shlex
 import signal
+import subprocess
 import sys
 import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAC = os.path.dirname(HERE)
@@ -26,8 +34,8 @@ os.environ.setdefault('PYTHONNOUSERSITE', '1')
 import numpy as np  # noqa: E402
 from PySide6.QtCore import (QAbstractListModel, QMetaObject, QModelIndex, QObject, QPointF, QRectF, Qt, QTimer, QUrl,  # noqa: E402
                             SIGNAL, Property, Signal, Slot)
-from PySide6.QtGui import (QColor, QFont, QGuiApplication, QImage, QFontMetrics, QLinearGradient, QPainter,  # noqa: E402
-                           QPainterPath, QPen)
+from PySide6.QtGui import (QColor, QDesktopServices, QFont, QGuiApplication, QImage, QFontMetrics, QLinearGradient,  # noqa: E402
+                           QPainter, QPainterPath, QPen)
 from PySide6.QtQml import QmlElement, QQmlApplicationEngine  # noqa: E402
 from PySide6.QtQuick import QQuickPaintedItem  # noqa: E402
 from PySide6.QtQuickControls2 import QQuickStyle  # noqa: E402
@@ -35,6 +43,8 @@ from PySide6.QtQuickControls2 import QQuickStyle  # noqa: E402
 import pipeline as P  # noqa: E402
 import qt_view as V  # noqa: E402
 import sources as S  # noqa: E402
+import macshim  # noqa: E402  (already imported by pipeline: paths, data root)
+import modelzoo  # noqa: E402
 
 QML_IMPORT_NAME = 'HoloGui'
 QML_IMPORT_MAJOR_VERSION = 1
@@ -186,7 +196,7 @@ class Backend(QObject):
     chromeChanged = Signal()
     frameReady = Signal()
 
-    def __init__(self, args):
+    def __init__(self, args, pipeline=None):
         super().__init__()
         self._toast, self._item, self._w, self._state = '', None, {}, {}
         self._latest, self._pending, self._lock = None, False, threading.Lock()
@@ -200,7 +210,7 @@ class Backend(QObject):
                        emptyNote='', classesNote='', maskNote='', maskNoteTint=V.FAINT, counterNote='', modelText='', modelTint=V.MUTED)
         self._ids = dict(selMask=[], selCounter=[])                  # drop-down index -> id, from the last state
         self.frameReady.connect(self._deliver)                       # emitted from the publisher thread -> queued to this one
-        self.pl = P.Pipeline(args, frame_cb=self._on_frame)
+        self.pl = pipeline if pipeline is not None else P.Pipeline(args, frame_cb=self._on_frame)
         if args.source.startswith('file:'):
             self.pl.set_source('file', os.path.abspath(os.path.expanduser(args.source[5:])))   # absolute: macshim chdirs
         elif args.source != 'none':
@@ -390,6 +400,196 @@ class Backend(QObject):
         S.cancel_forwards()
 
 
+# ==================================================================== first run: the setup screen
+FETCH = os.path.join(macshim.DEPLOYMENT, 'tools', 'fetch_models.py')
+
+
+def fetch_command():
+    """The terminal command that fetches what the app needs into the data root."""
+    if macshim.BUNDLED:    # code root = HolomedStackCounter.app/Contents/Resources/app
+        cmd = shlex.quote(os.path.join(os.path.dirname(os.path.dirname(macshim.DEPLOYMENT)), 'MacOS', 'fetch-models'))
+        default = macshim.APP_SUPPORT
+    else:
+        cmd = f'cd {shlex.quote(macshim.DEPLOYMENT)} && python tools/fetch_models.py --group app'
+        default = macshim.DEPLOYMENT
+    if os.path.realpath(macshim.ROOT) != os.path.realpath(default):
+        cmd += ' --dest ' + shlex.quote(macshim.ROOT)
+    return cmd
+
+
+class Setup(QObject):
+    """qml/Setup.qml: which weights are missing and where they go, the fetch command, and Fetch models, which runs
+    tools/fetch_models.py --group app --dest <data root> and shows its output. Once nothing is missing, on_ready() opens the
+    main window. The fetch runs in its own process group, so quitting stops it and the aws / rsync it started."""
+    changed = Signal()
+    INTRO = ('The counter needs its model weights: the default mask model and the pool v1 counter, about 1.7 GB. They are not '
+             'part of the app download. Fetch them into the data folder below; the counter opens when they are all there.')
+    SOURCES = ('Tried in order: dev-workstation over ssh (user@dev.example), S3 with the aws command line tool (AWS_PROFILE=holomed), '
+               'and Hugging Face for bert-base-uncased. Each file is checked against its sha256. You can also copy the files to the '
+               'paths above by hand. The other mask models in the Models tab are optional: add --group phase1.')
+
+    def __init__(self, missing, on_ready, parent=None):
+        super().__init__(parent)
+        self.on_ready, self._rows = on_ready, RowsModel(('label', 'path'), self)
+        self._proc, self._lines, self._lock, self._t0, self._w = None, [], threading.Lock(), 0.0, {}
+        self._c = dict(statusText='Nothing fetched yet.', statusTint=V.FAINT, logText='', logOpacity=0.0, fetchText='Fetch models',
+                       fetchEnabled=True, fetchOpacity=1.0, missingTitle='')
+        self._timer = QTimer(self)
+        self._timer.setInterval(500)
+        self._timer.timeout.connect(self._tick)
+        self._show(missing)
+
+    rootPath = Property(str, lambda s: macshim.ROOT, constant=True)
+    command = Property(str, lambda s: fetch_command(), constant=True)
+    intro = Property(str, lambda s: s.INTRO, constant=True)
+    sourcesNote = Property(str, lambda s: s.SOURCES, constant=True)
+    statusText = Property(str, lambda s: s._c['statusText'], notify=changed)
+    statusTint = Property(str, lambda s: s._c['statusTint'], notify=changed)
+    logText = Property(str, lambda s: s._c['logText'], notify=changed)
+    logOpacity = Property(float, lambda s: s._c['logOpacity'], notify=changed)
+    fetchText = Property(str, lambda s: s._c['fetchText'], notify=changed)
+    fetchEnabled = Property(bool, lambda s: s._c['fetchEnabled'], notify=changed)
+    fetchOpacity = Property(float, lambda s: s._c['fetchOpacity'], notify=changed)
+    missingTitle = Property(str, lambda s: s._c['missingTitle'], notify=changed)
+
+    @Property(QObject, constant=True)
+    def missingModel(self): return self._rows
+
+    def _set(self, **kw):
+        self._c.update(kw)
+        self.changed.emit()
+
+    def _show(self, missing):
+        self._rows.setRows([dict(label=m['label'], path=os.path.relpath(m['path'], macshim.ROOT)) for m in missing])
+        self._set(missingTitle=f'Missing: {len(missing)} of {len(macshim.required_weights())}' if missing else 'Nothing missing')
+
+    def bind(self, root):
+        self._root = root
+        self._w = {n: root.findChild(QObject, n) for n in ('btnFetch', 'btnCopy', 'btnOpen', 'btnCheck', 'btnQuit')}
+        missing = [n for n, o in self._w.items() if o is None]
+        if missing:
+            raise SystemExit(f'QML objects not found: {missing}')
+        on = lambda name, fn: QObject.connect(self._w[name], SIGNAL('clicked()'), fn)
+        on('btnFetch', lambda *_: self.fetch())
+        on('btnCopy', lambda *_: (QGuiApplication.clipboard().setText(fetch_command()), self._set(statusText='Command copied.')))
+        on('btnOpen', lambda *_: self.open_root())
+        on('btnCheck', lambda *_: self.check())
+        on('btnQuit', lambda *_: QGuiApplication.quit())
+
+    def open_root(self):
+        os.makedirs(macshim.ROOT, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(macshim.ROOT))
+
+    def check(self):
+        """Look again; open the main window if everything is there."""
+        missing = macshim.missing_weights()
+        self._show(missing)
+        if missing:
+            self._set(statusText=f'Still missing {len(missing)}.', statusTint=V.WARN)
+            return False
+        self._set(statusText='All models are in place. Opening the counter…', statusTint=V.ACCENT)
+        QTimer.singleShot(700, self.on_ready)
+        return True
+
+    def fetch(self):
+        if self._proc is not None:
+            return
+        os.makedirs(macshim.ROOT, exist_ok=True)
+        cmd = [sys.executable, '-u', FETCH, '--group', 'app', '--dest', macshim.ROOT]
+        S.log('fetch: ' + ' '.join(shlex.quote(c) for c in cmd))
+        self._lines = ['$ ' + fetch_command()]
+        self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                      start_new_session=True, env=dict(os.environ, PYTHONNOUSERSITE='1'))
+        threading.Thread(target=self._read, args=(self._proc,), daemon=True).start()
+        self._t0 = time.monotonic()
+        self._set(fetchText='Fetching…', fetchEnabled=False, fetchOpacity=0.45, logOpacity=1.0, statusTint=V.WARN)
+        self._timer.start()
+        self._tick()
+
+    def _read(self, proc):
+        for raw in proc.stdout:
+            with self._lock:
+                self._lines = (self._lines + [raw.decode('utf-8', 'replace').rstrip()])[-200:]
+
+    def _tick(self):
+        p = self._proc
+        if p is None:
+            return
+        with self._lock:
+            log = '\n'.join(self._lines[-16:])
+        t = int(time.monotonic() - self._t0)
+        code = p.poll()
+        if code is None:
+            self._set(logText=log, statusText=f'Fetching into the data folder, {t // 60} min {t % 60:02d} s so far. Large files show no '
+                                              'progress until they are done.')
+            return
+        self._timer.stop()
+        self._proc = None
+        self._set(logText=log, fetchText='Fetch again', fetchEnabled=True, fetchOpacity=1.0)
+        if not self.check():
+            self._set(statusText=f'The fetch ended (exit {code}) with {self._rows.rowCount()} still missing. The log above says '
+                                 'which source failed; fix that and fetch again, or copy the files by hand.', statusTint=V.BAD)
+
+    def stop(self):
+        """Quitting: stop a running fetch and everything it started."""
+        p = self._proc
+        if p is not None and p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except OSError:
+                pass
+
+
+# ==================================================================== the screens
+class Ui:
+    """Opens the setup screen while required weights are missing, else (or once they are there) the main window."""
+
+    def __init__(self, a, app, engine):
+        self.a, self.app, self.engine = a, app, engine
+        self.backend = self.setup = self.root = self.setup_root = None
+
+    def needed(self):
+        return macshim.missing_weights(mask=self.a.mask_model == modelzoo.DEFAULT_ID, counter=self.a.counter)
+
+    def start(self):
+        missing = self.needed()
+        if missing:
+            S.log(f'{len(missing)} required weight files missing under {macshim.ROOT}: setup screen')
+            self.show_setup(missing)
+        else:
+            self.show_main()
+
+    def _load(self, name):
+        n = len(self.engine.rootObjects())
+        self.engine.load(QUrl.fromLocalFile(os.path.join(HERE, 'qml', name)))
+        if len(self.engine.rootObjects()) == n:
+            raise SystemExit(f'QML failed to load: {name}')
+        return self.engine.rootObjects()[-1]
+
+    def show_setup(self, missing):
+        self.setup = Setup(missing, self.show_main)
+        self.engine.rootContext().setContextProperty('setup', self.setup)
+        self.root = self.setup_root = self._load('Setup.qml')
+        self.setup.bind(self.root)
+        self.app.aboutToQuit.connect(self.setup.stop)
+
+    def show_main(self, pipeline=None):
+        if self.backend is not None:
+            return
+        self.backend = Backend(self.a, pipeline)
+        self.engine.rootContext().setContextProperty('backend', self.backend)
+        try:
+            root = self._load('main.qml')
+        except SystemExit:
+            self.backend.shutdown()
+            raise
+        self.backend.bind(root)
+        self.app.aboutToQuit.connect(self.backend.shutdown)
+        self.root = root
+        if self.setup_root is not None:
+            self.setup_root.close()                                  # after the main window is up: closing the last one quits
+
+
 def build(argv=None):
     ap = argparse.ArgumentParser()
     P.add_args(ap)
@@ -397,6 +597,7 @@ def build(argv=None):
     ap.add_argument('--stream-w', type=int, default=1600, help='width of the composed frame handed to the window')
     ap.add_argument('--grab', default='', help='save a screenshot of the window to this png after --grab-after s, then quit')
     ap.add_argument('--grab-after', type=float, default=40.0)
+    ap.add_argument('--selftest', action='store_true', help='import everything, load both screens, exit 0 (or 1); no weights needed')
     a, qt_argv = ap.parse_known_args(argv)
     a.clean_overlay = True                                          # outlines on the video; labels are drawn by Qt (FrameItem)
     os.environ.pop('QT_QPA_PLATFORM_PLUGIN_PATH', None)             # an opencv wheel can point Qt at its own plugins
@@ -406,20 +607,106 @@ def build(argv=None):
     font = QFont('Avenir Next')                                      # one humanist family for the whole UI
     font.setPixelSize(13)
     app.setFont(font)
-    backend = Backend(a)
     engine = QQmlApplicationEngine()
-    engine.rootContext().setContextProperty('backend', backend)
-    engine.load(QUrl.fromLocalFile(os.path.join(HERE, 'qml', 'main.qml')))
-    if not engine.rootObjects():
-        backend.shutdown()
-        raise SystemExit('QML failed to load')
-    backend.bind(engine.rootObjects()[0])
-    app.aboutToQuit.connect(backend.shutdown)
-    return a, app, engine, backend
+    return a, app, engine, Ui(a, app, engine)
+
+
+# ==================================================================== --selftest
+class IdlePipeline(P.Pipeline):
+    """Pipeline's state(), toggles and selectors over no source and no loaded model: the main window's data for --selftest.
+    No worker or publisher thread; the resource monitor runs so the plots have data."""
+
+    def __init__(self, a):                                           # noqa: the parts of Pipeline.__init__ that state() reads
+        import resmon
+        self.a, self.frame_cb = a, None
+        self.classes = tuple(c for c in a.classes.split(',') if c)
+        self.src = self.src_kind = None
+        self.gen, self.result = 0, None
+        self.counter_on, self.masks_on, self.overlay_on, self.inst_on = a.counter, True, True, True
+        self.boxes_on, self.points_on, self.heat_on, self.minp = True, True, False, 0.2
+        self.rt = dict(masker='not loaded (selftest)', counter='off', device=None, error=None, load_s={})
+        self.counter_sel = a.counter_heads
+        self.entries, _ = modelzoo.load_registry(a.registry, self.classes)
+        self.mm = modelzoo.MaskerManager(self.entries)
+        self.switch, self.stream_ts, self.n_updates, self.marks, self.last_snapshot, self.lc = None, [], 0, [], None, None
+        self.mon = resmon.ResourceMonitor(interval=0.25).start()
+
+    def set_source(self, kind, path=None):
+        self.src_kind = None if kind == 'none' else kind
+
+    def shutdown(self):
+        return self.mon.stop() if self.mon else None
+
+
+def selftest(a, app, ui):
+    """Everything the app imports, the CoLSR config the counter parses, the registry, and both QML screens bound and rendered
+    once. Weights are reported, not required. Returns the exit code."""
+    import importlib
+    import tempfile
+    import traceback
+    t0 = time.monotonic()
+    say = lambda *x: print('[selftest]', *x, flush=True)
+    try:
+        say(f'python {sys.version.split()[0]} ({sys.executable}), Qt platform {QGuiApplication.platformName()}')
+        say(f'code root {macshim.DEPLOYMENT} (bundled: {macshim.BUNDLED}); data root {macshim.ROOT}')
+        for m in ('numpy', 'scipy', 'cv2', 'PIL', 'torch', 'torchvision', 'transformers', 'tokenizers', 'timm', 'safetensors',
+                  'onnxruntime', 'psutil', 'pycocotools', 'matplotlib', 'addict', 'yapf', 'supervision', 'resmon'):
+            importlib.import_module(m)
+        LC, dev = macshim.install('auto')                            # torch + the CoLSR repo (colsr_infer chdirs into it) + patches
+        for m in ('live_feed', 'live_masks', 'live_count', 'infer_real', 'build_tokens', 'cache_colsr_feats', 'orient_field',
+                  'real_v2', 'build_field_cache', 'train_qset', 'train_head', 'rfdetr_post'):
+            importlib.import_module(m)
+        import torch
+        import onnxruntime as ort
+        BT, CI = sys.modules['build_tokens'], sys.modules['colsr_infer']
+        args = CI.build_args(BT.CFG, BT.DATASETS, macshim.CKPT, tempfile.mkdtemp(prefix='holomed_selftest_'))  # exec's the .py config
+        from models.registry import MODULE_BUILD_FUNCS                # CoLSR's model registry (the repo is on sys.path now)
+        assert args.modelname in MODULE_BUILD_FUNCS._module_dict, args.modelname
+        say(f'imports ok; torch {torch.__version__} on {dev}, onnxruntime {ort.__version__}; CoLSR config ok '
+            f'(model {args.modelname}, caption {args.val_label_list[0]!r}, text encoder {args.text_encoder_type})')
+        x = torch.nn.functional.conv2d(torch.ones(1, 3, 8, 8), torch.ones(4, 3, 3, 3))
+        assert float(x.sum()) == 4 * 36 * 27 and 'CPUExecutionProvider' in ort.get_available_providers()
+        entries, problem = modelzoo.load_registry(a.registry)
+        say(f'registry {modelzoo.REGISTRY}: {len(entries)} mask models, {sum(e["enabled"] for e in entries)} with files here'
+            + (f'; {problem}' if problem else ''))
+        missing = macshim.missing_weights()
+        say(f'weights: {len(macshim.required_weights()) - len(missing)} of {len(macshim.required_weights())} present'
+            + (f'; missing {", ".join(m["label"] for m in missing)}' if missing else ''))
+
+        def render(root, name):
+            for _ in range(20):
+                app.processEvents()
+                time.sleep(0.02)
+            img = root.grabWindow()
+            assert not img.isNull() and img.width() > 100, f'{name}: empty grab'
+            if a.grab:
+                path = a.grab.replace('.png', f'_{name}.png')
+                img.save(path)
+                say(f'{name}: grabbed {img.width()}x{img.height()} -> {path}')
+            else:
+                say(f'{name}: rendered {img.width()}x{img.height()}')
+
+        ui.show_setup(missing or [dict(label='(example) ' + lab, path=p) for lab, p, _ in macshim.required_weights()[:2]])
+        render(ui.setup_root, 'setup')
+        ui.show_main(IdlePipeline(a))                               # also closes the setup window
+        render(ui.root, 'main')
+        ui.backend.toggle('heat', True)                              # a Python slot round trip: pipeline -> view model -> QML
+        ui.backend.pick('counter', 1)
+        assert ui.backend.pl.counter_sel == macshim.COUNTERS[1]['id']
+        ui.backend.shutdown()
+        say(f'ok in {time.monotonic() - t0:.1f} s')
+        return 0
+    except BaseException:                                            # SystemExit from a missing QML object counts as a failure
+        traceback.print_exc()
+        say('FAILED')
+        return 1
 
 
 def main():
-    a, app, engine, backend = build()
+    a, app, engine, ui = build()
+    if a.selftest:
+        os._exit(selftest(a, app, ui))
+    ui.start()
 
     def on_signal(sig, _frame):
         S.log(f'signal {signal.Signals(sig).name}: quitting')
@@ -432,8 +719,7 @@ def main():
     tick.timeout.connect(lambda: None)
     if a.grab:
         def grab():
-            root = engine.rootObjects()[0]
-            ok = root.grabWindow().save(a.grab)
+            ok = ui.root.grabWindow().save(a.grab)                    # the window that is up: setup screen or main window
             S.log(f'window grab -> {a.grab} ({"ok" if ok else "FAILED"})')
             app.quit()
         QTimer.singleShot(int(a.grab_after * 1000), grab)

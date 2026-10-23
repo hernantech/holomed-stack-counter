@@ -21,20 +21,43 @@ Patches (applied by install(), only when CUDA is absent):
     expectations are averaged (and which points / density maps are drawn), so switching is a re-read of the last result.
     Selecting all six (the default) returns `out` untouched, i.e. bit-identical to the frozen pool v1 readout.
 CoLSR's deformable attention takes its pure-PyTorch path (multi_scale_deformable_attn_pytorch) off CUDA by itself.
+
+Code root and data root. DEPLOYMENT is the code (this checkout, or HolomedStackCounter.app/Contents/Resources/app, which is
+read-only). ROOT holds the fetched weights and the outputs, in the repo layout that tools/fetch_models.py --dest writes:
+  $HOLOMED_ROOT if set, else ~/Library/Application Support/HolomedStackCounter in the packaged app, else the checkout itself.
+Unset in a checkout, ROOT == DEPLOYMENT and nothing below changes. When they differ (SPLIT), install() also points CoLSR's
+text encoder at ROOT's bert-base-uncased (absolute path) and loads each QSet head's best.pth from ROOT's heads/; the frozen
+code, the PCA assets and the head configs stay in the code root. The real_v2 eval data (qq eval) is read from the code root.
 """
 import os
 import sys
 
 MAC = os.path.dirname(os.path.abspath(__file__))
-DEPLOYMENT = os.path.dirname(MAC)
-POOL = os.path.join(DEPLOYMENT, 'quinn_quentin_pool_v1')
+DEPLOYMENT = os.path.dirname(MAC)                                     # code root
+BUNDLED = os.path.isfile(os.path.join(DEPLOYMENT, 'BUNDLE.json'))     # the packaged app (mac/packaging/build_app.sh writes it)
+APP_SUPPORT = os.path.expanduser('~/Library/Application Support/HolomedStackCounter')
+
+
+def data_root():
+    """$HOLOMED_ROOT, else the packaged app's Application Support folder, else the checkout (== fetch_models.default_dest)."""
+    r = os.environ.get('HOLOMED_ROOT', '').strip()
+    if r:
+        return os.path.abspath(os.path.expanduser(r))
+    return APP_SUPPORT if BUNDLED else DEPLOYMENT
+
+
+ROOT = data_root()                                                    # weights + outputs
+SPLIT = os.path.realpath(ROOT) != os.path.realpath(DEPLOYMENT)
+POOL = os.path.join(DEPLOYMENT, 'quinn_quentin_pool_v1')              # frozen code + assets: LiveCounter's deploy dir
+HEADS_DIR = os.path.join(ROOT, 'quinn_quentin_pool_v1', 'heads')      # <head>/best.pth
 PAPERS = os.path.join(DEPLOYMENT, 'colsr')
-CKPT = os.path.join(PAPERS, 'weights', 'colsr_released_model_only.pth')
+CKPT = os.path.join(ROOT, 'colsr', 'weights', 'colsr_released_model_only.pth')
+BERT = os.path.join(ROOT, 'colsr', 'CoLSR', 'checkpoints', 'bert-base-uncased')   # CoLSR's text_encoder_type
 DATA = os.path.join(DEPLOYMENT, 'data', 'real_v2')
 CF_ROOT = os.path.join(DEPLOYMENT, 'data', 'cf_root')
-OUT = os.path.join(DEPLOYMENT, 'out')
+OUT = os.path.join(ROOT, 'out')
 ONNX = os.path.abspath(os.path.expanduser(os.environ.get('QQ_SEG7_ONNX', os.path.join(
-    DEPLOYMENT, 'top_model_serving', 'onnx', '0_seg7_432', 'seg-medium_1k_30ep_op16.onnx'))))  # tools/fetch_models.py puts it here
+    ROOT, 'top_model_serving', 'onnx', '0_seg7_432', 'seg-medium_1k_30ep_op16.onnx'))))  # tools/fetch_models.py puts it here
 
 os.environ['CF_PAPERS'] = PAPERS
 os.environ['CF_ROOT'] = CF_ROOT
@@ -55,6 +78,25 @@ for _h in HEADS:
     COUNTERS.append(dict(id=_h, label=_n + ' only', short=_n, name=_h + ' only', heads=(_h,)))
 COUNTER_BY_ID = {c['id']: c for c in COUNTERS}
 DEFAULT_COUNTER = 'pool_v1'
+
+
+def required_weights(mask=True, counter=True):
+    """What the live apps load from ROOT: (label, path, is_dir). mask = the default mask model (seg7_432), counter = pool v1."""
+    req = [('Mask model seg7_432 (RF-DETR ONNX)', ONNX, False)] if mask else []
+    if counter:
+        req += [('CoLSR released weights', CKPT, False), ('bert-base-uncased (CoLSR text encoder)', BERT, True)]
+        req += [(f'Counter head {h}', os.path.join(HEADS_DIR, h, 'best.pth'), False) for h in HEADS]
+    return req
+
+
+def missing_weights(mask=True, counter=True):
+    """The required weights that are not there yet: [dict(label, path)]. Presence only; fetch_models.py checks sha256."""
+    def present(p, is_dir):
+        if is_dir:
+            return all(os.path.isfile(os.path.join(p, f)) for f in ('config.json', 'vocab.txt')) and \
+                any(os.path.isfile(os.path.join(p, f)) for f in ('model.safetensors', 'pytorch_model.bin'))
+        return os.path.isfile(p)
+    return [dict(label=lab, path=p) for lab, p, d in required_weights(mask, counter) if not present(p, d)]
 
 _INSTALLED = {}
 _SINK = []  # extended run_qset outputs of the current MacCounter.count() call, in call order
@@ -118,6 +160,8 @@ def install(device='auto'):
         def build_args(*a, **k):
             args = orig(*a, **k)
             args.device = 'cpu'
+            if SPLIT:                       # repo-relative checkpoints/bert-base-uncased would resolve inside the code root
+                args.text_encoder_type = BERT
             return args
         build_args._mac = True
         CI.build_args = build_args
@@ -127,6 +171,15 @@ def install(device='auto'):
     import infer_real as IR
     Base = LC.LiveCounter
     _install_run_qset(IR)
+    if SPLIT and not getattr(IR.load_run, '_mac', False):
+        orig_load_run = IR.load_run
+
+        def load_run(run, dev, rd=''):      # LiveCounter reads <deploy>/heads/<head>/best.pth: take it from ROOT instead
+            if rd and os.path.dirname(os.path.abspath(rd)) == os.path.join(POOL, 'heads'):
+                rd = os.path.join(HEADS_DIR, os.path.basename(rd))
+            return orig_load_run(run, dev, rd)
+        load_run._mac = True
+        IR.load_run = load_run
 
     class MacCounter(Base):
         def __init__(self, ckpt=CKPT, papers=PAPERS, device=device, precision='fp32', deploy=POOL, field_thread=True):

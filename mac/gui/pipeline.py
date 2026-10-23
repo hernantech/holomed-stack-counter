@@ -22,7 +22,7 @@ for _p in (HERE, MAC):
         sys.path.insert(0, _p)
 import macshim  # noqa: E402  (paths + the counter table; the heavy install() happens in the worker)
 import modelzoo  # noqa: E402
-OUT = os.path.join(os.path.dirname(MAC), 'out', 'gui')
+OUT = os.path.join(macshim.OUT, 'gui')     # deployment/out/gui in a checkout; <data root>/out/gui in the packaged app
 BG = 1                       # layer background value (any pixel != BG is overlay)
 PALETTE = [(255, 150, 40), (200, 210, 110), (230, 110, 170), (150, 220, 150), (255, 200, 150), (170, 170, 170), (200, 120, 80), (180, 230, 200)]
 QUINN, QUENTIN = (0, 140, 255), (255, 0, 255)      # BGR: orange / magenta point colours (the instance palette stays cool)
