@@ -25,7 +25,13 @@ fi
 
 "$QT/bin/qt-cmake" -S "$HERE" -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release -DQT_HOST_PATH="$HOST_QT" \
     -DANDROID_SDK_ROOT="$SDK" -DANDROID_NDK_ROOT="$NDK" -DANDROID_OPENSSL_DIR="$SSL" >/dev/null
-run_heavy tablet-build-android bash -c 'cmake --build "$0" --target apk -j "${OMP_NUM_THREADS:-4}"' "$B"
+# ninja and Gradle at heavy.sh's thread grant; no Gradle / Kotlin daemon outlives the slot
+run_heavy tablet-build-android bash -c '
+    N="${OMP_NUM_THREADS:-4}"
+    export GRADLE_OPTS="-Dorg.gradle.daemon=false -Dorg.gradle.workers.max=$N -Dkotlin.compiler.execution.strategy=in-process"
+    cmake --build "$0" --target apk -j "$N"; rc=$?
+    for g in $(find "$0" -maxdepth 3 -name gradlew -type f); do "$g" --stop >/dev/null 2>&1 || true; done
+    exit $rc' "$B"
 APK="$(find "$B" -name '*.apk' -path '*outputs/apk*' | head -1)"
 [ -f "$APK" ] || { echo "build finished but no APK under $B" >&2; exit 1; }
 echo "built $APK"
