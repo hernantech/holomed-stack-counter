@@ -10,7 +10,19 @@
 colsr/weights/
 colsr_weights/
 top_model_serving/onnx/
+/checkpoints/
 # (CoLSR's bert-base-uncased lives inside the colsr/CoLSR submodule at checkpoints/, ignored there via ignore=untracked)
+
+# fetch_models.py leftovers: copies in flight (<file>.part), files that failed sha256 (<file>.bad), interrupted
+# `aws s3 cp` / rsync temp files (<file>.<random>), and the s3-tar download (tmpXXXXXXXX/x.tar under --dest)
+*.part
+*.bad
+*.pth.*
+*.onnx.*
+!*.sha256
+*.tar
+*.tar.gz
+*.tgz
 
 # Eval frames: tools/fetch_models.py --group eval (the 214 real_v2 1080p PNGs, ~830 MB)
 data/real_v2/frames1080/
@@ -22,9 +34,23 @@ top_model_serving/logs/
 top_model_serving/smoke/*.npz
 quinn_quentin_pool_v1/jetson/*
 !quinn_quentin_pool_v1/jetson/scripts/
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.h264
+*.h265
+*.log
+nohup.out
 __pycache__/
 *.pyc
 *.egg-info/
+.venv/
+venv/
+.ipynb_checkpoints/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 *.bak
 *.bak_*
 .DS_Store
@@ -42,3 +68,7 @@ dist/
 .env
 .env.*
 cam_auth
+.cam_auth
+*.pem
+*.key
+*.p12
