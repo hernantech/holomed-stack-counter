@@ -23,8 +23,10 @@ forward on the Apple GPU (see "Device").
 | `top_model_serving/` | the class-agnostic RF-DETR seg-medium ONNX exports + `registry.json` (written by the export job) |
 | `out/` | results |
 
-Env: conda `colsr-mac`: py3.9, torch 2.2.1, transformers 4.39.1, timm 0.9.16, opencv 4.9, numpy 1.26.4 (the
-`surgcount` versions), plus onnxruntime 1.19.2 for the RF-DETR masks. `mac/qq` runs it with `PYTHONNOUSERSITE=1`,
+Env: conda `colsr-mac`: py3.9, torch 2.8.0, transformers 4.39.1, timm 0.9.16, opencv 4.9, numpy 1.26.4 (the
+`surgcount` versions), plus onnxruntime 1.19.2 for the RF-DETR masks. Torch was 2.2.1 until 2026-10-23 (2.8.0 makes the
+GPU path ~3x faster and gives the same CPU result at any thread count, see "Device"). An env made earlier still has 2.2.1
+and stays valid on the CPU; `PYTHONNOUSERSITE=1 pip install -r requirements-mac.txt` brings it to 2.8.0. `mac/qq` runs it with `PYTHONNOUSERSITE=1`,
 because `~/.local/lib/python3.9` holds broken packages that otherwise shadow the env's.
 
 ## Commands
@@ -81,7 +83,11 @@ the new one takes over and the next update is its first. Details, API and number
 | ±15-frame centred median | — | 0 errors (same as Mayo) |
 | live last-9 median | — | 5 errors / 204 (Mayo tables 4) |
 
-The one flip is frame 0517, a 5-stack with the pool on the 4.5 boundary: Mac 4.49 → 4, Mayo 4.56 → 5. Two heads' third-ranked count swaps at p = 0.07 (3 vs 6), which is a readout tie, not drift. The Orin flagged the same frame. Timing: median 5.7 s/frame (CoLSR forward 4.5 s, heads 1.0 s, field 0.18 s on a parallel thread), with other jobs on the machine.
+**Re-run on torch 2.8.0 (2026-10-23, default threads = 8, `out/metal/eval_cpu28_default/`): PASS.** |Δ| ≤ 0.05 on
+99.5 % of frames, rounded counts 202 / 204 (0517 and 0526), unoccluded macro 0.091, the same as Mayo's. The 4-thread run
+is identical on every frame.
+
+The one flip in the 2.2.1 run is frame 0517, a 5-stack with the pool on the 4.5 boundary: Mac 4.49 → 4, Mayo 4.56 → 5. Two heads' third-ranked count swaps at p = 0.07 (3 vs 6), which is a readout tie, not drift. The Orin flagged the same frame. Timing: median 5.7 s/frame (CoLSR forward 4.5 s, heads 1.0 s, field 0.18 s on a parallel thread), with other jobs on the machine.
 
 ## Device: CPU (default) or the Apple GPU (`metal`, opt-in)
 

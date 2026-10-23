@@ -21,7 +21,7 @@ conda create -n colsr-mac python=3.9 -y && conda activate colsr-mac
 PYTHONNOUSERSITE=1 pip install -r requirements-mac.txt
 python tools/fetch_models.py                  # phase1 + phase2 (~1.9 GB): S3 (AWS_PROFILE=holomed) or dev-workstation
 python tools/fetch_models.py --group eval     # + the 214 real_v2 frames, for `qq eval`
-mac/qq eval                                   # parity with the Mayo tables (expect rounded counts 203/204, macro 0.10)
+mac/qq eval                                   # parity with the Mayo tables (torch 2.8: expect rounded counts 202/204, macro 0.091)
 mac/gui/run_qt.sh --source cam102             # Qt app (or mac/gui/run_gui.sh for the web one)
 ```
 
@@ -158,8 +158,9 @@ loads both screens, then exits 0. The live cameras also need `ffmpeg` on the PAT
   fixes exactly. CoLSR must stay fp32 with TF32 off: on an H100, TF32 changed counts on 6% of frames, and fp16 failed
   its parity rule on the Orin.
 - **The count needs a tight stack mask.** A loose polygon adds about +1 on small stacks.
-- **Thread count can move a count at a rounding edge.** `qq eval --limit 3` gives 0492 = 4.506 with torch's default threads
-  but 4.500 (rounds to 4) with `OMP_NUM_THREADS=4`; compare parity runs at the same thread setting.
+- **A count at a rounding edge can move between setups.** On torch 2.2.1 the thread count alone moved frame 0492 between
+  4.506 (default threads) and 4.500 (4 threads, rounds to 4). Torch 2.8.0 gives identical results at 4 and 8 threads.
+  A torch version or the device still moves the same few edge frames, so compare parity runs on one setup.
 - **Camera login is never in the repo.** Put `user:password` in `~/.config/holomed/cam_auth` (chmod 600) or set
   `$HOLOMED_CAM_AUTH`. The PTZ cams are reached through an SSH tunnel to the AGX (`mac/gui/README.md`).
 - **The deploy bundle code is a 2026-10-14 snapshot.** dev-workstation `~/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1`

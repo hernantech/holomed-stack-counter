@@ -1,6 +1,7 @@
 # Every package of the validated colsr-mac env (pip freeze, 2026-10-22), used as pip constraints by build_app.sh so the
 # packaged app gets the same transitive versions as the env that passed Mayo parity. Installer tooling (pip, setuptools,
 # wheel) is left out: the bundled python-build-standalone brings its own. Regenerate only after re-running mac/qq eval.
+# 2026-10-23: torch 2.8.0 + torchvision 0.23.0 (the colsr-mac freeze with only those two changed; pip check clean).
 addict==2.4.0
 blinker==1.9.0
 certifi==2026.7.22
@@ -55,8 +56,8 @@ termcolor==2.4.0
 timm==0.9.16
 tokenizers==0.15.2
 tomli==2.5.0
-torch==2.2.1
-torchvision==0.17.1
+torch==2.8.0
+torchvision==0.23.0
 tqdm==4.70.1
 transformers==4.39.1
 typing_extensions==4.16.0
