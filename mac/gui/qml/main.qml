@@ -400,6 +400,13 @@ ApplicationWindow {
                             KV { model: backend.resourcesModel }
                         }
                         ColumnLayout {
+                            visible: backend.tabletVisible
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Heading { text: "Tablet link" }
+                            KV { model: backend.tabletModel }
+                        }
+                        ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 14
                             Heading { text: "Last two minutes" }

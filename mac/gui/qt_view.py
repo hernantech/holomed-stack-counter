@@ -126,6 +126,26 @@ def decoder_rows(st):
     return rows
 
 
+def tablet_rows(st):
+    """System tab: the tablet link (--tablet): where a tablet connects, the pairing code, the certificate, who is connected."""
+    T = st.get('tablet')
+    if not T:
+        return []
+    port, addrs = T.get('port'), T.get('addresses') or []
+    code = T.get('code') or ''
+    rows = [row('Connect to', ', '.join(f'{a}:{port}' for a in addrs) or f"{T.get('host')}:{port}"),
+            row('Pairing code', f'{code[:3]} {code[3:]}' if code else '–', ACCENT),
+            row('Certificate', (T.get('fingerprint') or '')[:23] + '…', MUTED),
+            row('Paired tablets', T.get('paired', 0), MUTED)]
+    for c in T.get('clients') or []:
+        rows.append(row(c.get('name') or 'Tablet', f"{f(c.get('video_fps'))} fps video, {c.get('dropped') or 0} dropped, "
+                                                  f"connected {fmt_elapsed(c.get('since_s'))}"))
+    E = T.get('encoder') or {}
+    if E.get('error'):
+        rows.append(row('Encoder', str(E['error'])[:120], BAD))
+    return rows
+
+
 def active_mask(st):
     mk = (st.get('models') or {}).get('mask') or {}
     return next((o for o in mk.get('options', []) if o['id'] == mk.get('active')), None)
@@ -418,7 +438,7 @@ def chrome(st):
             update_text = 'Paused' if power == 'paused' else 'Models off'
         update_tint = FAINT
     note, note_tint = rec_note(st)
-    return dict(statusText=status_text, statusTint=status_tint, sourceName=name, sourceDetail=detail,
+    return dict(statusText=status_text, statusTint=status_tint, sourceName=name, sourceDetail=detail, tabletVisible=bool(st.get('tablet')),
                 updateText=update_text, updateTint=update_tint, recNote=note, recNoteTint=note_tint, recFiles=rec_files(st),
                 **model_notes(st), **rec_chrome(st), **power_chrome(st))
 

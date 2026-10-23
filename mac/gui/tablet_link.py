@@ -508,6 +508,7 @@ class TabletLink:
         self.cv = threading.Condition()
         self.stop_ev = threading.Event()
         self.sock = None
+        self._addr, self._addr_t = [], -1e9
 
     # ---- lifecycle
     def start(self):
@@ -692,8 +693,17 @@ class TabletLink:
                               aus_out=enc.aus_out if enc else 0, dropped=enc.frames_dropped if enc else 0, error=self.enc_error))
         if not public:
             d['code'] = self.trust.code
-            d['addresses'] = lan_addresses() if self.host == '0.0.0.0' else [self.host]
+            d['addresses'] = self._addresses()
         return d
+
+    def _addresses(self):
+        """The listening addresses, refreshed every 30 s (state() is polled twice a second)."""
+        now = time.monotonic()
+        if self.host != '0.0.0.0':
+            return [self.host]
+        if now - self._addr_t > 30:
+            self._addr, self._addr_t = lan_addresses(), now
+        return self._addr
 
     # ---- commands (mirror mac/gui/app.py /api/*)
     def command(self, c, m):
