@@ -198,6 +198,7 @@ class MaskerManager:
                      for i, e in self.entries.items()}
         self.active, self.masker, self.desired, self.error = None, None, None, None
         self._lock, self._load_lock, self._token = threading.RLock(), threading.Lock(), 0
+        self._dropped = False                             # unload() set it: a load that finishes before the next select() is discarded
 
     def select(self, mid):
         e = self.entries.get(mid)
@@ -206,7 +207,7 @@ class MaskerManager:
         if not e['enabled']:
             raise ValueError(f"{mid}: {e['reason']}")
         with self._lock:
-            self.desired, self.error = mid, None
+            self.desired, self.error, self._dropped = mid, None, False
             self._token += 1
             if mid in self.cache:
                 self.cache.move_to_end(mid)
@@ -225,6 +226,18 @@ class MaskerManager:
         if self.on_activate:
             self.on_activate(mid)
 
+    def unload(self):
+        """Drop every loaded masker (the power switch's Off): nothing runs until select() loads one again. The selection is
+        kept, so select(self.desired) brings the same model back. Returns the ids that were loaded."""
+        with self._lock:
+            had = list(self.cache)
+            self.cache.clear()
+            self.masker, self.active, self._dropped = None, None, True
+            for i in had:
+                if self.info[i]['state'] == 'ready':
+                    self.info[i]['state'] = 'idle'
+            return had
+
     def _load(self, mid):
         e = self.entries[mid]
         try:
@@ -239,6 +252,10 @@ class MaskerManager:
                 m(np.full((1080, 1920, 3), 127, np.uint8))        # warm-up: the first run builds ORT's buffers
                 t2 = time.monotonic()
             with self._lock:
+                if self._dropped:                                 # unload() ran while this loaded (Off): keep nothing in memory
+                    self.info[mid].update(state='idle', load_s=round(t1 - t0, 2), warm_s=round(t2 - t1, 2), error=None)
+                    self.log(f'mask model {mid}: loaded while the models were turned off, discarded')
+                    return
                 self.cache[mid] = m
                 self.info[mid].update(state='ready', load_s=round(t1 - t0, 2), warm_s=round(t2 - t1, 2), error=None)
                 while len(self.cache) > self.cache_n:         # evict the least recently used that is neither active nor wanted

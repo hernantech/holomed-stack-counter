@@ -9,7 +9,7 @@ TabButton {
     implicitHeight: 38
     leftPadding: 0
     rightPadding: 0
-    width: 78
+    width: 74
     contentItem: Text {
         id: label
         text: tb.text
