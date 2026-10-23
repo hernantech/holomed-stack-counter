@@ -35,6 +35,14 @@ The stack counter's live view on a tablet, as a Qt 6.11 / QML app with a C++ cor
 
 **What the tablet controls:** Run / Pause / Off, the counter, segmentation and layer switches, the minimum point confidence, recording, a server snapshot, and the camera (wide view / zoom).
 
+## Tailscale
+
+Tailscale works as the link. The tablet connects to the server's tailnet address (`tailscale ip -4` on the Mac), port 8770.
+
+First run on the iPad Pro 12.9" 4th gen (2026-10-23):
+- The server was this Mac (counter on the GPU, looping clip). The iPad (iPadOS 26.7.1) reached it over the tailnet, routed directly over the LAN.
+- It paired with the code, showed live video at 18 fps, received 8 count updates (2.8 s each) and drew the overlay.
+
 ## USB
 
 | tablet | how |

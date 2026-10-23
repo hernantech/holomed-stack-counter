@@ -251,6 +251,10 @@ void Backend::connectServer(const QString &host, int port, const QString &code)
     }
     m_host = host;
     m_port = port;
+    if (QObject *o = m_controls.value(QStringLiteral("hostField")))      // show what we connect to (also when started with --connect)
+        o->setProperty("text", host);
+    if (QObject *o = m_controls.value(QStringLiteral("portField")))
+        o->setProperty("text", QString::number(port));
     m_settings.setValue(QStringLiteral("last/host"), host);
     m_settings.setValue(QStringLiteral("last/port"), port);
     const QString token = m_settings.value(serverKey() + QStringLiteral("/token")).toString();
