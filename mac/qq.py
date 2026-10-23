@@ -105,7 +105,10 @@ def cmd_image(a):
     stem = os.path.splitext(os.path.basename(img))[0]
     ms_total = r['t']['total'] * 1000
     cv2.imwrite(f'{out}/{stem}_count.jpg', draw(bgr, masks, r['stacks'], f'pool v1 {dev} | {ms_total:.0f} ms'))
-    json.dump(dict(image=img, device=dev, stacks=r['stacks'], t=r['t'], info=r['info']), open(f'{out}/{stem}_count.json', 'w'),
+    # viz density maps are numpy arrays: drop them from the JSON (boxes / points / roi stay)
+    stacks = [dict(s, viz={k: v for k, v in s['viz'].items() if k not in ('density', 'dens_heads')}) if s and 'viz' in s else s
+              for s in r['stacks']]
+    json.dump(dict(image=img, device=dev, stacks=stacks, t=r['t'], info=r['info']), open(f'{out}/{stem}_count.json', 'w'),
               indent=1, default=float)
     for i, s in enumerate(r['stacks']):
         if s is None or s.get('skipped'):
