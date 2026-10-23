@@ -18,6 +18,7 @@ import numpy as np
 import overlay_draw as OD
 import recorder as REC
 import sources as S
+import tablet_link as TL
 from overlay_draw import BG, BOX_HI, BOX_LO, BOX_T, HEAT_ALPHA, HEAT_LO, PALETTE, QUENTIN, QUINN, RING_T  # noqa: F401  (drawing constants)
 
 # the modules this one calls into must be the matching versions (an app started while files were being edited once crashed at
@@ -129,6 +130,7 @@ def add_args(ap):
                     help='labelled-video encoder: ffmpeg (h264_videotoolbox, fragmented mp4) or cv2 (AVFoundation); auto = ffmpeg if found')
     ap.add_argument('--start-paused', action='store_true', help='models loaded but no inference until Run is pressed (the power switch)')
     ap.add_argument('--start-off', action='store_true', help='no model loaded until Run is pressed (the power switch)')
+    TL.add_args(ap)
     ap.set_defaults(clean_overlay=False)       # the Qt app sets it: outlines only on the video, labels drawn by Qt
 
 
@@ -230,6 +232,11 @@ class Pipeline:
         os.makedirs(OUT, exist_ok=True)
         self.rec = REC.Recorder(os.path.join(macshim.OUT, 'recordings'), ffmpeg=S.FFMPEG, backend=a.record_backend, log=S.log, jsonable=clean)
         self.rec.configure(res=a.record_res, fps=a.record_fps, raw=a.record_raw, video=a.record_video)
+        self.link = None                    # the tablet server (--tablet): frames, labels, state, commands
+        if getattr(a, 'tablet', None):
+            self.link = TL.TabletLink(self, port=a.tablet, host=a.tablet_host, res=a.tablet_res, codec=a.tablet_codec,
+                                      bitrate=a.tablet_bitrate, folder=os.path.join(macshim.OUT, 'tablet_link'), ffmpeg=S.FFMPEG,
+                                      log=S.log, jsonable=clean).start()
         self.n_pub, self.t_pub0, self.upd_ms = 0, None, []      # run totals for the exit summary: frames shown, update times
         self.marks = []                     # [t_start, t_end | None, counter?] of each update, in resmon time (s since monitor start)
         self.mon = None
@@ -270,7 +277,7 @@ class Pipeline:
                     return
                 else:
                     raise ValueError(kind)
-                new.on_frame = self.rec.push                  # every decoded frame goes to the recorder (a queue append)
+                new.on_frame = self._on_frame                 # every decoded frame: the recorder and the tablet link (queue appends)
                 self.src = new.start()
             except Exception as e:
                 S.log(f'switch to {kind} {path or ""} failed: {e!r}')
@@ -285,6 +292,11 @@ class Pipeline:
                     self._rec_start()
                 except REC.RecordError as e:
                     S.log(f'recording not restarted on the new source: {e}')
+
+    def _on_frame(self, frame, t, src):
+        self.rec.push(frame, t, src)
+        if self.link is not None:
+            self.link.push(frame, t, src)
 
     # ------------------------------------------------------------------ recording
     def _current_result(self):
@@ -516,6 +528,8 @@ class Pipeline:
         if self.src:
             self.src.close()
         self.rec.stop('app closed')
+        if self.link is not None:
+            self.link.stop()
         if self.t_pub0 is not None and self.n_pub > 1:
             S.log(f'run: {self.n_pub} frames shown in {time.monotonic() - self.t_pub0:.0f} s = {self.n_pub / (time.monotonic() - self.t_pub0):.1f} fps; '
                   f'{len(self.upd_ms)} updates, mean {np.mean(self.upd_ms) if self.upd_ms else 0:.0f} ms'
@@ -731,6 +745,8 @@ class Pipeline:
         self.result = r
         if self.rec.on:
             self.rec.on_result(r)                        # one labels record per update (serialised on the recorder's thread)
+        if self.link is not None:
+            self.link.on_result(r)                       # the same record to the tablets (built on the link's thread)
         pend = self.power_info.get('pending')
         if pend and self._power_t0 is not None:          # the first result after Run: how long resume / reload took
             dt = round(time.monotonic() - self._power_t0, 2)
@@ -902,6 +918,7 @@ class Pipeline:
                                 classes=L['classes'], t_ms=L['t_ms'], rate_hz=L['rate_hz'], stacks=L['stacks'], viz=r.vsum,
                                 mask_model=L['mask_model'], counter_heads=L['counter_heads'])
         st['resources'] = self.resources()
+        st['tablet'] = self.link.status() if self.link is not None else None
         return clean(st)
 
     def models_state(self):
