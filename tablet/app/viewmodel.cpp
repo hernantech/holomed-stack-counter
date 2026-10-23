@@ -1,0 +1,242 @@
+#include "viewmodel.h"
+
+#include <QJsonArray>
+#include <cmath>
+
+namespace vm {
+
+const char *const ACCENT = "#3fb6a8";
+const char *const WARN = "#e0a84a";
+const char *const BAD = "#e5736a";
+const char *const MUTED = "#9a9da3";
+const char *const FAINT = "#686b71";
+const char *const TEXT = "#ecece9";
+const char *const BAD_BG = "#3a2523";
+const char *const QUIET_BG = "#26282b";
+
+namespace {
+
+const char *const MINP[] = {"0.05", "0.1", "0.2", "0.3", "0.5"};
+
+QString f(const QJsonValue &v, int d = 0)
+{
+    return v.isDouble() ? QString::number(v.toDouble(), 'f', d) : QStringLiteral("–");
+}
+
+QVariantMap row(const QString &label, const QString &value, const char *tint = TEXT)
+{
+    return {{QStringLiteral("label"), label}, {QStringLiteral("value"), value}, {QStringLiteral("tint"), QString::fromLatin1(tint)}};
+}
+
+QJsonObject obj(const QJsonObject &o, const char *k)
+{
+    return o.value(QLatin1String(k)).toObject();
+}
+
+QString elapsed(double s)
+{
+    const int t = int(s);
+    return t >= 3600 ? QStringLiteral("%1:%2:%3").arg(t / 3600).arg(t / 60 % 60, 2, 10, QLatin1Char('0')).arg(t % 60, 2, 10, QLatin1Char('0'))
+                     : QStringLiteral("%1:%2").arg(t / 60).arg(t % 60, 2, 10, QLatin1Char('0'));
+}
+
+QString size(double b)
+{
+    if (b >= 1 << 30)
+        return QStringLiteral("%1 GB").arg(b / double(1 << 30), 0, 'f', 2);
+    if (b >= 1 << 20)
+        return QStringLiteral("%1 MB").arg(b / double(1 << 20), 0, 'f', 0);
+    return QStringLiteral("%1 KB").arg(b / 1024, 0, 'f', 0);
+}
+
+} // namespace
+
+QList<QVariantMap> stackRows(const QJsonObject &st)
+{
+    QList<QVariantMap> out;
+    const QJsonObject r = obj(st, "result");
+    for (const auto &v : r.value(QStringLiteral("stacks")).toArray()) {
+        const QJsonObject x = v.toObject();
+        if (x.value(QStringLiteral("skipped")).toBool())
+            continue;
+        QString note;
+        const char *tint = MUTED, *bg = QUIET_BG;
+        const bool occ = x.value(QStringLiteral("occluded")).toBool();
+        if (occ)
+            note = QStringLiteral("Obstructed, holding the last count"), tint = BAD, bg = BAD_BG;
+        else if (x.value(QStringLiteral("rebaseline")).toBool())
+            note = QStringLiteral("Scene changed, counting afresh"), tint = WARN;
+        else if (x.value(QStringLiteral("warmup")).toBool())
+            note = QStringLiteral("First reading, still settling");
+        const QJsonValue shown = x.value(QStringLiteral("shown")), rings = x.value(QStringLiteral("rings"));
+        QString detail = QStringLiteral("Raw reading ") + f(x.value(QStringLiteral("pool")), 2);
+        if (rings.isDouble())
+            detail += QStringLiteral(", %1 rings found").arg(rings.toInt());
+        out.append({{QStringLiteral("number"), shown.isDouble() ? QString::number(shown.toInt()) : QStringLiteral("–")},
+                    {QStringLiteral("numberTint"), QString::fromLatin1(occ ? MUTED : TEXT)},
+                    {QStringLiteral("title"), QStringLiteral("Stack %1").arg(x.value(QStringLiteral("track")).toInt())},
+                    {QStringLiteral("detail"), detail},
+                    {QStringLiteral("note"), note},
+                    {QStringLiteral("noteTint"), QString::fromLatin1(tint)},
+                    {QStringLiteral("noteBg"), QString::fromLatin1(bg)},
+                    {QStringLiteral("noteVisible"), !note.isEmpty()}});
+    }
+    return out;
+}
+
+QString emptyNote(const QJsonObject &st)
+{
+    const QJsonObject tg = obj(st, "toggles"), r = obj(st, "result");
+    const QString power = obj(st, "power").value(QStringLiteral("state")).toString(QStringLiteral("running"));
+    if (tg.value(QStringLiteral("masks")) == QJsonValue(false))
+        return QStringLiteral("Segmentation is off. Turn it on in Layers.");
+    if (!tg.value(QStringLiteral("counter")).toBool())
+        return QStringLiteral("The counter is off.");
+    if (r.isEmpty()) {
+        if (power == QLatin1String("paused"))
+            return QStringLiteral("Paused. Press Run to count.");
+        if (power == QLatin1String("off"))
+            return QStringLiteral("The models are off. Press Run to load them.");
+        return QStringLiteral("Waiting for the first count.");
+    }
+    for (const auto &v : r.value(QStringLiteral("stacks")).toArray())
+        if (!v.toObject().value(QStringLiteral("skipped")).toBool())
+            return {};
+    return QStringLiteral("No stack in view.");
+}
+
+QVariantMap chrome(const QJsonObject &st)
+{
+    QVariantMap m;
+    const QJsonObject src = obj(st, "source"), tg = obj(st, "toggles"), r = obj(st, "result"), P = obj(st, "power"), R = obj(st, "recording");
+    const QString status = src.value(QStringLiteral("status")).toString(QStringLiteral("none"));
+    const QString kind = src.value(QStringLiteral("kind")).toString();
+    if (status == QLatin1String("live")) {
+        m[QStringLiteral("statusText")] = QStringLiteral("Live, %1 frames a second").arg(std::lround(src.value(QStringLiteral("fps")).toDouble()));
+        m[QStringLiteral("statusTint")] = ACCENT;
+    } else if (status == QLatin1String("connecting") || status == QLatin1String("reconnecting") || status == QLatin1String("starting")
+               || status == QLatin1String("tunnel down")) {
+        m[QStringLiteral("statusText")] = status == QLatin1String("tunnel down") ? QStringLiteral("Reconnecting to the site network")
+                                                                                : status.left(1).toUpper() + status.mid(1) + QStringLiteral("…");
+        m[QStringLiteral("statusTint")] = WARN;
+    } else if (status == QLatin1String("none")) {
+        m[QStringLiteral("statusText")] = QStringLiteral("No source");
+        m[QStringLiteral("statusTint")] = FAINT;
+    } else {
+        m[QStringLiteral("statusText")] = status.left(1).toUpper() + status.mid(1);
+        m[QStringLiteral("statusTint")] = BAD;
+    }
+    if (kind == QLatin1String("cam102"))
+        m[QStringLiteral("sourceName")] = QStringLiteral("Wide view"), m[QStringLiteral("sourceDetail")] = QStringLiteral("192.168.1.102");
+    else if (kind == QLatin1String("cam129"))
+        m[QStringLiteral("sourceName")] = QStringLiteral("Zoom"), m[QStringLiteral("sourceDetail")] = QStringLiteral("192.168.1.129");
+    else
+        m[QStringLiteral("sourceName")] = src.value(QStringLiteral("label")).toString(QStringLiteral("No source")).section(QLatin1Char(':'), -1),
+        m[QStringLiteral("sourceDetail")] = QString();
+
+    const QString power = P.value(QStringLiteral("state")).toString(QStringLiteral("running"));
+    QString ut;
+    const char *utint = FAINT;
+    if (!r.isEmpty()) {
+        const double age = r.value(QStringLiteral("age_s")).toDouble();
+        const double took = obj(r, "t_ms").value(QStringLiteral("total")).toDouble() / 1000.0;
+        ut = QStringLiteral("%1 updated %2 s ago, %3 s per update")
+                 .arg(r.value(QStringLiteral("counter")).toBool() ? QStringLiteral("Count") : QStringLiteral("Masks"))
+                 .arg(std::lround(age)).arg(took, 0, 'f', 1);
+        utint = age < 12 ? ACCENT : age < 30 ? WARN : BAD;
+        if (power != QLatin1String("running"))
+            ut = QStringLiteral("%1, last count %2 s ago").arg(power == QLatin1String("paused") ? QStringLiteral("Paused") : QStringLiteral("Off")).arg(std::lround(age)),
+            utint = MUTED;
+    } else {
+        ut = !tg.value(QStringLiteral("counter")).toBool() ? QStringLiteral("Counter off") : QStringLiteral("Waiting for the first count");
+        if (power != QLatin1String("running"))
+            ut = power == QLatin1String("paused") ? QStringLiteral("Paused") : QStringLiteral("Models off");
+    }
+    m[QStringLiteral("updateText")] = ut;
+    m[QStringLiteral("updateTint")] = utint;
+
+    // power_chrome
+    QString pt;
+    const char *ptint = FAINT;
+    const double since = P.value(QStringLiteral("since_s")).toDouble();
+    if (power == QLatin1String("paused"))
+        pt = QStringLiteral("Paused: models in memory, no counting"), ptint = WARN;
+    else if (power == QLatin1String("off")) {
+        const double freed = P.value(QStringLiteral("rss_before_gb")).toDouble() - P.value(QStringLiteral("rss_after_gb")).toDouble();
+        pt = QStringLiteral("Models off") + (P.value(QStringLiteral("rss_after_gb")).isDouble() && freed > 0.05
+                                                 ? QStringLiteral(", %1 GB freed").arg(freed, 0, 'f', 1) : QString());
+        ptint = MUTED;
+    } else if (P.value(QStringLiteral("loading")).toBool())
+        pt = QStringLiteral("Loading models… %1 s").arg(std::lround(since)), ptint = WARN;
+    else if (P.value(QStringLiteral("pending")).toString() == QLatin1String("resume"))
+        pt = QStringLiteral("Resuming…"), ptint = ACCENT;
+    else if (P.value(QStringLiteral("first_update_s")).isDouble() && since < 20)
+        pt = QStringLiteral("Counting again %1 s after %2").arg(P.value(QStringLiteral("first_update_s")).toDouble(), 0, 'f', 1)
+                 .arg(P.value(QStringLiteral("load_s")).isDouble() ? QStringLiteral("reloaded") : QStringLiteral("resumed")),
+        ptint = ACCENT;
+    m[QStringLiteral("powerText")] = pt;
+    m[QStringLiteral("powerTint")] = ptint;
+    m[QStringLiteral("powerVisible")] = !pt.isEmpty();
+
+    // rec_chrome
+    const bool on = R.value(QStringLiteral("on")).toBool();
+    QString rs;
+    if (on) {
+        QStringList bits;
+        const QJsonObject sz = obj(R, "sizes");
+        for (const char *k : {"raw", "video", "labels"})
+            if (sz.contains(QLatin1String(k)))
+                bits << QStringLiteral("%1 %2").arg(QLatin1String(k), size(sz.value(QLatin1String(k)).toDouble()));
+        rs = elapsed(R.value(QStringLiteral("elapsed_s")).toDouble()) + (bits.isEmpty() ? QString() : QStringLiteral(" · ") + bits.join(QStringLiteral(" · ")));
+    }
+    m[QStringLiteral("recText")] = on ? QStringLiteral("Stop") : QStringLiteral("Record");
+    m[QStringLiteral("recOn")] = on;
+    m[QStringLiteral("recStatus")] = rs;
+    m[QStringLiteral("recTint")] = on ? BAD : FAINT;
+    return m;
+}
+
+QVariantMap widgetState(const QJsonObject &st)
+{
+    const QJsonObject tg = obj(st, "toggles"), src = obj(st, "source");
+    const QString kind = src.value(QStringLiteral("kind")).toString();
+    const QString power = obj(st, "power").value(QStringLiteral("state")).toString(QStringLiteral("running"));
+    QVariantMap w{
+        {QStringLiteral("tgCounter"), tg.value(QStringLiteral("counter")).toBool()},
+        {QStringLiteral("tgMasks"), tg.value(QStringLiteral("masks")).toBool()},
+        {QStringLiteral("tgInstances"), tg.value(QStringLiteral("instances")).toBool()},
+        {QStringLiteral("tgOverlay"), tg.value(QStringLiteral("overlay")).toBool()},
+        {QStringLiteral("tgBoxes"), tg.value(QStringLiteral("boxes")).toBool()},
+        {QStringLiteral("tgPoints"), tg.value(QStringLiteral("points")).toBool()},
+        {QStringLiteral("tgHeat"), tg.value(QStringLiteral("heat")).toBool()},
+        {QStringLiteral("segCam102"), kind == QLatin1String("cam102")},
+        {QStringLiteral("segCam129"), kind == QLatin1String("cam129")},
+        {QStringLiteral("pwRun"), power == QLatin1String("running")},
+        {QStringLiteral("pwPause"), power == QLatin1String("paused")},
+        {QStringLiteral("pwOff"), power == QLatin1String("off")},
+    };
+    const double minp = tg.value(QStringLiteral("minp")).toDouble(0.2);
+    for (int i = 0; i < 5; ++i)
+        w[QStringLiteral("pChip%1").arg(i)] = std::abs(QString::fromLatin1(MINP[i]).toDouble() - minp) < 1e-6;
+    return w;
+}
+
+QList<QVariantMap> serverRows(const QJsonObject &st)
+{
+    QList<QVariantMap> out;
+    const QJsonObject rt = obj(st, "runtime"), models = obj(st, "models"), r = obj(st, "result");
+    const QJsonObject counter = obj(models, "counter");
+    out << row(QStringLiteral("Counter"), counter.value(QStringLiteral("label")).toString(QStringLiteral("–")));
+    out << row(QStringLiteral("Mask model"), r.value(QStringLiteral("mask_model")).toString(QStringLiteral("–")));
+    out << row(QStringLiteral("Device"), rt.value(QStringLiteral("device")).toString(QStringLiteral("–")));
+    out << row(QStringLiteral("Threads"), rt.value(QStringLiteral("threads")).toString(QStringLiteral("–")));
+    out << row(QStringLiteral("Updates"), f(st.value(QStringLiteral("updates"))));
+    if (!r.isEmpty())
+        out << row(QStringLiteral("Last update took"), QStringLiteral("%1 s").arg(obj(r, "t_ms").value(QStringLiteral("total")).toDouble() / 1000.0, 0, 'f', 1));
+    const QString err = rt.value(QStringLiteral("error")).toString();
+    if (!err.isEmpty())
+        out << row(QStringLiteral("Error"), err.left(160), BAD);
+    return out;
+}
+
+} // namespace vm

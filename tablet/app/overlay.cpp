@@ -1,0 +1,349 @@
+#include "overlay.h"
+
+#include "inferno.h"
+
+#include <QColor>
+#include <QFont>
+#include <QFontMetricsF>
+#include <QGuiApplication>
+#include <QJsonArray>
+#include <QPolygonF>
+#include <algorithm>
+#include <cmath>
+
+namespace {
+
+// mac/gui/overlay_draw.py constants, BGR there, RGB here
+const QColor kPalette[8] = {QColor(0x28, 0x96, 0xFF), QColor(0x6E, 0xD2, 0xC8), QColor(0xAA, 0x6E, 0xE6), QColor(0x96, 0xDC, 0x96),
+                            QColor(0x96, 0xC8, 0xFF), QColor(0xAA, 0xAA, 0xAA), QColor(0x50, 0x78, 0xC8), QColor(0xC8, 0xE6, 0xB4)};
+const QColor kQuinn(0xFF, 0x8C, 0x00), kQuentin(0xFF, 0x00, 0xFF);
+const QColor kBoxHi(0x00, 0xFF, 0xFF), kBoxLo(0x6E, 0x6E, 0x6E);
+const QColor kStackOk(0x3F, 0xB6, 0xA8), kStackOcc(0xE5, 0x73, 0x6A), kStackSkip(0x6A, 0x70, 0x76);
+const QColor kTagOk(0x3F, 0xB6, 0xA8), kTagOcc(0xE5, 0x73, 0x6A), kTagInst(0xCF, 0xD2, 0xD6);
+const QColor kTagBg(0x18, 0x19, 0x1B), kTagText(0xEC, 0xEC, 0xE9);
+constexpr double kRingT = 0.40;            // a CoLSR box above this is a ring (cyan)
+constexpr double kHeatAlpha = 0.45, kHeatLo = 0.06;
+constexpr int kHeatUp = 4;                 // density grid upsampling before the colour map (the GPU scales the rest)
+
+struct Group {
+    QColor color;
+    double width;
+    QList<QPolygonF> polys;
+};
+
+class Groups {
+public:
+    QList<QPolygonF> &at(const QColor &c, double w)
+    {
+        for (Group &g : m_g)
+            if (g.color == c && g.width == w)
+                return g.polys;
+        m_g.append(Group{c, w, {}});
+        return m_g.last().polys;
+    }
+    QList<QVariantMap> rows() const
+    {
+        QList<QVariantMap> out;
+        for (const Group &g : m_g)
+            if (!g.polys.isEmpty())
+                out.append({{QStringLiteral("paths"), QVariant::fromValue(g.polys)}, {QStringLiteral("color"), g.color},
+                            {QStringLiteral("width"), g.width}});
+        return out;
+    }
+
+private:
+    QList<Group> m_g;
+};
+
+QRectF bboxOf(const QJsonArray &polys)
+{
+    double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (const auto &p : polys)
+        for (const auto &pt : p.toArray()) {
+            const QJsonArray a = pt.toArray();
+            const double x = a.at(0).toDouble(), y = a.at(1).toDouble();
+            x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x), y1 = std::max(y1, y);
+        }
+    return x1 < x0 ? QRectF() : QRectF(x0, y0, x1 - x0, y1 - y0);
+}
+
+// cv2.resize INTER_LINEAR (half-pixel centres) of an n x n grid to N x N
+QList<float> upsample(const QList<float> &g, int n, int N)
+{
+    QList<float> out(N * N);
+    const double k = double(n) / N;
+    for (int j = 0; j < N; ++j) {
+        double sy = std::clamp((j + 0.5) * k - 0.5, 0.0, double(n - 1));
+        const int y0 = int(sy), y1 = std::min(y0 + 1, n - 1);
+        const double fy = sy - y0;
+        for (int i = 0; i < N; ++i) {
+            double sx = std::clamp((i + 0.5) * k - 0.5, 0.0, double(n - 1));
+            const int x0 = int(sx), x1 = std::min(x0 + 1, n - 1);
+            const double fx = sx - x0;
+            const double a = g[y0 * n + x0] * (1 - fx) + g[y0 * n + x1] * fx;
+            const double b = g[y1 * n + x0] * (1 - fx) + g[y1 * n + x1] * fx;
+            out[j * N + i] = float(a * (1 - fy) + b * fy);
+        }
+    }
+    return out;
+}
+
+// overlay_draw.heat_patch: normalise by the max, inferno, alpha fading in above the floor
+QImage heatImage(const QJsonArray &density, int n)
+{
+    if (n < 2 || density.size() != n)
+        return {};
+    QList<float> g(n * n);
+    for (int j = 0; j < n; ++j) {
+        const QJsonArray row = density.at(j).toArray();
+        for (int i = 0; i < n; ++i)
+            g[j * n + i] = std::max(0.f, float(row.at(i).toDouble()));
+    }
+    const int N = n * kHeatUp;
+    const QList<float> big = upsample(g, n, N);
+    const float mx = std::max(*std::max_element(big.begin(), big.end()), 1e-6f);
+    QImage img(N, N, QImage::Format_ARGB32_Premultiplied);
+    for (int j = 0; j < N; ++j) {
+        auto *line = reinterpret_cast<QRgb *>(img.scanLine(j));
+        for (int i = 0; i < N; ++i) {
+            const float v = std::clamp(big[j * N + i] / mx, 0.f, 1.f);
+            const unsigned int c = kInferno[int(v * 255.f)];
+            const double a = kHeatAlpha * std::clamp((v - kHeatLo) / 0.12, 0.0, 1.0);
+            const int A = int(std::lround(a * 255));
+            line[i] = qRgba(int(((c >> 16) & 0xFF) * a), int(((c >> 8) & 0xFF) * a), int((c & 0xFF) * a), A);
+        }
+    }
+    return img;
+}
+
+} // namespace
+
+QImage HeatProvider::requestImage(const QString &id, QSize *size, const QSize &)
+{
+    QMutexLocker l(&m_lock);
+    const QImage img = m_images.value(id);
+    if (size)
+        *size = img.size();
+    return img;
+}
+
+void HeatProvider::replace(const QHash<QString, QImage> &images)
+{
+    QMutexLocker l(&m_lock);
+    m_images = images;
+}
+
+Overlay::Overlay(QObject *parent)
+    : QObject(parent),
+      m_shapes(new RowsModel({"paths", "color", "width"}, this)),
+      m_dots(new RowsModel({"x", "y", "d", "r", "fill", "border", "borderWidth"}, this)),
+      m_heat(new RowsModel({"x", "y", "w", "h", "src"}, this)),
+      m_tags(new RowsModel({"x", "y", "w", "h", "text", "big", "color", "textColor", "bg", "fontSize", "padX", "radius", "bw", "weight"}, this)),
+      m_provider(new HeatProvider)
+{
+}
+
+void Overlay::setLabels(const QJsonObject &rec)
+{
+    m_rec = rec;
+    m_seq = quint32(rec.value(QStringLiteral("seq")).toDouble());
+    rebuild();
+}
+
+void Overlay::setOptions(const OverlayOptions &o)
+{
+    if (o == m_opt)
+        return;
+    m_opt = o;
+    rebuild();
+}
+
+void Overlay::setView(const QRectF &videoRect, QSize frame)
+{
+    if (videoRect == m_view && frame == m_frame)
+        return;
+    m_view = videoRect;
+    if (!frame.isEmpty())
+        m_frame = frame;
+    rebuild();
+}
+
+void Overlay::clear()
+{
+    m_rec = {};
+    rebuild();
+}
+
+void Overlay::rebuild()
+{
+    ++m_gen;
+    if (!m_opt.overlay || m_rec.isEmpty() || m_view.isEmpty()) {
+        m_shapes->setRows({});
+        m_dots->setRows({});
+        m_heat->setRows({});
+        m_tags->setRows({});
+        m_provider->replace({});
+        return;
+    }
+    const double W = m_frame.width(), H = m_frame.height();
+    const double s = m_view.width() / W, sy = m_view.height() / H;
+    auto toView = [&](double x, double y) { return QPointF(x * s, y * sy); };    // overlay-local (the item sits on videoRect)
+    auto polys = [&](const QJsonArray &arr) {
+        QList<QPolygonF> out;
+        for (const auto &p : arr) {
+            QPolygonF poly;
+            for (const auto &pt : p.toArray()) {
+                const QJsonArray a = pt.toArray();
+                poly << toView(a.at(0).toDouble(), a.at(1).toDouble());
+            }
+            if (poly.size() >= 2) {
+                poly << poly.first();
+                out.append(poly);
+            }
+        }
+        return out;
+    };
+
+    const QJsonArray stacks = m_rec.value(QStringLiteral("stacks")).toArray();
+    const QJsonArray inst = m_rec.value(QStringLiteral("instances")).toArray();
+    const bool counter = m_rec.value(QStringLiteral("counter")).toBool();
+    Groups shapes;
+
+    if (m_opt.instances)
+        for (const auto &v : inst) {
+            const QJsonObject d = v.toObject();
+            const int cid = d.value(QStringLiteral("class_id")).toInt();
+            shapes.at(kPalette[((cid % 8) + 8) % 8], std::max(1.0, 2 * s)) += polys(d.value(QStringLiteral("polys")).toArray());
+        }
+    if (m_opt.boxes)
+        for (const auto &v : stacks) {
+            const QJsonArray boxes = v.toObject().value(QStringLiteral("viz")).toObject().value(QStringLiteral("boxes")).toArray();
+            for (const auto &b : boxes) {
+                const QJsonArray a = b.toArray();
+                const bool hi = a.at(4).toDouble() > kRingT;
+                const QRectF r(toView(a.at(0).toDouble(), a.at(1).toDouble()), toView(a.at(2).toDouble(), a.at(3).toDouble()));
+                QPolygonF poly{r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft(), r.topLeft()};
+                shapes.at(hi ? kBoxHi : kBoxLo, hi ? std::max(1.0, 2 * s) : std::max(0.75, s)).append(poly);
+            }
+        }
+    for (const auto &v : stacks) {                         // the stack outlines, on top of the other shapes
+        const QJsonObject x = v.toObject();
+        const bool skipped = x.value(QStringLiteral("skipped")).toBool();
+        const bool occ = x.value(QStringLiteral("occluded")).toBool();
+        const QColor c = skipped ? kStackSkip : occ ? kStackOcc : kStackOk;
+        shapes.at(c, skipped ? std::max(1.0, s) : std::max(1.5, 3 * s)) += polys(x.value(QStringLiteral("polys")).toArray());
+    }
+    m_shapes->setRows(shapes.rows());
+
+    QList<QVariantMap> dots;
+    if (m_opt.points) {
+        struct P { double p, x, y; int slot; bool quinn; };
+        QList<P> pts;
+        for (const auto &v : stacks)
+            for (const auto &h : v.toObject().value(QStringLiteral("viz")).toObject().value(QStringLiteral("points")).toArray()) {
+                const QJsonObject ho = h.toObject();
+                const bool quinn = ho.value(QStringLiteral("head")).toString().startsWith(QLatin1String("quinn"));
+                for (const auto &q : ho.value(QStringLiteral("pts")).toArray()) {
+                    const QJsonArray a = q.toArray();
+                    const double p = a.at(2).toDouble();
+                    if (p >= m_opt.minp)
+                        pts.append(P{p, a.at(0).toDouble(), a.at(1).toDouble(), a.at(3).toInt(), quinn});
+                }
+            }
+        std::sort(pts.begin(), pts.end(), [](const P &a, const P &b) { return a.p < b.p; });
+        for (const P &p : pts) {
+            const QPointF c = toView(p.x, p.y);
+            const double r = std::max(2.0, (3 + 8 * p.p) * s);
+            const QColor col = p.quinn ? kQuinn : kQuentin;
+            const bool filled = p.slot == 0;                // a CoLSR query: filled; a recovery slot: hollow
+            dots.append({{QStringLiteral("x"), c.x() - r}, {QStringLiteral("y"), c.y() - r}, {QStringLiteral("d"), 2 * r}, {QStringLiteral("r"), r},
+                         {QStringLiteral("fill"), filled ? col : QColor(Qt::transparent)},
+                         {QStringLiteral("border"), filled ? QColor(Qt::black) : col},
+                         {QStringLiteral("borderWidth"), filled ? 1.0 : 2.0}});
+        }
+    }
+    m_dots->setRows(dots);
+
+    QList<QVariantMap> heat;
+    QHash<QString, QImage> images;
+    if (m_opt.heat)
+        for (const auto &v : stacks) {
+            const QJsonObject x = v.toObject();
+            const QJsonObject viz = x.value(QStringLiteral("viz")).toObject();
+            const QJsonArray roi = viz.value(QStringLiteral("roi")).toArray();
+            if (roi.size() < 4)
+                continue;
+            const QImage img = heatImage(viz.value(QStringLiteral("density")).toArray(), viz.value(QStringLiteral("density_n")).toInt());
+            if (img.isNull())
+                continue;
+            const QString id = QStringLiteral("h%1_%2").arg(m_gen).arg(x.value(QStringLiteral("track")).toInt());
+            images.insert(id, img);
+            const QPointF a = toView(roi.at(0).toDouble(), roi.at(1).toDouble()), b = toView(roi.at(2).toDouble(), roi.at(3).toDouble());
+            heat.append({{QStringLiteral("x"), a.x()}, {QStringLiteral("y"), a.y()}, {QStringLiteral("w"), b.x() - a.x()},
+                         {QStringLiteral("h"), b.y() - a.y()}, {QStringLiteral("src"), QStringLiteral("image://heat/") + id}});
+        }
+    m_provider->replace(images);
+    m_heat->setRows(heat);
+
+    // tags: a count pill above each counted stack, small instrument names where no pill sits (overlay_draw.draw_tags)
+    QList<QVariantMap> tags;
+    QList<QPointF> countAt;                                  // normalised top-lefts of the count tags
+    const double vw = m_view.width(), vh = m_view.height();
+    auto place = [&](double nx, double ny, double w, double h, double gap) {
+        const double x = std::clamp(nx * vw, 4.0, std::max(4.0, vw - w - 4));
+        const double y = std::clamp(ny * vh - h - gap, 4.0, std::max(4.0, vh - h - 4));
+        return QPointF(x, y);
+    };
+    QFont big = QGuiApplication::font(), small = QGuiApplication::font();
+    big.setPixelSize(17);
+    big.setWeight(QFont::DemiBold);
+    small.setPixelSize(11);
+    const QFontMetricsF fmBig(big), fmSmall(small);
+    if (counter)
+        for (const auto &v : stacks) {
+            const QJsonObject x = v.toObject();
+            if (x.value(QStringLiteral("skipped")).toBool())
+                continue;
+            const QRectF bb = bboxOf(x.value(QStringLiteral("polys")).toArray());
+            if (bb.isNull())
+                continue;
+            const QJsonValue shown = x.value(QStringLiteral("shown"));
+            const QString text = shown.isDouble() ? QString::number(shown.toInt()) : QStringLiteral("?");
+            const double padX = 11, h = fmBig.height() + 8, w = fmBig.horizontalAdvance(text) + 2 * padX;
+            const QPointF at = place(bb.x() / W, bb.y() / H, w, h, 6);
+            countAt.append(QPointF(bb.x() / W, bb.y() / H));
+            tags.append({{QStringLiteral("x"), at.x()}, {QStringLiteral("y"), at.y()}, {QStringLiteral("w"), w}, {QStringLiteral("h"), h},
+                         {QStringLiteral("text"), text}, {QStringLiteral("big"), true},
+                         {QStringLiteral("color"), x.value(QStringLiteral("occluded")).toBool() ? kTagOcc : kTagOk},
+                         {QStringLiteral("textColor"), kTagText}, {QStringLiteral("bg"), kTagBg}, {QStringLiteral("fontSize"), 17},
+                         {QStringLiteral("padX"), padX}, {QStringLiteral("radius"), h / 2}, {QStringLiteral("bw"), 2.0},
+                         {QStringLiteral("weight"), int(QFont::DemiBold)}});
+        }
+    if (m_opt.instances) {
+        QList<QVariantMap> names;
+        for (const auto &v : inst) {
+            const QJsonObject d = v.toObject();
+            const QJsonArray xy = d.value(QStringLiteral("xyxy")).toArray();
+            if (xy.size() < 4)
+                continue;
+            const double nx = xy.at(0).toDouble() / W, ny = xy.at(1).toDouble() / H;
+            const bool under = std::any_of(countAt.begin(), countAt.end(), [&](const QPointF &t) {
+                return t.x() - 0.02 <= nx && nx <= t.x() + 0.08 && t.y() - 0.09 <= ny && ny <= t.y() + 0.02;
+            });
+            if (under)
+                continue;
+            const QString text = d.value(QStringLiteral("name")).toString().replace(QLatin1Char('_'), QLatin1Char(' '));
+            const double padX = 6, h = fmSmall.height() + 4, w = fmSmall.horizontalAdvance(text) + 2 * padX;
+            const QPointF at = place(nx, ny, w, h, 3);
+            QColor bg = kTagBg;
+            bg.setAlphaF(0.58);
+            names.append({{QStringLiteral("x"), at.x()}, {QStringLiteral("y"), at.y()}, {QStringLiteral("w"), w}, {QStringLiteral("h"), h},
+                          {QStringLiteral("text"), text}, {QStringLiteral("big"), false}, {QStringLiteral("color"), QColor(Qt::transparent)},
+                          {QStringLiteral("textColor"), kTagInst}, {QStringLiteral("bg"), bg}, {QStringLiteral("fontSize"), 11},
+                          {QStringLiteral("padX"), padX}, {QStringLiteral("radius"), 3.0}, {QStringLiteral("bw"), 0.0},
+                          {QStringLiteral("weight"), int(QFont::Normal)}});
+        }
+        tags = names + tags;                                 // names under the count pills
+    }
+    m_tags->setRows(tags);
+}

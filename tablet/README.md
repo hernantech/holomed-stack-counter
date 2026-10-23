@@ -1,0 +1,98 @@
+# Tablet app (iPad + Android)
+
+The stack counter's live view on a tablet, as a Qt 6.11 / QML app with a C++ core. Design, phases and open risks:
+[DESIGN.md](DESIGN.md).
+
+**Status (2026-10-23):**
+- **Offload works on this Mac, end to end:** the Mac app's tablet link (`mac/gui/tablet_link.py`), plus the app's desktop build rendering offscreen.
+- **The iPad and Android builds** need the one-time setup below.
+- **On-device counting** is a spike: `tablet/export/`.
+
+## Run it (offload over Wi-Fi)
+
+1. **Server.** Start the Mac app with the tablet link on. It is off by default and listens only when asked:
+   ```
+   mac/gui/run_qt.sh --tablet            # or run_gui.sh (web UI) --tablet; port 8770
+   ```
+   The log prints the addresses, a 6-digit pairing code and the certificate's SHA-256 fingerprint:
+   `tablet link: pairing code 123 456 (start); certificate SHA-256 06:51:32:D0:...`
+2. **Install the app** on the tablet (see *Build and sideload*).
+3. **Connect.** In the app's **Connect** tab, enter the Mac's address, port 8770 and the code, then press **Connect**.
+   - Check that the fingerprint shown under the button matches the one in the Mac's log.
+   - After that the tablet reconnects with its token, no code needed.
+   - To revoke a tablet, delete its line in `out/tablet_link/devices.json` on the server.
+
+**Server options:**
+- `--tablet-host 127.0.0.1` listens only for USB (adb reverse).
+- `--tablet-res 720p`
+- `--tablet-codec hevc`
+- `--tablet-bitrate 4M`
+
+**What the tablet gets:**
+- The server encodes the 1080p frames it is already processing, H.264 by VideoToolbox, about 4 Mbit/s, 1 s GOP.
+- Each frame carries the pipeline's frame number, so the overlays line up.
+- On every update it gets the same labels record a recording writes (`labels.jsonl`), plus the state about once a second.
+
+**What the tablet controls:** Run / Pause / Off, the counter, segmentation and layer switches, the minimum point confidence, recording, a server snapshot, and the camera (wide view / zoom).
+
+## USB
+
+| tablet | how |
+|---|---|
+| Android | `tablet/build_android.sh --install --usb` (or `adb reverse tcp:8770 tcp:8770`), then connect the app to `127.0.0.1`, port 8770 |
+| iPad | not yet: usbmux only dials into the device, so the app has to listen and the Mac dial it (phase 2 in DESIGN.md) |
+| Jetson | its USB device-mode network (192.168.55.1); to be tested on hardware |
+
+## Build and sideload
+
+All builds use the Qt kits in `~/Qt/6.11.0/{macos,ios,android_arm64_v8a}`. CPU-heavy steps run through `build/heavy.sh` when it exists.
+
+| target | command | needs (once) |
+|---|---|---|
+| Mac desktop (development, tests) | `tablet/build_mac.sh` | Xcode command line tools |
+| iPad | `tablet/build_ios.sh --install` | an Xcode that supports the iPad's iPadOS (26.x needs Xcode 26), an Apple ID in Xcode › Settings › Accounts (a free personal team works, its profiles last 7 days), and Developer Mode on the iPad (Settings › Privacy & Security). On first launch, trust the developer in Settings › General › VPN & Device Management. |
+| Android | `tablet/build_android.sh --install` | Developer options + USB debugging on the tablet. The first build downloads Gradle, and KDAB's prebuilt OpenSSL for TLS (into `build/third_party/`). |
+
+**Desktop test without a window:**
+```
+tablet/build_mac.sh --snapshot 127.0.0.1:8770 --code 123456 --out shot.png
+```
+It renders the app offscreen through Qt's RHI on Metal, connects, waits, saves a PNG, and prints frames drawn and labels received.
+
+## How it is built
+
+- **Video:** decoded in hardware, never by the CPU.
+  - Apple: `VTDecompressionSession` produces `CVPixelBuffer`s, which go through `CVMetalTextureCache` to Metal textures. No copies.
+  - Android: `AMediaCodec` renders into an `AImageReader` (YUV_420_888). The two planes are uploaded as textures; a zero-copy path is planned.
+  - `Nv12Node` (a `QSGRenderNode` on QRhi) converts YUV to RGB in a fragment shader.
+  - The display keeps only the newest frame.
+- **Overlay:** a C++ port of `mac/gui/overlay_draw.render_record`, drawn by Qt Quick on the GPU:
+  - stack outlines (teal counted, coral obstructed, grey not a stack), instrument outlines, CoLSR boxes, head points;
+  - the density heatmap (inferno);
+  - count and instrument tags.
+- **No JavaScript in the QML.** The rule is the same as `mac/gui`: bindings to `backend.ui.*` and model roles, plus `State`s. Controls are found by `objectName` and connected in C++ (`Backend::bind`).
+- **Threads:**
+  - the link (TLS socket) and the decoder input run on one thread;
+  - decoded frames land in a one-slot hand-off to the render thread;
+  - everything else is on the GUI thread.
+
+| file | what |
+|---|---|
+| `app/linkclient.*` | the TLS link: framing, pairing / token, fingerprint pin, pings, reconnect |
+| `app/vtdecoder.mm`, `app/metaltex.mm` | VideoToolbox decode, zero-copy Metal textures |
+| `app/mcdecoder.cpp` | Android MediaCodec decode |
+| `app/nv12node.*`, `app/videoitem.*`, `app/shaders/` | the video on the GPU |
+| `app/overlay.*`, `app/qml/Overlay.qml` | labels to GPU-drawn overlay |
+| `app/viewmodel.*` | `Pipeline.state()` to wording and colours (the same as `mac/gui/qt_view.py`) |
+| `app/backend.*` | glue, settings, control binding |
+| `app/snapshot.*` | the offscreen desktop test |
+| `platform/` | iOS `Info.plist`; Android manifest (landscape, `allowBackup=false` so pairing tokens never leave the device) |
+
+## Security notes
+
+- **The link is off unless `--tablet` is given.** It uses TLS 1.2+ with a self-signed certificate made once (`out/tablet_link/`, key 0600). The tablet pins the certificate by its SHA-256 at pairing.
+- **Pairing and tokens:**
+  - The pairing code rotates after use and after 5 wrong tries.
+  - Tokens are 32 random bytes. The server stores only their SHA-256, and never logs them.
+- **What reaches the tablet:** camera credentials never do. The tablet also never sees the pairing code in the state it receives.
+- **Development builds** keep the token in the app's private settings. A move to the Keychain / Keystore comes before any distribution.

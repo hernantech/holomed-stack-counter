@@ -1,0 +1,97 @@
+#include "snapshot.h"
+
+#include "backend.h"
+#include "overlay.h"
+
+#include <QElapsedTimer>
+#include <QGuiApplication>
+#include <QImage>
+#include <QQmlComponent>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickRenderControl>
+#include <QQuickRenderTarget>
+#include <QQuickWindow>
+#include <QTimer>
+#include <cstdio>
+#include <rhi/qrhi.h>
+
+int runSnapshot(const SnapshotArgs &a)
+{
+    QQuickRenderControl rc;
+    QQuickWindow win(&rc);
+    win.setGeometry(0, 0, a.size.width(), a.size.height());
+
+    QQmlEngine engine;
+    Backend backend;
+    engine.addImageProvider(QStringLiteral("heat"), backend.overlay()->provider());
+    engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+    QQmlComponent comp(&engine);
+    comp.loadFromModule("HoloTablet", "MainView");
+    auto *root = qobject_cast<QQuickItem *>(comp.create());
+    if (!root) {
+        for (const auto &e : comp.errors())
+            fprintf(stderr, "%s\n", qPrintable(e.toString()));
+        return 2;
+    }
+    root->setParentItem(win.contentItem());
+    win.contentItem()->setSize(a.size);
+    root->setSize(a.size);
+
+    if (!rc.initialize()) {
+        fprintf(stderr, "snapshot: QQuickRenderControl::initialize failed\n");
+        return 3;
+    }
+    QRhi *rhi = rc.rhi();
+    std::unique_ptr<QRhiTexture> tex(rhi->newTexture(QRhiTexture::RGBA8, a.size, 1, QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+    std::unique_ptr<QRhiRenderBuffer> ds(rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, a.size, 1));
+    if (!tex->create() || !ds->create())
+        return 3;
+    QRhiTextureRenderTargetDescription desc{QRhiColorAttachment(tex.get())};
+    desc.setDepthStencilBuffer(ds.get());
+    std::unique_ptr<QRhiTextureRenderTarget> rt(rhi->newTextureRenderTarget(desc));
+    std::unique_ptr<QRhiRenderPassDescriptor> rp(rt->newCompatibleRenderPassDescriptor());
+    rt->setRenderPassDescriptor(rp.get());
+    if (!rt->create())
+        return 3;
+    win.setRenderTarget(QQuickRenderTarget::fromRhiRenderTarget(rt.get()));
+
+    backend.bind(root);
+    backend.connectServer(a.host, a.port, a.code);
+
+    QElapsedTimer t;
+    t.start();
+    int rc_exit = -1;
+    QTimer timer;
+    QObject::connect(&timer, &QTimer::timeout, [&] {
+        const bool done = t.elapsed() > qint64(a.afterS * 1000) && backend.framesShown() > 0;
+        const bool timeout = t.elapsed() > qint64((a.afterS + 20) * 1000);
+        rc.polishItems();
+        rc.beginFrame();
+        rc.sync();
+        rc.render();
+        QRhiReadbackResult rb;
+        if (done || timeout) {
+            QRhiResourceUpdateBatch *u = rhi->nextResourceUpdateBatch();
+            u->readBackTexture(tex.get(), &rb);
+            rc.commandBuffer()->resourceUpdate(u);
+        }
+        rc.endFrame();
+        if (done || timeout) {
+            QImage img(reinterpret_cast<const uchar *>(rb.data.constData()), rb.pixelSize.width(), rb.pixelSize.height(),
+                       QImage::Format_RGBA8888_Premultiplied);
+            if (rhi->isYUpInFramebuffer())
+                img = img.flipped();
+            img.copy().save(a.out);
+            printf("{\"png\": \"%s\", \"frames_shown\": %llu, \"labels\": %llu, \"backend\": \"%s\", \"ok\": %s}\n", qPrintable(a.out),
+                   static_cast<unsigned long long>(backend.framesShown()), static_cast<unsigned long long>(backend.labelsSeen()),
+                   rhi->backendName(), done ? "true" : "false");
+            fflush(stdout);
+            rc_exit = done ? 0 : 4;
+            qApp->exit(rc_exit);
+        }
+    });
+    timer.start(50);
+    return qApp->exec();
+}
