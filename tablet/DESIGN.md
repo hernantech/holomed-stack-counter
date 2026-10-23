@@ -152,7 +152,14 @@ There's no mDNS discovery in v1: hosts are entered by hand and saved. Bonjour/NS
 **Runtimes:**
 - iPad: Core ML, fp32, CPU + GPU.
 - Android: chosen once the tablet is known. Candidates are ExecuTorch Vulkan, MNN (Vulkan/OpenCL), ncnn Vulkan, the LiteRT GPU delegate in fp32 mode, and an XNNPACK CPU fallback.
-- `tablet/export/REPORT.md` holds the conversion and parity results. **Spike running.**
+- **Spike result (2026-10-23, `tablet/export/REPORT.md`):** CoLSR as an fp32 Core ML mlprogram (506 MB, BERT baked out,
+  input 750x1333) passes all three bars on the M1 Max GPU:
+  - (a) 0.0083;
+  - (b) 202/204, with both differences near x.5;
+  - (c) MAE 0.1003 vs 0.1003.
+
+  Core ML on the CPU fails (a) (one head 0.24): the counter's top-K selections cut through near-ties. So **parity has to be
+  measured on the iPad's own GPU**; the Mac is only a proxy. RF-DETR through ONNX Runtime's Core ML EP: IoU 1.0, 74 ms.
 
 **Parity gate.** The pre-registered bar applies unchanged to every device and runtime:
 - (a) per-head |delta| <= 0.01 on the 3 smoke frames;
@@ -161,10 +168,12 @@ There's no mDNS discovery in v1: hosts are entered by hand and saved. Bonjour/NS
 
 It runs first on the Mac (Core ML on the M1 Max GPU), then on the device from bundled smoke frames (a hidden self-test screen).
 
-**Expectations (unmeasured).**
-- Speed: the Orin does a counter update in 1.26 s fp32. The iPad Pro 12.9" 4th gen (A12Z, 6 GB) has a fraction of the Orin's fp32 GPU throughput, so expect several seconds per update.
-- Memory is tight: the CoLSR weights are about 0.9 GB fp32 including BERT, plus about 0.2 GB of heads and 0.13 GB of RF-DETR. iOS may need the increased-memory-limit entitlement.
-- The spike replaces these guesses with numbers.
+**Expectations.**
+- Measured on the Mac (other jobs were running): Core ML GPU forward 0.89 s, full count about 2.2 s (CPU torch: about 5.9 s).
+- Peak `phys_footprint` 3.1 GB on the GPU path, including Python.
+- iPad Pro 12.9" 4th gen (A12Z, 6 GB), estimated: one update every 7-10 s. Memory is at the edge, so measure it on the
+  device first, and expect to need the increased-memory-limit entitlement.
+- Never use the Neural Engine: it is fp16-only, and fp16 failed on the Jetson.
 
 ## Phases
 
