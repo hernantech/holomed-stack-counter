@@ -160,6 +160,17 @@ def devices():
     return [dict(d, available=d['id'] == 'cpu' or ok, reason='' if d['id'] == 'cpu' else why) for d in DEVICES]
 
 
+APP_DEVICE = 'cpu'  # the apps' preferred device when the GPU is usable ('metal' once confirmed); `qq` keeps auto = cpu
+
+
+def app_default_device():
+    """The device the apps start on: $HOLOMED_DEVICE if set, else APP_DEVICE when it can run here, else cpu."""
+    env = os.environ.get('HOLOMED_DEVICE', '').strip().lower()
+    if env:
+        return env
+    return APP_DEVICE if APP_DEVICE == 'cpu' or gpu_available()[0] else 'cpu'
+
+
 def resolve_device(name='auto'):
     """-> (device, note). auto = $HOLOMED_DEVICE if set, else cpu. Choices:
       cpu    everything on the CPU: the validated default (parity with the Mayo tables, mac/README.md).

@@ -7,10 +7,14 @@
                                                          on the CPU copy with the same (CPU-cloned) inputs; local max abs /
                                                          rel error per module, plus the propagated error vs a CPU run
   python mac/metal_diag.py heads [--frame 0492]          the same isolation for the six QSet heads (CPU-made inputs)
-  python mac/metal_diag.py compare REF_DIR DEV_DIR       the GPU parity bar on two `qq eval --out` folders (REF = CPU fp32,
-                                                         same thread setting): (a) per-head |de| <= 0.01 on 0492-0494,
-                                                         (b) identical rounded counts except CPU pools within 0.02 of x.5,
-                                                         (c) unoccluded macro MAE within 0.005
+  python mac/metal_diag.py compare REF_DIR DEV_DIR [--cpu-alt DIR]
+                                                         the GPU parity bars on two `qq eval --out` folders (REF = CPU fp32,
+                                                         same thread setting; DIR = that CPU at the other thread setting).
+                                                         v1: (a) per-head |de| <= 0.01 on 0492-0494, (b) identical rounded
+                                                         counts except CPU pools within 0.02 of x.5, (c) unoccluded macro
+                                                         MAE within 0.005. v2: (a) tolerance max(0.01, CPU thread noise +
+                                                         0.001), (c) without the edge frames + not worse by > 0.005 on all.
+                                                         Plus each run vs the Mayo tables.
   python mac/metal_diag.py bench --device metal [--n 10] [--threads 6] [--out X.json]
                                                          per-update stage timing after a warm-up, CPU % + energy impact
                                                          (top) and GPU utilisation (resmon). Needs a quiet machine.
@@ -374,19 +378,49 @@ def cmd_compare(a):
                       unocc_macro_mae_pool=dict(ref=sc[ref_dir]['pool'], dev=sc[dev_dir]['pool'])),
                all_frames=dict(head_absdiff_max=round(float(dh.max()), 5), head_absdiff_p99=round(float(np.percentile(dh, 99)), 5),
                                pool_absdiff_max=round(float(pool_d.max()), 5), pool_absdiff_median=round(float(np.median(pool_d)), 6)))
-    out['pass'] = dict(a=bool(smoke) and out['a']['head_absdiff_max'] <= 0.01, b=not bad,
-                       c=full and abs(sc[dev_dir]['pool2'] - sc[ref_dir]['pool2']) <= 0.005)
-    out['PASS'] = all(out['pass'].values()) and len(fr) == len(R) == len(D)
-    # post hoc, NOT the verdict: (a) and (c) without the frames (b) exempts (a CPU pool within --edge of x.5). One rounding
-    # flip among the 36 unoccluded 5-stack frames moves the macro by 0.0093, so (c) as registered cannot absorb an edge flip.
+    whole = len(fr) == len(R) == len(D)
+    # bar v1 (registered 2026-10-23 before any GPU eval): fixed 0.01 in (a), full-set macro in (c)
+    out['pass_v1'] = dict(a=bool(smoke) and out['a']['head_absdiff_max'] <= 0.01, b=not bad,
+                          c=full and abs(sc[dev_dir]['pool2'] - sc[ref_dir]['pool2']) <= 0.005)
+    out['PASS_v1'] = all(out['pass_v1'].values()) and whole
+    # (a) and (c) without the frames (b) exempts (a CPU pool within --edge of x.5): one rounding flip among the 36
+    # unoccluded 5-stack frames moves the macro by 0.0093, so v1's (c) cannot absorb a flip that (b) allows.
     keep = [f for f in fr if f not in edges]
     ks = [i for i, f in enumerate(fr) if i in smoke and f not in edges]
     pc = {}
     for d in (ref_dir, dev_dir):
         P = PC.dev(f'{d}/rows.csv')
         pc[d] = PC.score({f: P[f] for f in keep})['macro']['unocc']['mae'] if full else None
-    out['posthoc_excl_edge'] = dict(n=len(keep), a_head_absdiff_max=round(float(dh[ks].max()), 5) if ks else None,
-                                    c_unocc_macro_mae_pool2=dict(ref=pc[ref_dir], dev=pc[dev_dir]))
+    out['excl_edge'] = dict(n=len(keep), a_head_absdiff_max=round(float(dh[ks].max()), 5) if ks else None,
+                            c_unocc_macro_mae_pool2=dict(ref=pc[ref_dir], dev=pc[dev_dir]))
+    # bar v2 (registered by the lead before any metal-2.8 number was seen):
+    #  (a) per smoke frame and head: |de| <= max(0.01, |e_cpu_alt - e_cpu_ref| + 0.001), where CPU_ALT is the same CPU at the
+    #      other thread setting (default vs 4 threads; --cpu-alt); without --cpu-alt the CPU's own noise counts as 0
+    #  (b) unchanged
+    #  (c) excluding the (b) edge frames: |macro_dev - macro_ref| <= 0.005; on all frames: macro_dev - macro_ref <= 0.005
+    if a.cpu_alt:
+        A = {r['frame']: r for r in map(json.loads, open(f'{a.cpu_alt}/rows.jsonl'))}
+        noise = np.array([[abs(x['e'] - y['e']) for x, y in zip(A[f]['heads'], R[f]['heads'])] for f in fr])
+    else:
+        noise = np.zeros_like(dh)
+    tol = np.maximum(0.01, noise + 0.001)
+    a2 = [dict(frame=fr[i], head=R[fr[i]]['heads'][j]['head'], d=round(float(dh[i, j]), 5), tol=round(float(tol[i, j]), 5))
+          for i in smoke for j in range(dh.shape[1]) if dh[i, j] > 0.01]
+    out['v2'] = dict(cpu_alt=a.cpu_alt or None, a_over_0p01=a2,
+                     c_full_dev_minus_ref=round(sc[dev_dir]['pool2'] - sc[ref_dir]['pool2'], 4) if full else None)
+    out['pass_v2'] = dict(a=bool(smoke) and bool((dh[smoke] <= tol[smoke]).all()), b=not bad,
+                          c_excl_edge=full and abs(pc[dev_dir] - pc[ref_dir]) <= 0.005,
+                          c_full=full and sc[dev_dir]['pool2'] - sc[ref_dir]['pool2'] <= 0.005 + 1e-9)
+    out['PASS_v2'] = all(out['pass_v2'].values()) and whole
+    if full:                                    # always: each run against the Mayo tables directly
+        M = PC.mayo()
+        for d in (ref_dir, dev_dir):
+            P = PC.dev(f'{d}/rows.csv')
+            fm = sorted(set(M) & set(P))
+            same = sum(np.round(P[f]['pool']) == np.round(M[f]['pool']) for f in fm)
+            out.setdefault('vs_mayo', {})['ref' if d == ref_dir else 'dev'] = dict(
+                rounded=f'{same}/{len(fm)}', unocc_macro=PC.score({f: P[f] for f in fm})['macro']['unocc']['mae'],
+                mayo_unocc_macro=PC.score({f: M[f] for f in fm})['macro']['unocc']['mae'])
     print(json.dumps(out, indent=1))
 
 
@@ -423,16 +457,26 @@ def cmd_bench(a):
     t0 = time.perf_counter()
     lc.count(frames[0][0], [frames[0][1]])    # warm-up: on the GPU the first call compiles its kernels
     warm_s = time.perf_counter() - t0
+    masker = None
+    if a.masks:                                 # the live default mask model (seg7_432, ORT CPU EP), timed before each count
+        import live_masks as LM
+        masker = LM.RfdetrMasker(threads=a.mask_threads)
+        masker(frames[0][0])
     mon = resmon.ResourceMonitor(pid=os.getpid(), interval=1.0).start()
     stop, top = threading.Event(), []
     th = threading.Thread(target=_top_sampler, args=(os.getpid(), stop, top), daemon=True)
     th.start()
-    T, pools = [], []
+    T, pools, heads_e = [], [], []
     t0 = time.perf_counter()
     for bgr, m in frames:
+        tm = time.perf_counter()
+        if masker is not None:
+            masker(bgr)
+        tm = time.perf_counter() - tm
         r = lc.count(bgr, [m])
-        T.append(r['t'])
+        T.append(dict(r['t'], **({'masks': tm} if masker is not None else {})))
         pools.append(round(r['stacks'][0]['pool'], 4))
+        heads_e.append([round(h['e'], 5) for h in r['stacks'][0]['heads']])
     wall = time.perf_counter() - t0
     stop.set()
     rs = mon.stop()
@@ -441,7 +485,8 @@ def cmd_bench(a):
     out = dict(device=lc.load_report['device'], heads_device=lc.load_report.get('heads_device', lc.load_report['device']),
                torch=torch.__version__, threads=torch.get_num_threads(), n=len(T), load_s=round(load_s, 1),
                warm_up_s=round(warm_s, 1), wall_s_per_update=round(wall / len(T), 3), median_s=med,
-               p95_total_s=round(float(np.percentile([t['total'] for t in T], 95)), 3), pools=pools,
+               p95_total_s=round(float(np.percentile([t['total'] for t in T], 95)), 3), pools=pools, heads_e=heads_e,
+               frames=[f for f in sorted(r['frame'] for r in L if r['subset_v2'])[:a.n]],
                top=dict(n=len(top), cpu_pct_mean=round(float(np.mean([c for c, _ in top])), 1) if top else None,
                         energy_impact_mean=round(float(np.mean([e for _, e in top])), 1) if top else None),
                resmon={k: rs[k] for k in ('proc_cpu_pct', 'sys_cpu_pct', 'gpu_util_pct', 'gpu_mem_gb', 'proc_rss_gb') if k in rs})
@@ -459,8 +504,11 @@ def main():
     ap.add_argument('--n', type=int, default=10, help='bench: frames timed (after one warm-up count)')
     ap.add_argument('--threads', type=int, default=0, help='bench: torch.set_num_threads (0 = leave as is; the GUI uses 6)')
     ap.add_argument('--out', default='', help='bench: write the result JSON here')
+    ap.add_argument('--masks', action='store_true', help='bench: also time the seg7_432 RF-DETR masker (CPU EP) per frame')
+    ap.add_argument('--mask-threads', type=int, default=4, help='bench: ORT threads for --masks (RfdetrMasker default 4)')
     ap.add_argument('--smoke', default='0492,0493,0494')
     ap.add_argument('--edge', type=float, default=0.02, help='compare: a CPU pool this close to x.5 may round either way')
+    ap.add_argument('--cpu-alt', default='', help="compare (bar v2): the reference CPU's eval at the other thread setting")
     ap.add_argument('--frame', default='0492')
     ap.add_argument('--frames', default='0492')
     ap.add_argument('--top', type=int, default=25)

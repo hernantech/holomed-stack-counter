@@ -2,7 +2,8 @@
 """qq.py - run the pool v1 stack counter (Quinn x3 + Quentin-last x3) on this Mac. Launch through mac/qq (env + flags).
 
   qq [--device cpu|metal] eval [--limit N]       the 204 real_v2 frames with the exact SAM masks, then parity vs the
-                                                 Mayo tables (the Orin passed: 204/204 rounded counts, macro MAE 0.091)
+               [--masks DIR]                     Mayo tables (the Orin passed: 204/204 rounded counts, macro MAE 0.091).
+                                                 --masks: DIR/<frame>.npz stack masks instead (e.g. metal_masks.py's)
   qq image IMG [--mask M ...] [--poly P ...]     count the stack(s) in one image. M = png/jpg/npz (> 0 = stack, any size);
                [--auto]                          P = "x,y x,y ..." in IMG pixels; --auto = RF-DETR stack masks (live rule)
   qq feed SOURCE [live_feed.py flags]            the Orin live loop, headless: SOURCE = video file, rtsp://..., dir:FRAMES.
@@ -23,10 +24,11 @@ CLASSES = ('forcep', 'forcep_stack', 'fork', 'retractor', 'scalpel', 'suction', 
 
 def cmd_eval(a):
     out = os.path.abspath(a.out) if a.out else ''  # before install(): colsr_infer chdirs into the CoLSR repo
+    masks = os.path.abspath(a.masks) if a.masks else ''
     LC, dev = macshim.install(a.device)
     out = out or os.path.join(macshim.OUT, f'parity_{dev}' + (f'_n{a.limit}' if a.limit else ''))
     ns = argparse.Namespace(data=macshim.DATA, out=out, ckpt=macshim.CKPT, papers=macshim.PAPERS, device=dev,
-                            precision='fp32', limit=a.limit, masks='', no_thread=False)
+                            precision='fp32', limit=a.limit, masks=masks, no_thread=False)
     Mac = LC.LiveCounter
 
     class EvalCounter(Mac):     # live_count.cmd_eval json-dumps each stack: drop MacCounter's viz (numpy density maps) first
@@ -158,6 +160,8 @@ def main():
                     'out/resources/<cmd>_<time>.csv and print mean / peak at the end')
     sp = ap.add_subparsers(dest='cmd', required=True)
     e = sp.add_parser('eval'); e.add_argument('--limit', type=int, default=0); e.add_argument('--out', default='')
+    e.add_argument('--masks', default='', help='DIR of <frame>.npz stack masks (ids > 0) instead of the exact SAM masks, '
+                   'e.g. metal_masks.py output; parity then compares mask sources (parity_compare.py masks)')
     i = sp.add_parser('image'); i.add_argument('image')
     i.add_argument('--mask', action='append', default=[]); i.add_argument('--poly', action='append', default=[])
     i.add_argument('--auto', action='store_true'); i.add_argument('--min-rings', type=int, default=2)

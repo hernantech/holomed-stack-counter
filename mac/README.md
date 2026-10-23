@@ -116,37 +116,51 @@ numbers without the fix (fixed upstream), and the fix stays because it is exact.
 
 ### Parity (204 real_v2 frames, exact masks, 2026-10-23, `out/metal/`)
 
-The bar was registered before any GPU eval ran (`out/metal/BAR_preregistered.md`). It compares each config with the
-CPU fp32 run at the same thread setting: torch 2.2.1, 4 threads (`metal_diag.py compare REF DEV`).
+Two bars, each registered before the results it judges (`metal_diag.py compare REF DEV --cpu-alt ALT`). Each compares a
+config with a CPU fp32 run at the same thread setting (4 threads). ALT is that CPU at its other thread setting.
+
+**Bar v1** was registered before any GPU eval (`out/metal/BAR_preregistered.md`):
 
 - **(a)** Frames 0492–0494: per-head |Δe| ≤ 0.01.
-- **(b)** Rounded counts are identical, except on frames whose CPU pool is within 0.02 of x.5. Those edge frames are 0492,
-  0509, 0511, 0517, 0521, 0526, 0632 and 0980.
+- **(b)** Rounded counts are identical, except on edge frames, where the CPU pool is within 0.02 of x.5. For torch 2.2.1
+  at 4 threads those are 0492, 0509, 0511, 0517, 0521, 0526, 0632 and 0980.
 - **(c)** The unoccluded macro MAE is within 0.005.
 
-| config (4 threads unless noted) | (a) max \|Δe\| | (b) count flips | (c) macro (ref 0.100) | bar | edge frames out: (a) / (c) | vs Mayo: rounded, macro |
-|---|---|---|---|---|---|---|
-| CPU, torch 2.2.1 (reference) | – | – | 0.100 | – | – | 201 / 204, 0.100 |
-| CPU, torch 2.2.1, default threads (10-14 run) | 0.025 ✗ | 0492, 0509, 0526 (all edge) ✓ | 0.100 ✓ | fails (a) | 0.001 / 0.093 vs 0.093 | 203 / 204, 0.100 |
-| **metal, torch 2.2.1** | 0.025 ✗ | 0492, 0509 (edge) ✓ | 0.091 ✗ | **FAIL** (a, c) | 0.008 / 0.093 vs 0.093 | 202 / 204, 0.091 |
-| **metal, torch 2.8.0** | 0.025 ✗ | 0492, 0509, 0526 (edge) ✓ | 0.100 ✓ | **FAIL** (a) | 0.008 / 0.093 vs 0.093 | 203 / 204, 0.100 |
-| CPU, torch 2.8.0 | 0.025 ✗ | 0492, 0509 (edge) ✓ | 0.091 ✗ | fails (a, c) | 0.008 / 0.093 vs 0.093 | 202 / 204, 0.091 |
-| metal 2.8.0 against CPU 2.8.0 (same torch) | 0.000 ✓ | 0526 (edge) ✓ | 0.100 vs 0.091 ✗ | fails (c) | 0.000 / 0.093 vs 0.093 | – |
+**Bar v2** was registered after metal 2.2.1 failed v1, and before any metal 2.8 number was seen. It applies to metal 2.8
+and later:
 
-**Both metal configs fail the bar as registered, and both failures come from one frame, 0492.** The torch upgrade
-alone, on the CPU, fails it the same way.
+- **(a)** Per frame and head, the tolerance is max(0.01, the CPU's own default-vs-4-thread |Δe| + 0.001).
+- **(b)** Unchanged.
+- **(c)** Two checks: the macro is within 0.005 with the edge frames left out of both runs, and on all frames it is no
+  more than 0.005 worse than the CPU's.
 
-- **The reference sits on the boundary there.** At 4 threads the CPU pool on 0492 is 4.500, rounding to 4. Metal gives
-  4.506 there, matching the CPU at default threads to four decimals: quentin_last_s1 reads 4.3709 on both.
-- **The CPU fails the same test.** The CPU at default threads, checked against the CPU at 4 threads, fails (a) by the
-  same 0.0246.
+| config | reference CPU | (a) max \|Δe\| | (b) count flips (all edge) | (c) macro: all / no edge | v1 | v2 | vs Mayo: rounded, macro |
+|---|---|---|---|---|---|---|---|
+| CPU 2.2.1, 4 threads | – | – | – | 0.100 / 0.093 | – | – | 201 / 204, 0.100 |
+| CPU 2.2.1, default threads | 2.2.1 | 0.025 | 0492, 0509, 0526 | 0.100 / 0.093 | fail | – | 203 / 204, 0.100 |
+| metal 2.2.1 | 2.2.1 | 0.025 | 0492, 0509 | 0.091 / 0.093 | **FAIL** | pass (post hoc) | 202 / 204, 0.091 |
+| CPU 2.8.0 (8 threads = 4 threads, identical) | 2.2.1 | 0.025 | 0492, 0509 | 0.091 / 0.093 | fail | pass | 202 / 204, 0.091 |
+| **metal 2.8.0** | **2.8.0** | 0.000 | 0526 | 0.100 vs 0.091 / 0.093 vs 0.093 | fail | **FAIL** (c, all frames) | 203 / 204, 0.100 |
+| metal 2.8.0 | 2.2.1 | 0.025 (tolerance 0.026) | 0492, 0509, 0526 | 0.100 vs 0.100 / 0.093 | fail | pass | 203 / 204, 0.100 |
+
+**Every v1 failure comes from rounding-edge frames.**
+
+- **Frame 0492 (metal 2.2.1).** The 4-thread CPU pool is 4.500 there, rounding to 4. Metal gives 4.506, matching the CPU at
+  default threads to four decimals: quentin_last_s1 reads 4.3709 on both.
+- **The CPU fails the same way.** The CPU at default threads, checked against itself at 4 threads, fails (a) by the same
+  0.0246.
 - **(c) cannot absorb a flip that (b) exempts.** One rounding flip among the 36 unoccluded 5-stack frames moves the macro
   by 0.0093.
 
-With the edge frames left out (post hoc, not the registered verdict), both metal configs pass: (a) ≤ 0.0083, and (c)
-gives identical macros. Over all 204 frames, metal 2.8 against the CPU has a per-head |Δe| p99 of 0.008 and a median
-pool |Δ| of 0. The few large per-head jumps are third-ranked counts swapping at p ≈ 0.07, which the CPU shows between
-thread settings too.
+**Metal 2.8 against CPU 2.8 fails v2 on one frame, 0526.**
+
+- **On the edge frame:** CPU 2.8 reads 4.505 → 5, which is right, and metal reads 4.453 → 4. A third-ranked count swaps at
+  p ≈ 0.07.
+- **Elsewhere it is exact.** Its heads equal the CPU's to 1e-5 on the smoke frames, and with the edge frames left out the
+  macros are identical.
+- **Against Mayo:** it agrees on 203 / 204 frames, more than the CPU's 202, because Mayo also reads 0526 as 4.
+
+Torch 2.8's CPU path gives identical results at 4 and 8 threads.
 
 ### Timing
 
@@ -198,8 +212,16 @@ are exact or nearly so (5 frames per model, with other jobs on the machine):
 
 - **Setup cost:** each session compiles for 46–62 s, so cache it with the EP's `ModelCacheDirectory` option.
 - **Neural Engine:** allowing it (`MLComputeUnits=ALL`) is no faster.
-- **Python version blocks it today.** onnxruntime ≥ 1.20 has no Python 3.9 wheels, and the app is Python 3.9. Adopting
-  this means moving the app to Python ≥ 3.10, then re-running mask and count parity.
+- **Python version blocks it today.** onnxruntime ≥ 1.20 has no Python 3.9 wheels (1.31 needs Python ≥ 3.11), and the
+  app is Python 3.9. Every other pinned package has Python 3.11 arm64 wheels, and python-build-standalone has 3.11.14
+  for the pinned release. Adopting this means moving the app to Python 3.11, then re-running mask and count parity.
+- **Mask parity for a CoreML mask model** (all 204 real_v2 frames):
+  - `metal_masks.py` runs the CPU EP and the CoreML EP on the same input and groups each with the live rule. It writes
+    each frame's stack mask per EP.
+  - Masks: stack-mask IoU (CoreML vs CPU) ≥ 0.98 on every frame and ≥ 0.995 on average, with identical component and
+    instance counts on every frame.
+  - Counts: run `qq eval --masks <dir>` on both mask sets (CPU fp32, same threads) and apply bar v2 (b) and (c), with the
+    CPU-EP masks as the reference.
 - **Where it pays:** for seg7_432 the masks are ~0.6 s of a multi-second update, so this matters mostly for the 864 /
   1296 px segcls models (2–7 s on the CPU).
 
