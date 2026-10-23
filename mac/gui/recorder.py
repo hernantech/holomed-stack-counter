@@ -38,6 +38,7 @@ import numpy as np
 
 import overlay_draw as OD
 
+API = 2                     # pipeline.py checks this at import: a stale module mix (an app started mid-edit) fails at start-up, not mid-run
 RES = collections.OrderedDict([('1080p', (1920, 1080)), ('720p', (1280, 720)), ('540p', (960, 540))])
 BITRATE = {'1080p': '8M', '720p': '4M', '540p': '2500k'}
 DEFAULT_RES = '1080p'
@@ -297,6 +298,12 @@ class Recorder:
         if s is not None:
             s.on_result(r)
 
+    def note(self, d):
+        """An event line in the sidecar (paused / resumed / unloaded / loaded ...), from any thread. d has 'type'."""
+        s = self.s
+        if s is not None:
+            s._line(dict(d, wall=round(time.time(), 3), t=round(s.elapsed(), 3)))
+
     def status(self):
         s = self.s
         st = dict(on=s is not None, res=self.res, fps_mode=self.fps_mode, raw=self.want_raw, video=self.want_video, dir=self.dir,
@@ -333,6 +340,7 @@ class _Session:
         self.last_uid, self.cut = None, 0.0
         self.ms = collections.deque(maxlen=200)           # recorder-thread time per written video frame
         self.raw, self.raw_logged = raw, 0
+        self.wlock = threading.Lock()                     # sidecar writes come from the recorder thread and note()
         os.makedirs(sdir, exist_ok=True)
         self.files['labels'] = os.path.join(sdir, 'labels.jsonl')
         self.jsonl = open(self.files['labels'], 'w')
@@ -479,14 +487,15 @@ class _Session:
         fh = self.jsonl
         if fh is None:
             return
-        try:
-            fh.write(json.dumps(d, allow_nan=False) + '\n')
-            fh.flush()
-        except (ValueError, TypeError) as e:                         # a NaN or a non-JSON value slipped through
-            fh.write(json.dumps(dict(type=d.get('type'), wall=d.get('wall'), note=f'not serialisable: {e}'[:200])) + '\n')
-            fh.flush()
-        except OSError:
-            pass
+        with self.wlock:
+            try:
+                fh.write(json.dumps(d, allow_nan=False) + '\n')
+                fh.flush()
+            except (ValueError, TypeError) as e:                     # a NaN or a non-JSON value slipped through
+                fh.write(json.dumps(dict(type=d.get('type'), wall=d.get('wall'), note=f'not serialisable: {e}'[:200])) + '\n')
+                fh.flush()
+            except (OSError, ValueError):
+                pass
 
     # ---------------------------------------------------------------- closing / status
     def close(self, reason=None):
@@ -509,7 +518,8 @@ class _Session:
         self._line(dict(type='end', t=round(self.elapsed(), 3), wall=round(time.time(), 3), labels=self.n_labels,
                         video=dict(frames=self.frames, repeated=self.dup, skipped=self.skipped, dropped=self.dropped, gaps=self.gaps,
                                    ms_per_frame=round(float(np.mean(self.ms)), 2) if self.ms else None) if self.writer else None,
-                        raw=dict(parts=len(getattr(self.src, 'raw_parts', []) or []), error=getattr(self.src, 'raw_error', None)) if self.raw else None,
+                        raw=dict(parts=len(getattr(self.src, 'raw_parts', []) or []), error=getattr(self.src, 'raw_error', None),
+                                 frames=[p.get('frames') for p in getattr(self.src, 'raw_parts', []) or []]) if self.raw else None,
                         bytes=self.size(force=True), reason=reason, error=self.error))
         try:
             self.jsonl.close()

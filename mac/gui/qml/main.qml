@@ -30,6 +30,8 @@ ApplicationWindow {
 
     Shortcut { objectName: "scSnap"; sequence: "Ctrl+S" }
     Shortcut { objectName: "scRec"; sequence: "Ctrl+R" }
+    Shortcut { objectName: "scPause"; sequence: "Ctrl+P" }
+    Shortcut { objectName: "scOff"; sequence: "Ctrl+Shift+P" }
     Shortcut { objectName: "scCam1"; sequence: "Ctrl+1" }
     Shortcut { objectName: "scCam2"; sequence: "Ctrl+2" }
 
@@ -76,6 +78,17 @@ ApplicationWindow {
                     Seg { objectName: "segFile"; text: "File" }
                 }
             }
+            Pane {
+                padding: 3
+                background: Rectangle { color: Theme.surface; radius: 10; border.color: Theme.line }
+                contentItem: RowLayout {
+                    spacing: 2
+                    Seg { objectName: "pwRun"; text: "Run" }
+                    Seg { objectName: "pwPause"; text: "Pause" }
+                    Seg { objectName: "pwOff"; text: "Off" }
+                }
+            }
+            Text { visible: backend.powerVisible; text: backend.powerText; color: backend.powerTint; font.pixelSize: 13; elide: Text.ElideRight; Layout.maximumWidth: 300 }
             Item { Layout.fillWidth: true }
             Rectangle { Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4; color: backend.statusTint }
             Text { text: backend.statusText; color: Theme.muted; font.pixelSize: 13 }

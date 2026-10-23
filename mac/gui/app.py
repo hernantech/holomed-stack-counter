@@ -85,6 +85,16 @@ def make_app(pl):
     def models():
         return jsonify(pl.models_state())
 
+    @app.post('/api/power')
+    def power():
+        """{state: 'running'|'paused'|'off'}: the power switch (paused = models in RAM, no inference; off = unloaded)."""
+        j = request.get_json(force=True)
+        try:
+            pl.set_power(str(j.get('state')))
+        except ValueError as e:
+            return jsonify(error=str(e)), 400
+        return jsonify(ok=True, power=pl.state()['power'])
+
     @app.post('/api/snapshot')
     def snapshot():
         try:

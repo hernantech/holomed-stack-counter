@@ -55,6 +55,12 @@
     <input type="text" id="path" placeholder="/path/to/video.mp4 or frames folder" spellcheck="false">
     <button id="load">Load</button>
   </div>
+  <div class="grp" id="pw" title="power: Run = counting; Pause = models stay in memory, no inference (instant resume); Off = models unloaded (reload takes seconds)">
+    <button data-s="running">Run</button>
+    <button data-s="paused">Pause</button>
+    <button data-s="off">Off</button>
+    <span id="pw_st" class="mono"></span>
+  </div>
   <div class="grp">
     <label class="tg"><input type="checkbox" id="t_counter"> Counter</label>
     <label class="tg"><input type="checkbox" id="t_masks"> RF-DETR masks</label>
@@ -140,6 +146,16 @@ $('#snap').onclick = () => post('/api/snapshot', {}).then(j => {
   $('#toast').innerHTML = j.error ? `<span class="bad">${j.error}</span>` : `saved ${j.dir}/${j.name}_* · <a href="/out/${j.name}_overlay.jpg" target="_blank">view</a>`;
 });
 function flash(j) { $('#toast').innerHTML = j.error ? `<span class="bad">${j.error}</span>` : ''; }
+document.querySelectorAll('#pw button[data-s]').forEach(b => b.onclick = () => post('/api/power', {state: b.dataset.s}).then(flash));
+function power(P) {
+  if (!P) return;
+  document.querySelectorAll('#pw button[data-s]').forEach(b => b.classList.toggle('on', b.dataset.s === P.state));
+  const freed = (P.rss_before_gb || 0) - (P.rss_after_gb || 0);
+  $('#pw_st').innerHTML = P.state === 'paused' ? '<span class="warn">paused, models in memory</span>'
+    : P.state === 'off' ? `models off${P.rss_after_gb != null && freed > 0.05 ? ', ' + freed.toFixed(1) + ' GB freed' : ''}`
+    : P.loading ? `<span class="warn">loading models… ${Math.round(P.since_s)} s</span>`
+    : (P.first_update_s != null && P.since_s < 20 ? `<span class="ok">counting again ${P.first_update_s} s after ${P.load_s != null ? 'reload' : 'resume'}</span>` : '');
+}
 let recOn = false;
 $('#rec').onclick = () => post('/api/record', {on: !recOn}).then(flash);
 $('#rec_res').onchange = e => post('/api/record', {res: e.target.value}).then(flash);
@@ -263,11 +279,14 @@ async function poll() {
       $('#stacks tbody').innerHTML = ''; $('#s_cls').textContent = ''; $('#s_viz').innerHTML = '';
     }
     models(s.models);
+    power(s.power);
     recording(s.recording);
     resources(s.resources);
     const rt = s.runtime;
     kv($('#s_rt'), [['device', rt.device || '-'], ['rf-detr', rt.masker, rt.masker.startsWith('ready') ? 'ok' : (rt.masker === 'failed' ? 'bad' : 'warn')],
       ['counter', rt.counter, rt.counter === 'ready' ? 'ok' : (rt.counter === 'failed' ? 'bad' : 'warn')], ['updates', s.updates],
+      ['threads', rt.threads || '-'],
+      ['decoder', s.source.hw_scale == null ? '-' : `${s.source.decode_fps == null ? 'measuring' : s.source.decode_fps + ' fps'}, ${s.source.hw_scale ? 'GPU' : 'CPU'} scale, ${s.source.decode_errors || 0} errors, ${s.source.restarts || 0} restarts`],
       ...(rt.error ? [['error', rt.error.slice(0,200), 'bad']] : [])]);
   } catch (e) { /* server restarting */ }
   setTimeout(poll, 500);

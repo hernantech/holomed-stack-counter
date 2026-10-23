@@ -4,6 +4,7 @@ The worker is live_feed.main's loop (RF-DETR masks -> stack_components -> match 
 overlay) run on the newest frame of the current source, on its own thread; the video never waits for it. The overlay is
 drawn by live_feed.overlay once per result onto a flat background (a "layer") and composited on every live frame.
 """
+import argparse
 import itertools
 import json
 import os
@@ -18,6 +19,13 @@ import overlay_draw as OD
 import recorder as REC
 import sources as S
 from overlay_draw import BG, BOX_HI, BOX_LO, BOX_T, HEAT_ALPHA, HEAT_LO, PALETTE, QUENTIN, QUINN, RING_T  # noqa: F401  (drawing constants)
+
+# the modules this one calls into must be the matching versions (an app started while files were being edited once crashed at
+# its first update on a missing method): check what is used, at import, so a mix fails before any source starts
+if getattr(REC, 'API', 0) != 2 or not all(hasattr(REC.Recorder, m) for m in ('start', 'stop', 'push', 'on_result', 'note', 'status')):
+    raise ImportError(f'recorder.py does not match pipeline.py (API {getattr(REC, "API", None)}): restart from a consistent checkout')
+if not hasattr(S._Base, 'ref_of') or not all(hasattr(S.FfmpegSource, m) for m in ('set_raw', 'ensure_probed')):
+    raise ImportError('sources.py does not match pipeline.py: restart from a consistent checkout')
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAC = os.path.dirname(HERE)
@@ -101,8 +109,11 @@ def add_args(ap):
     ap.add_argument('--n', type=int, default=9, help='causal median over the last N unoccluded updates (pre-registered 9)')
     ap.add_argument('--mask-period', type=float, default=2.0, help='min seconds between RF-DETR-only updates (counter off); keeps CPU low')
     ap.add_argument('--count-period', type=float, default=0.0, help='min seconds between counter updates (0 = back to back, freshest overlay)')
-    ap.add_argument('--torch-threads', type=int, default=6, help='CPU threads for the counter (the Mac has 10 cores)')
-    ap.add_argument('--cv-threads', type=int, default=3)
+    ap.add_argument('--threads', type=int, default=None,
+                    help=f'compute threads: torch / OpenMP for the counter (also OpenBLAS), the mask model\'s ONNX Runtime pool (at most 4) and '
+                         f'cv2 (at most 3). Default: $OMP_NUM_THREADS if set, else {DEFAULT_THREADS} (measured, see the README)')
+    ap.add_argument('--torch-threads', dest='threads', type=int, help=argparse.SUPPRESS)       # the old name of --threads
+    ap.add_argument('--cv-threads', type=int, default=None, help=argparse.SUPPRESS)              # default: min(3, threads)
     ap.add_argument('--no-record-raw', dest='record_raw', action='store_false',
                     help='do not copy the camera stream (raw.mp4) while recording; labels are always written')
     ap.add_argument('--record-video', action='store_true', help='also burn the overlay into labelled.mp4 while recording')
@@ -111,7 +122,31 @@ def add_args(ap):
                     help="frame rate of the labelled video: the source's own (camera 20, a file's fps), or 24 / 30 (frames repeated)")
     ap.add_argument('--record-backend', default='auto', choices=list(REC.BACKENDS),
                     help='labelled-video encoder: ffmpeg (h264_videotoolbox, fragmented mp4) or cv2 (AVFoundation); auto = ffmpeg if found')
+    ap.add_argument('--start-paused', action='store_true', help='models loaded but no inference until Run is pressed (the power switch)')
+    ap.add_argument('--start-off', action='store_true', help='no model loaded until Run is pressed (the power switch)')
     ap.set_defaults(clean_overlay=False)       # the Qt app sets it: outlines only on the video, labels drawn by Qt
+
+
+POWER_STATES = ('running', 'paused', 'off')
+DEFAULT_THREADS = 6            # the counter's torch threads on this 8P + 2E Mac (measured in the README's thread-budget table)
+_THREAD_ENV = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS')
+
+
+def thread_budget(a):
+    """Resolve --threads into (torch, ort, cv2) counts and put them in the environment, BEFORE torch is imported (OpenMP and
+    OpenBLAS read their variables at load). --threads wins over the environment; without it $OMP_NUM_THREADS (heavy.sh,
+    a shell) wins over DEFAULT_THREADS. Returns dict(torch, ort, cv2)."""
+    n = a.threads
+    if n is None:
+        try:
+            n = int(os.environ.get('OMP_NUM_THREADS') or 0) or DEFAULT_THREADS
+        except ValueError:
+            n = DEFAULT_THREADS
+    n = max(1, min(64, n))
+    for k in _THREAD_ENV:
+        os.environ[k] = str(n)
+    cv = a.cv_threads if a.cv_threads is not None else min(3, n)
+    return dict(torch=n, ort=min(4, n), cv2=max(1, cv))
 
 
 class Pipeline:
@@ -123,7 +158,9 @@ class Pipeline:
         self.gen, self.result = 0, None
         self.counter_on, self.masks_on, self.overlay_on, self.inst_on = a.counter, True, True, True
         self.boxes_on, self.points_on, self.heat_on, self.minp = True, True, False, 0.2
-        self.rt = dict(masker='loading', counter='off' if not a.counter else 'pending', device=None, error=None, load_s={})
+        self.threads = thread_budget(a)                              # env set here, before the worker imports torch
+        self.rt = dict(masker='loading', counter='off' if not a.counter else 'pending', device=None, error=None, load_s={},
+                       threads=f"counter {self.threads['torch']}, masks {self.threads['ort']}, cv2 {self.threads['cv2']}")
         self.counter_sel = a.counter_heads                           # which heads are averaged (macshim.COUNTERS id)
         self.entries, reg_problem = modelzoo.load_registry(a.registry, self.classes)
         if reg_problem:
@@ -133,8 +170,19 @@ class Pipeline:
         if a.mask_model not in {e['id'] for e in self.entries} or bad:
             raise SystemExit(f"--mask-model {a.mask_model}: " + (bad[0]['reason'] if bad else
                              'unknown; options: ' + ', '.join(e['id'] + ('' if e['enabled'] else ' (disabled)') for e in self.entries)))
-        self.mm = modelzoo.MaskerManager(self.entries, threads=4, cache=a.mask_cache, on_activate=self._mask_activated, log=S.log)
-        self.mm.select(a.mask_model)                                 # starts loading once macshim is installed (the loader waits on mm.gate)
+        self.mm = modelzoo.MaskerManager(self.entries, threads=self.threads['ort'], cache=a.mask_cache, on_activate=self._mask_activated, log=S.log)
+        # the power switch: running (inference), paused (models in RAM, worker blocked), off (models unloaded, worker blocked)
+        self.power = 'off' if a.start_off else 'paused' if a.start_paused else 'running'
+        self.run_ev = threading.Event()                              # set = the worker may run updates
+        if self.power == 'running':
+            self.run_ev.set()
+        self._unload_req, self._power_t0 = False, None
+        self.power_info = dict(state=self.power, since=time.time(), pending=None, first_update_s=None, unload_s=None,
+                               rss_before_gb=None, rss_after_gb=None, load_s=None)
+        if self.power == 'off':
+            self.rt['masker'] = 'unloaded'
+        else:
+            self.mm.select(a.mask_model)                             # starts loading once macshim is installed (the loader waits on mm.gate)
         self.switch, self._sw_t0 = None, 0.0                         # the last selector change: what, how long it took
         self._raw, self._tl = None, threading.RLock()                # the last counter result before the selection; guards self.tracks
         self.tracks, self.track_gen = [], None
@@ -232,6 +280,69 @@ class Pipeline:
         """Settings for the next recording (a running one keeps its own). Raises ValueError on a bad value."""
         self.rec.configure(res=res, fps=fps, raw=raw, video=video)
 
+    # ------------------------------------------------------------------ the power switch
+    def set_power(self, state):
+        """running: inference; paused: the models stay in RAM, the worker blocks (resume is instant: the next frame starts an
+        update); off: the counter and the mask models are unloaded too (reloading takes a few seconds, shown as loading).
+        The video keeps playing and a recording keeps recording in every state; the last result stays on screen."""
+        if state not in POWER_STATES:
+            raise ValueError(f'power {state!r}: one of {", ".join(POWER_STATES)}')
+        prev = self.power
+        if state == prev:
+            return
+        self.power = state
+        now = time.time()
+        info = dict(state=state, since=now, previous=prev, pending=None, first_update_s=None, unload_s=self.power_info.get('unload_s'),
+                    rss_before_gb=self.power_info.get('rss_before_gb'), rss_after_gb=self.power_info.get('rss_after_gb'), load_s=None)
+        if state == 'running':
+            self._power_t0 = time.monotonic()
+            info['pending'] = 'reload' if prev == 'off' else 'resume'
+            if prev == 'off':                                       # bring the models back: masker in the loader thread, counter lazily
+                self._unload_req = False                            # (Off then Run before the worker got to it: nothing was dropped)
+                if self.mm.masker is None:
+                    self.rt['masker'] = 'loading'
+                if self.lc is None and self.rt['counter'] != 'failed':
+                    self.rt['counter'] = 'pending' if self.counter_on else 'off'
+                self.mm.select(self.mm.desired or self.a.mask_model)
+            self.power_info = info
+            self.run_ev.set()
+            self.rec.note(dict(type='resumed', previous=prev))
+        else:
+            self.run_ev.clear()                                     # the worker blocks after the update in flight (if any)
+            if state == 'off':
+                self._unload_req = True
+            self.power_info = info
+            self.rec.note(dict(type='paused' if state == 'paused' else 'unloading'))
+        S.log(f'power: {prev} -> {state}')
+
+    def _unload(self):
+        """Worker thread, Off: drop the counter and every loaded mask model and give the memory back; measures the RSS change."""
+        self._unload_req = False
+        import gc
+        rss = lambda: None
+        try:
+            import psutil
+            p = psutil.Process()
+            rss = lambda: round(p.memory_info().rss / 2 ** 30, 2)
+        except Exception:
+            pass
+        before, t0 = rss(), time.monotonic()
+        had = self.mm.unload()
+        lc, self.lc, self._raw = self.lc, None, None
+        pool = getattr(lc, 'pool', None)                            # the counter's orientation-field thread
+        if pool is not None:
+            pool.shutdown(wait=False)
+        del lc
+        gc.collect()
+        time.sleep(0.5)                                             # let the allocator return the pages before measuring
+        after = rss()
+        self.rt['counter'] = 'off' if not self.counter_on else 'unloaded'
+        self.rt['masker'] = 'unloaded'
+        self.rt['load_s'] = {}
+        self.power_info.update(unload_s=round(time.monotonic() - t0, 2), rss_before_gb=before, rss_after_gb=after)
+        S.log(f"models unloaded ({', '.join(had) or 'no masker'} + counter) in {self.power_info['unload_s']} s: RSS {before} -> {after} GB")
+        self.rec.note(dict(type='unloaded', rss_before_gb=before, rss_after_gb=after, unload_s=self.power_info['unload_s']))
+
     def toggle(self, counter=None, masks=None, overlay=None, instances=None, boxes=None, points=None, heat=None, minp=None):
         if counter is not None and bool(counter) != self.counter_on:
             self.counter_on = bool(counter)
@@ -317,14 +428,16 @@ class Pipeline:
         import macshim
         LC, dev = macshim.install('auto')            # BEFORE importing live_feed / live_masks
         import torch
-        torch.set_num_threads(self.a.torch_threads)
-        cv2.setNumThreads(self.a.cv_threads)
+        torch.set_num_threads(self.threads['torch'])  # the env was set in __init__; this also covers a torch imported before it
+        cv2.setNumThreads(self.threads['cv2'])
         import live_feed as LF
         import live_masks as LM
         self.LC, self.LF, self.LM = LC, LF, LM
         self.rt['device'] = dev
         self.mm.gate.set()                            # macshim is installed: the loader may now build maskers (the default one included)
-        S.log(f'torch device {dev}, imports {time.time() - t0:.1f} s; mask model {self.mm.desired} loading')
+        S.log(f"torch device {dev}, imports {time.time() - t0:.1f} s; threads: {self.rt['threads']} (OMP {os.environ.get('OMP_NUM_THREADS')}, "
+              f"KMP_BLOCKTIME {os.environ.get('KMP_BLOCKTIME', 'default')}); mask model {self.mm.desired or 'none (off)'}"
+              + ('' if self.power == 'off' else ' loading'))
 
     def _load_counter(self):
         self.rt['counter'] = 'loading'
@@ -350,6 +463,11 @@ class Pipeline:
             return
         last = None
         while not self.stop.is_set():
+            if not self.run_ev.is_set():                             # paused / off: block here (no polling), unload first if asked
+                if self._unload_req:
+                    self._unload()
+                self.run_ev.wait(1.0)
+                continue
             src, gen = self.src, self.gen
             if src is None or not self.masks_on or self.mm.masker is None:
                 time.sleep(0.1); continue
@@ -496,6 +614,14 @@ class Pipeline:
         self.result = r
         if self.rec.on:
             self.rec.on_result(r)                        # one labels record per update (serialised on the recorder's thread)
+        pend = self.power_info.get('pending')
+        if pend and self._power_t0 is not None:          # the first result after Run: how long resume / reload took
+            dt = round(time.monotonic() - self._power_t0, 2)
+            self.power_info.update(pending=None, first_update_s=dt, load_s=dt if pend == 'reload' else None)
+            S.log(f"power: first update {dt} s after {'reload' if pend == 'reload' else 'resume'}"
+                  + (f" (counter load {self.rt['load_s'].get('counter')} s, masker {self.rt['load_s'].get('masker')} s)" if pend == 'reload' else ''))
+            self.rec.note(dict(type='loaded' if pend == 'reload' else 'first_update_after_resume', seconds=dt,
+                               load_s=dict(self.rt['load_s']) if pend == 'reload' else None))
         if count_rate:
             self.n_updates += 1
             self.upd_ms.append(tm['total'] * 1000)
@@ -640,14 +766,19 @@ class Pipeline:
         sfps = (len(ts) - 1) / (ts[-1] - ts[0]) if len(ts) > 2 and ts[-1] > ts[0] else 0.0
         st = dict(source=dict(kind=self.src_kind, label=src.label if src else None, status=src.status if src else 'none',
                               fps=round(src.fps, 1) if src else 0, frame_age_s=round(src.age(), 2) if src and src.t else None,
-                              error=src.error if src else None),
+                              error=src.error if src else None, nominal_fps=src.nominal_fps if src else None,
+                              decode_fps=getattr(src, 'decode_fps', None), decode_errors=getattr(src, 'decode_errors', None),
+                              decode_errors_total=getattr(src, 'decode_errors_total', None), restarts=getattr(src, 'restarts', None),
+                              hw_scale=getattr(src, 'hw_scale', None)),
                   toggles=dict(counter=self.counter_on, masks=self.masks_on, overlay=self.overlay_on, instances=self.inst_on,
                                boxes=self.boxes_on, points=self.points_on, heat=self.heat_on, minp=self.minp),
                   runtime=self.rt, stream_fps=round(sfps, 1), updates=self.n_updates, result=None,
                   models=self.models_state(), last_snapshot=self.last_snapshot,
                   recording=dict(self.rec.status(), raw_possible=self.src_kind in S.CAMS,
                                  src_fps=(src.nominal_fps or src.fps) if src else None,
-                                 restart_gap_s=getattr(src, 'restart_gap_s', None) if src else None))
+                                 restart_gap_s=getattr(src, 'restart_gap_s', None) if src else None),
+                  power=dict(self.power_info, state=self.power, since_s=round(time.time() - self.power_info['since'], 1),
+                             loading=self.power == 'running' and self.power_info.get('pending') == 'reload'))
         if r is not None and r.gen == self.gen:
             L = r.line
             st['result'] = dict(age_s=round(time.monotonic() - r.t, 1), frame=L['frame'], counter=L['counter'], n_inst=L['n_inst'],

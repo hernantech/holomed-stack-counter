@@ -57,9 +57,10 @@ CHIPS = tuple(f'pChip{i}' for i in range(len(V.MINP)))
 RCHIPS = tuple(f'rChip{i}' for i in range(len(V.RES_CHIPS)))
 FCHIPS = tuple(f'fChip{i}' for i in range(len(V.FPS_CHIPS)))
 SELECTS = ('selMask', 'selCounter')
-OBJECTS = (*TOGGLES, *REC_TOGGLES, *CHIPS, *RCHIPS, *FCHIPS, *SELECTS, 'segCam102', 'segCam129', 'segFile', 'fileMenu', 'miVideo', 'miFolder', 'miPath',
-           'btnSnap', 'btnRec', 'btnRec2', 'btnReveal', 'pathField', 'pathDlg', 'fileDlg', 'folderDlg', 'scSnap', 'scRec', 'scCam1', 'scCam2',
-           'frame', 'spCpu', 'spRam', 'spMcpu', 'spGpu')
+POWER = dict(pwRun='running', pwPause='paused', pwOff='off')         # the power switch's segments (Pipeline.set_power)
+OBJECTS = (*TOGGLES, *REC_TOGGLES, *CHIPS, *RCHIPS, *FCHIPS, *SELECTS, *POWER, 'segCam102', 'segCam129', 'segFile', 'fileMenu', 'miVideo',
+           'miFolder', 'miPath', 'btnSnap', 'btnRec', 'btnRec2', 'btnReveal', 'pathField', 'pathDlg', 'fileDlg', 'folderDlg', 'scSnap', 'scRec',
+           'scPause', 'scOff', 'scCam1', 'scCam2', 'frame', 'spCpu', 'spRam', 'spMcpu', 'spGpu')
 
 
 @QmlElement
@@ -214,7 +215,7 @@ class Backend(QObject):
         self._c = dict(statusText='', statusTint=V.FAINT, sourceName='', sourceDetail='', updateText='', updateTint=V.FAINT,
                        emptyNote='', classesNote='', maskNote='', maskNoteTint=V.FAINT, counterNote='', modelText='', modelTint=V.MUTED,
                        recText='Record', recOn=False, recStatus='', recTint=V.FAINT, recNote='', recNoteTint=V.MUTED, recFiles='',
-                       recSourceFps='Source')
+                       recSourceFps='Source', powerText='', powerTint=V.FAINT)
         self._ids = dict(selMask=[], selCounter=[])                  # drop-down index -> id, from the last state
         self.frameReady.connect(self._deliver)                       # emitted from the publisher thread -> queued to this one
         self.pl = pipeline if pipeline is not None else P.Pipeline(args, frame_cb=self._on_frame)
@@ -275,6 +276,9 @@ class Backend(QObject):
     recNoteTint = Property(str, lambda s: s._c['recNoteTint'], notify=chromeChanged)
     recFiles = Property(str, lambda s: s._c['recFiles'], notify=chromeChanged)
     recSourceFps = Property(str, lambda s: s._c['recSourceFps'], notify=chromeChanged)
+    powerText = Property(str, lambda s: s._c['powerText'], notify=chromeChanged)
+    powerTint = Property(str, lambda s: s._c['powerTint'], notify=chromeChanged)
+    powerVisible = Property(bool, lambda s: bool(s._c['powerText']), notify=chromeChanged)
 
     # header / footer / notes: plain strings and colours, re-read by the QML whenever chromeChanged fires
     statusText = Property(str, lambda s: s._c['statusText'], notify=chromeChanged)
@@ -376,6 +380,10 @@ class Backend(QObject):
         on('btnRec2', 'clicked()', lambda *_: self.record_toggle())
         on('scRec', 'activated()', lambda *_: self.record_toggle())
         on('btnReveal', 'clicked()', lambda *_: self.reveal())
+        for name, state in POWER.items():
+            on(name, 'clicked()', lambda *_, s=state: self.power(s))
+        on('scPause', 'activated()', lambda *_: self.power('running' if self.pl.power == 'paused' else 'paused'))
+        on('scOff', 'activated()', lambda *_: self.power('running' if self.pl.power == 'off' else 'off'))
         on('selMask', 'activated(int)', lambda i, *_: self.pick('mask', i))
         on('selCounter', 'activated(int)', lambda i, *_: self.pick('counter', i))
         for i, name in enumerate(CHIPS):
@@ -449,6 +457,15 @@ class Backend(QObject):
     def record_config(self, **kw):
         try:
             self.pl.record_config(**kw)
+        except ValueError as e:
+            self._say(str(e))
+        self._poll()
+
+    def power(self, state):
+        """Run / Pause / Off (the header control, Ctrl+P, Ctrl+Shift+P)."""
+        try:
+            self.pl.set_power(state)
+            self._say('')
         except ValueError as e:
             self._say(str(e))
         self._poll()
@@ -703,6 +720,10 @@ class IdlePipeline(P.Pipeline):
         self.switch, self.stream_ts, self.n_updates, self.marks, self.last_snapshot, self.lc = None, [], 0, [], None, None
         self.rec = REC.Recorder(os.path.join(macshim.OUT, 'recordings'), ffmpeg=S.FFMPEG, backend=a.record_backend, log=S.log)
         self.rec.configure(res=a.record_res, fps=a.record_fps, raw=a.record_raw, video=a.record_video)
+        self.power, self.run_ev, self._unload_req, self._power_t0, self._raw = 'running', threading.Event(), False, None, None
+        self.run_ev.set()
+        self.power_info = dict(state='running', since=time.time(), pending=None, first_update_s=None, unload_s=None,
+                               rss_before_gb=None, rss_after_gb=None, load_s=None)
         self.mon = resmon.ResourceMonitor(interval=0.25).start()
 
     def set_source(self, kind, path=None):
@@ -768,6 +789,10 @@ def selftest(a, app, ui):
         ui.backend.toggle('heat', True)                              # a Python slot round trip: pipeline -> view model -> QML
         ui.backend.pick('counter', 1)
         assert ui.backend.pl.counter_sel == macshim.COUNTERS[1]['id']
+        ui.backend.power('paused')                                   # the power switch's round trip (no models to unload here)
+        assert ui.backend.pl.power == 'paused' and not ui.backend.pl.run_ev.is_set()
+        ui.backend.power('running')
+        assert ui.backend.pl.power == 'running' and ui.backend.pl.run_ev.is_set() and ui.backend.pl.power_info['pending'] == 'resume'
         ui.backend.record_config(res='720p', fps='30', video=True)
         ui.backend.record_toggle()                                   # no source: the toast says so, nothing starts
         assert not ui.backend.pl.rec.on and (ui.backend.pl.rec.res, ui.backend.pl.rec.fps_mode, ui.backend.pl.rec.want_video) == ('720p', '30', True) \

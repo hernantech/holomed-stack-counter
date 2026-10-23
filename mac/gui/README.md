@@ -58,7 +58,10 @@ recording):
   (`-c copy`, no decode, no encode) by the *same* ffmpeg that decodes it for the app: one RTSP session with two outputs, so
   decoded frame *i* of that ffmpeg is frame *i* of the raw file and every label refers to a frame that exists in it. ffmpeg
   cannot add an output while running, so starting or stopping the copy restarts it: the video pauses for the reconnect (the
-  hitch is logged and shown on the tab, about 1-2 s on the tunnel). An unplanned reconnect while recording continues into
+  hitch is logged and shown on the tab; measured 2026-10-23 on cam102, quiet machine: 1.85 s to start, 1.88 s to stop; the
+  copy costs nothing: ffmpeg 9.0 % with the two outputs against 9.3 % with one; the raw came in at 6.72 Mbit/s, 63 s =
+  1263 frames = exactly the frames that ffmpeg decoded, every label's ref inside the file with `errors: 0`; the labels
+  written before the restart refer to the previous session with `part: null`). An unplanned reconnect while recording continues into
   `raw_2.mp4` and so on (a `raw` line in the labels for each part). Fragmented MP4 with the `hvc1` tag, so it plays in
   QuickTime and survives a kill. For a video file or a frames folder the input itself is the raw: nothing is copied.
 - **Labels** `labels.jsonl` (always): a `start` line (source, rate, models, toggles, what the files are); one `update` line
@@ -68,7 +71,9 @@ recording):
   `occluded` / `warmup` / `rebaseline` / `skipped`, `roi`, `area`, `heads`, the outline as `polys` (`cv2.findContours` +
   `approxPolyDP` 1.5 px, 1080p coordinates) and `viz` (CoLSR `boxes` with scores, the heads' `points` with p and slot, the
   `density` map downsampled to 32x32 with its sum preserved); every instance's `name`, `score`, `class_id`, `xyxy`,
-  `polys`; `raw` lines (part, file, wall, restart hitch), `gap` lines and an `end` line with the counts. When the labelled
+  `polys`; `raw` lines (part, file, wall, restart hitch), `gap` lines and an `end` line with the counts (for a camera also
+  `raw.frames`: the frames its ffmpeg decoded per part, which equals each raw part's frame count; a camera ref's `errors` is
+  the decoder's error count at that frame, see *Decode* below). When the labelled
   video is on, each update also carries `video.t` / `video.frame`, the second and frame it appears from in `labelled.mp4`.
 - **Labelled video** `labelled.mp4` (off by default; `--record-video`, `--record-res 1080p|720p|540p`, `--record-fps
   source|24|30`): every frame the source decodes with the latest overlay composited on it (outlines, count and instrument
@@ -92,7 +97,7 @@ python mac/gui/render_labels.py clip.mp4 out/recordings/<rec>/labels.jsonl -o re
 
 `--align shown` applies each update from the frame that was on screen when it took effect (what the window showed);
 `computed` from the frame it was computed on, about an update's duration earlier. The raw is decoded with the live app's
-ffmpeg filter (VideoToolbox, area scale to 1080p), so a render matches a live `labelled.mp4` of the same recording up to
+ffmpeg filter (VideoToolbox, the same GPU `scale_vt` / CPU area scaler to 1080p), so a render matches a live `labelled.mp4` of the same recording up to
 H.264 noise and a frame of alignment (measured: see the lead report). Also `--part N` for a reconnected camera recording,
 `--epoch N` for a looping file, `--start` / `--duration`, `--minp`.
 
@@ -128,6 +133,101 @@ source rate 651 % (+0.2 core), 1080p at 30 fps 652 %, 720p 673 %, 540p 661 %, wi
 update time (6.6-7.0 s, run-to-run noise) unchanged and 0 dropped frames; recorder thread 15-30 ms per frame.
 
 
+### Power switch (Run / Pause / Off)
+
+The header's **Run / Pause / Off** control (Ctrl+P toggles Run / Pause, Ctrl+Shift+P Run / Off; `--start-paused`,
+`--start-off`; web: the same buttons and `POST /api/power {"state": "running"|"paused"|"off"}`; `power` in `/api/state`)
+is for saving power when nobody needs counts:
+
+- **Run**: inference as usual.
+- **Pause**: the models stay in RAM and the counting worker blocks on an event (no polling, no inference); the video keeps
+  playing, the last result stays on the screen marked "Paused", a recording keeps recording (raw, labels, labelled video).
+  Resume is instant: the next frame starts an update.
+- **Off**: the counter (CoLSR + the six heads, its orientation-field thread) and every loaded mask model are unloaded as
+  well (`gc.collect()`; the RSS change is measured and shown). Run reloads them in the background ("Loading models… N s" in
+  the header) and the first count follows. Edge cases: Off while a mask model is still loading discards that load when it
+  finishes (nothing stays in RAM); Off then Run before the worker got to the unload drops nothing and counting just goes on.
+
+The worker thread blocks on an event while paused or off (it wakes once a second to notice a quit; no inference, no
+polling of the source). The sidecar of a running recording gets `paused` / `unloading` / `unloaded` (with the RSS before /
+after and the unload seconds) / `resumed` (with the previous state) / `loaded` (the seconds from Run to the first count,
+plus the model load times) or `first_update_after_resume` lines.
+
+Measured 2026-10-23 on **cam102 live**, counter on (`seg7_432` + `pool_v1`, `--threads 6`), web app, quiet machine (nothing
+else running, the heavy-job lock held; `top -l 2 -s 10 -stats pid,cpu,mem,power` over the app tree = python + its ffmpeg;
+RSS from the app's own monitor):
+
+| state (cam102 live, counter on) | app tree CPU | energy impact (`top` POWER) | RSS | notes |
+|---|---|---|---|---|
+| Running | 546 % | 546 | 5.24 GB | 7.4 s per update (one small stack in view), 12.5 fps shown, decoder 20.0 fps |
+| Paused | 48 % | 48 | 5.24 GB | the floor with the video playing: ffmpeg 13 % + reader + compose + the web poll; 13.6 fps shown |
+| Off | 50 % | 50 | 3.74 GB | unload 0.66 s, 1.5 GB freed (5.24 -> 3.74 GB); the same floor |
+| Run after Off | | | | first count 9.6 s after Run: mask model 0.22 s + counter 1.4 s to reload (warm file cache) + one update |
+| Run after Pause | | | | first count 3.5 s after Run (the next frame starts an update) |
+
+So Pause and Off both take the app from about 5.5 cores to half a core; Off also returns 1.5 GB and costs about 2 s more to
+come back. The same run on the 1080p file source, **contended** (the metal agent's GPU tests and Alex's own live instance,
+load average 74-95; the Running row is starved, the Paused / Off floors include the in-process file decode and a 540p
+labelled-video recording):
+
+| state (file source 1080p @ 20 fps, counter on, labels + 540p labelled video recording; contended) | app CPU (`top`) | energy impact (`top` POWER) | RSS | notes |
+|---|---|---|---|---|
+| Running | 242 % | 242 | 5.10 GB | starved by the background load (load average 74-95 during this run; a quiet machine shows about 625 %) |
+| Paused (12 s / 32 s in) | 103 % / 88 % | 103 / 88 | 5.07 GB | the floor: in-process file decode + compose + the labelled-video recorder + the web poll |
+| Off (12 s / 32 s in) | 103 % / 104 % | 103 / 104 | 3.59 GB | unload took 0.74 s and freed 1.5 GB (5.08 -> 3.58 GB) |
+| Run after Off | first count 28.3 s later | | 5.27 GB | mask model 0.33 s + counter 2.8 s to reload (warm file cache), the rest is the first update at that load (19 s mean in this run) |
+| Run after Pause | first count 2.35 s later | | | resume is instant: the next frame starts an update |
+
+`top`'s energy impact tracked %CPU one for one here (a CPU-only process). The recording kept going through every state
+(215 s, 3565 frames, 6 labels, 4 dropped under that load) with `paused` / `unloading` / `unloaded` / `resumed` / `loaded`
+lines in its sidecar. The camera decoder's own floor (ffmpeg decode + GPU scale) is in the decoder notes above; pausing
+cannot save it while the video plays.
+
+### Thread budget (`--threads`)
+
+What runs at once while the counter is on (Apple M1 Max: 8 performance + 2 efficiency cores):
+
+- the worker's **mask model**: ONNX Runtime, its own pool, `intra_op_num_threads` = min(4, threads) (inter-op is 1, sequential
+  execution); ORT's workers spin for a while after each run;
+- then the worker's **counter**: torch on the CPU through OpenMP (torch 2.2.1 bundles LLVM's `libomp`, default = all 10 cores,
+  `KMP_BLOCKTIME` 200 ms of spinning after every parallel region; CoLSR's deformable attention is the pure-PyTorch path, i.e.
+  thousands of small kernels per forward) at `threads`, plus the **orientation-field thread** (one cv2 / numpy thread that
+  overlaps the CoLSR forward); numpy's OpenBLAS is built with `MAX_THREADS=3` and reads `OPENBLAS_NUM_THREADS`;
+- the **source reader** (one thread copying 6 MB frames out of ffmpeg's pipe), **ffmpeg** itself (VideoToolbox decode, the
+  GPU scaler, one nv12 -> bgr24 swscale at 1080p), the **publisher** (compose + resize at up to 15 fps, cv2 at min(3, threads)),
+  the **recorder** thread when a labelled video is on, the resource monitor (1 Hz, an `ioreg` child) and the GUI thread.
+
+`--threads N` (default: `$OMP_NUM_THREADS` if set, else 6) is the one knob: it sets `OMP_NUM_THREADS` / `OPENBLAS_NUM_THREADS`
+/ `VECLIB_MAXIMUM_THREADS` before torch is imported and `torch.set_num_threads(N)` after, the mask model's ORT pool to
+min(4, N) and cv2 to min(3, N) (`--cv-threads` overrides that one). The Models tab / web Runtime card show the setting
+("Threads: counter 6, masks 4, cv2 3"). `qq eval` is **not** affected: it keeps torch's default (all 10 cores, default
+blocktime), because CoLSR on the CPU is thread-count-sensitive at rounding edges (frame 0492: pool 4.506 at the default,
+4.500 at OMP=4), and the parity numbers (4.505 / 4.563 / 4.624 for `--limit 3`; re-checked 2026-10-23: 4.506 / 4.565 /
+4.624) are defined at the default. `KMP_BLOCKTIME` (how long an idle OpenMP thread spins before it sleeps; libomp's default
+is 200 ms) is read from the environment: with CoLSR's thousands of small kernels per forward that spinning **doubles the
+counter's CPU seconds for no speed** (table below), so `KMP_BLOCKTIME=0` is the setting to run with.
+
+Measured 2026-10-23, quiet machine (lock held), one update = RF-DETR masks + the counter on frames 0492 / 0493 / 0494 (RF-DETR
+masks, so the pools differ from the exact-mask parity table), mean of the second pass; CPU seconds = user + system of the
+whole process over the update (the energy proxy a process can measure without sudo):
+
+| torch threads | `KMP_BLOCKTIME` | masks: wall / CPU-s | counter: wall / CPU-s (system) | update: wall / CPU-s | pools 0492 / 0493 / 0494 |
+|---|---|---|---|---|---|
+| 4 | 200 ms (libomp default) | 0.64 s / 2.3 | 7.84 s / 24.3 (5.6) | 8.5 s / 26.6 | 5.921 / 5.962 / 6.004 |
+| 6 | 200 ms | 0.43 s / 2.4 | 5.77 s / 31.1 (5.9) | 6.2 s / 33.5 | 5.923 / 5.962 / 6.004 |
+| 8 | 200 ms | 0.42 s / 2.5 | 5.15 s / 37.3 (9.8) | 5.6 s / 39.8 | 5.921 / 5.962 / 6.004 |
+| 10 (torch's default) | 200 ms | 0.41 s / 2.4 | 5.23 s / 42.6 (15.8) | 5.6 s / 45.0 | 5.923 / 5.962 / 6.004 |
+| 4 | 0 | 0.39 s / 1.5 | 5.37 s / 14.8 (2.8) | 5.8 s / 16.2 | 5.921 / 5.962 / 6.004 |
+| **6** | **0** | 0.39 s / 1.5 | 5.16 s / 16.1 (3.1) | 5.6 s / 17.6 | 5.923 / 5.962 / 6.004 |
+| 8 | 0 | 0.39 s / 1.5 | 4.89 s / 17.4 (3.7) | 5.3 s / 18.9 | 5.921 / 5.962 / 6.004 |
+| 6, ORT `allow_spinning` 0 | 200 ms | 0.64 s / 2.3 | 5.15 s / 30.5 (4.8) | 5.8 s / 32.8 | (ORT's own spinning is not the problem) |
+
+The spinning showed up as system time (`sched_yield`), 5.6 -> 15.8 CPU-s from 4 to 10 threads; with blocktime 0 the counter
+uses 16 CPU-s instead of 31 at 6 threads and is not slower, and the mask model (which runs while the previous update's
+OpenMP threads would still be spinning) gets faster too. The pools depend on the thread count (rounding order), not on the
+blocktime. Live on cam102 (one small stack, 3 updates each, `top` over 15 s, default blocktime at the time of the run):
+`--threads 4` 402 % / 7.4 s per update, 6: 523 % / 7.4 s, 8: 571 % / 7.5 s, so beyond 6 the live app only burns more.
+
 ## Web app (still has JavaScript: index.html)
 
 A local web page: live feed from one of the two PTZ cameras on the AGX's site LAN (or a local video / frames folder),
@@ -144,7 +244,7 @@ with the pool v1 counter overlaid. View only: it sends no PTZ, zoom, focus or se
 ```
 
 Ctrl-C quits: it kills ffmpeg and cancels the ssh forwards it added. The shared ssh master `~/.ssh/agx-102.sock` is never closed.
-Flags: `--torch-threads 6` (counter CPU threads), `--stream-w 1280`, `--stream-fps 15`, `--min-area 4000`, `--min-rings 2`, `--n 9`,
+Flags: `--threads N` (compute threads, see *Thread budget* below; `--torch-threads` is the old name), `--stream-w 1280`, `--stream-fps 15`, `--min-area 4000`, `--min-rings 2`, `--n 9`,
 `--mask-model ID` (default `seg7_432`), `--counter ID` (default `pool_v1`), `--registry PATH`, `--mask-cache 3`. An unknown or disabled
 `--mask-model` exits with the reason (and the list of options).
 Pacing: `--mask-period 2` (min seconds between RF-DETR-only updates when the counter is off; RF-DETR back to back would hold
@@ -218,10 +318,41 @@ curl -s -X POST localhost:8765/api/record -H 'Content-Type: application/json' -d
   reset on each loop).
 - **Tunnel**: on connect it checks the ssh master (`ssh -S ~/.ssh/agx-102.sock -O check user@agx`), restarts it with
   the standard recipe if it is gone (the Mac sleeping kills it), and adds its own forwards
-  `127.0.0.1:18554 -> 192.168.1.102:554` and `127.0.0.1:18555 -> 192.168.1.129:554`. If the stream stalls for 10 s it
-  restarts ffmpeg and re-checks the tunnel. Forwards that were already present are left alone at exit.
-- **Decode**: `ffmpeg -rtsp_transport tcp -hwaccel videotoolbox ... scale=1920:1080:flags=area -> bgr24 pipe`, one reader
-  thread keeping only the newest frame. About 20 fps from both cameras, about 22 % of one core.
+  `127.0.0.1:18554 -> 192.168.1.102:554` and `127.0.0.1:18555 -> 192.168.1.129:554`. If the stream stalls for 10 s (5 s
+  once decode errors have appeared) it restarts ffmpeg and re-checks the tunnel. Forwards that were already present are
+  left alone at exit.
+- **Decode**: `ffmpeg -rtsp_transport tcp -hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld ... -vf
+  scale_vt=w=1920:h=1080,hwdownload,format=nv12 -pix_fmt bgr24` -> bgr24 pipe, one reader thread keeping only the newest
+  frame: the 4K frames are decoded *and scaled* on the GPU and only 1080p is downloaded. An ffmpeg without `scale_vt`
+  (Homebrew 8.1.1 and anaconda's 6.1.1 both have it), or one whose GPU filter graph fails on the stream (no frame out and
+  a filter error on stderr), falls back to `scale=1920:1080:flags=area` on the CPU; `GUI_HW_SCALE=0` forces that. The
+  first frame logs which path is in use. About 20 fps from both cameras. Verified 2026-10-23 on a synthetic 4K HEVC clip
+  looped in real time (changing content, so an off-by-one shows): with either scaler, raw.mp4 holds exactly the frames
+  the reader handed out (124 = 124), frame *k* of the file is bit-identical to live frame *k* and differs from *k+1*.
+  **Why it matters (2026-10-23):** with the CPU scaler, under heavy contention (the counter's 6 cores + other jobs) the
+  decoder fell to ~12 fps; the camera then drops data on its side and the stream arrives as broken GOPs (HEVC "Could not
+  find ref with POC", "Error constructing the frame RPS") that the decoder cannot use until the next keyframe (the cameras
+  send one every 4 s), and the live view starved.
+  **Decoder health:** the source logs the decoder's fps and decode-error count every 10 s when either is off (`decoder 12.0
+  fps (20 nominal), 37 decode errors in 10 s`), shows them in the state (`source.decode_fps`, `decode_errors`,
+  `decode_errors_total`, `restarts`, `hw_scale`; the Qt System tab's "Decoder" and "Stream health" rows, the web Runtime
+  card), and restarts ffmpeg after 5 s without a frame when there were decode errors (10 s otherwise), so a broken session
+  resyncs at the next keyframe instead of erroring on. A join is not an error: an RTSP session starts mid-GOP and every
+  frame before the first keyframe is undecodable (the same two messages, up to 4 s of them); those are ignored until the
+  process has output its first frame, and never shorten the stall limit. A frame that fails to decode *after* that is not
+  output, while its packet is still copied into raw.mp4: each frame's ref, and so each label's `ref`, carries `errors` = the
+  decode errors so far in that ffmpeg. `errors: 0` (the normal case) means `index` is exactly the raw file's frame index;
+  otherwise the raw frame is up to `errors` frames later.
+  **`-fflags nobuffer` is gone (2026-10-23):** it makes ffmpeg *discard* the packets it reads during stream analysis
+  instead of replaying them, so a keyframe in that window is lost and the whole first GOP (up to 4 s) is undecodable. On a
+  4K HEVC file loop (the camera's GOP and rate) the first frame came after 4.6 s and the record start / stop hitch was
+  3.6-3.9 s with the flag, 0.7 s and 0.3-0.4 s without; the raw copy stayed frame-exact either way. On cam102 (quiet
+  machine): first frame 5.0 s with the flag (and 11 fps over its first 10 s) against 1.6-1.8 s without. Without it the
+  probe's packets come out as a short burst at the start, which the newest-frame reader simply skips through. `-flags
+  low_delay` stays. Decoder alone on cam102 (ffmpeg + the reader thread, `top` over 10 s): GPU scale 13 % + 6 %, CPU scale
+  30 % + 4 %, 20 fps either way, 0 decode errors. The tunnel to the AGX carries about 12 Mbit/s Mac<-AGX and one camera stream is 6.2 Mbit/s: a second RTSP session
+  (a separate raw copy, a probe, another viewer) uses the whole headroom, which is why the raw recording is a second output
+  of the same session.
 - **Counting** runs on a worker thread on the newest frame and never blocks the video: RF-DETR masks ->
   `stack_components` -> `lc.count(min_rings=2)` -> tracks + occlusion gate + causal median (N=9), copied from
   `live_feed.main`; `Track`, `match`, `overlay` are `live_feed`'s own. The overlay (green = accepted, red = occluded, grey =
@@ -259,10 +390,9 @@ registry, masker, loader) and `../macshim.py` (counter table + `reselect`).
 ## Notes
 
 - Device is whatever `macshim.install('auto')` picks (currently CPU: MPS reads the heads low). The counter dominates CPU
-  during an update (6 torch threads); RF-DETR runs on onnxruntime CPU (4 threads) before it, not at the same time.
-  Measured on a quiet machine, one stack, `lc.count` alone: 4 / 6 / 8 / 10 threads = 6.1 / 5.9 / 5.8 / 5.8 s, so 6 costs
-  about 0.1 s against all cores and leaves room for ffmpeg and the UI. In the GUI an update is about 7 s (RF-DETR 0.5 s).
-  Another heavy job on the Mac (e.g. `qq eval`) pushes it to 9 to 10 s.
+  during an update (6 torch threads by default, see *Thread budget*); RF-DETR runs on onnxruntime CPU (4 threads) before
+  it, not at the same time. In the GUI an update is about 6 to 7 s (RF-DETR 0.4 s). Another heavy job on the Mac (e.g. `qq
+  eval`) pushes it to 9 to 10 s.
 - The overlay is the latest update drawn on the live frame, so it lags a moving scene by one update (the counter takes
   seconds); on the static tray views that is invisible, on a file / folder that jumps between scenes it is not.
 - Camera .129's autofocus after a fast zoom-in is a camera issue; the GUI does not touch it.

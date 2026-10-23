@@ -52,12 +52,13 @@ def stack_rows(st):
 def empty_note(st):
     """Shown when there is no counted stack."""
     tg, r = st.get('toggles') or {}, st.get('result')
+    power = (st.get('power') or {}).get('state', 'running')
     if tg.get('masks') is False:
         return 'Segmentation is off. Turn it on in Layers.'
     if not tg.get('counter'):
         return 'The counter is off.'
     if not r:
-        return 'Waiting for the first count.'
+        return {'paused': 'Paused. Press Run (Ctrl+P) to count.', 'off': 'The models are off. Press Run to load them.'}.get(power, 'Waiting for the first count.')
     return '' if any(not x.get('skipped') for x in r['stacks']) else 'No stack in view.'
 
 
@@ -98,12 +99,31 @@ def resource_rows(st):
     used, avail = L.get('sys_mem_used_gb'), L.get('sys_mem_avail_gb')
     tot = None if used is None or avail is None else used + avail
     cpu, load = L.get('proc_cpu_pct'), L.get('load1')
-    return [row('App processor', f"{f(cpu)} % of {f(None if cpu is None else cpu / 100, 1)} cores"),
+    rows = [row('App processor', f"{f(cpu)} % of {f(None if cpu is None else cpu / 100, 1)} cores"),
             row('App memory', f"{f(L.get('proc_rss_gb'), 2)} GB"),
             row('Machine processor', f"{f(L.get('sys_cpu_pct'))} % (performance {f(L.get('sys_cpu_p'))}, efficiency {f(L.get('sys_cpu_e'))})"),
             row('Machine memory', f"{f(used, 1)} of {f(tot)} GB, swap {f(L.get('swap_used_gb'), 1)} GB"),
             row('Graphics', f"{f(L.get('gpu_util_pct'))} %, {f(L.get('gpu_mem_gb'), 2)} GB"),
             row('Load average', f(load, 1), WARN if load is not None and load > 10 else TEXT)]
+    rows += decoder_rows(st)
+    return rows
+
+
+def decoder_rows(st):
+    """A camera's decoder health (System tab): frames per second out of ffmpeg, where the 4K -> 1080p scaling runs, decode
+    errors (broken GOPs) and unplanned restarts. Nothing for a file or no source."""
+    src = st.get('source') or {}
+    if src.get('hw_scale') is None:
+        return []
+    fps, nom = src.get('decode_fps'), src.get('nominal_fps') or 0
+    errs, total, restarts = src.get('decode_errors') or 0, src.get('decode_errors_total') or 0, src.get('restarts') or 0
+    slow = fps is not None and nom and fps < 0.75 * nom
+    rows = [row('Decoder', ('measuring…' if fps is None else f"{fps:.1f} of {nom:g} fps") + f", scaled on the {'GPU' if src.get('hw_scale') else 'CPU'}",
+                WARN if slow else TEXT)]
+    if total or restarts:
+        rows.append(row('Stream health', f"{errs} decode errors this session, {total} in all, {restarts} unplanned restart{'s' if restarts != 1 else ''}",
+                        WARN if errs else MUTED))
+    return rows
 
 
 def active_mask(st):
@@ -128,6 +148,8 @@ def runtime_rows(st):
         rows.append(row('Loading', f"{ld['id']}, {f(ld.get('loading_s'), 0)} s so far", WARN))
     rows += [row('Counter', c or '–', ACCENT if c == 'ready' else BAD if c == 'failed' else WARN),
              row('Heads averaged', ct.get('label') or '–'), row('Updates so far', st.get('updates', '–'))]
+    if rt.get('threads'):
+        rows.append(row('Threads', rt['threads']))
     sw = M.get('last_switch')
     if sw:
         took = 'loading…' if sw.get('active_ms') is None else f"active after {sw['active_ms']:.0f} ms"
@@ -319,6 +341,26 @@ def rec_files(st):
     return '\n'.join(lines)
 
 
+# ---------------------------------------------------------------------- the power switch
+def power_chrome(st):
+    """The text next to the Run / Pause / Off control (empty while simply running) and its colour."""
+    P = st.get('power') or {}
+    state, since = P.get('state', 'running'), P.get('since_s') or 0
+    if state == 'paused':
+        return dict(powerText='Paused: models in memory, no counting', powerTint=WARN)
+    if state == 'off':
+        freed = (P.get('rss_before_gb') or 0) - (P.get('rss_after_gb') or 0)
+        return dict(powerText='Models off' + (f', {freed:.1f} GB freed' if P.get('rss_after_gb') is not None and freed > 0.05 else ''), powerTint=MUTED)
+    if P.get('loading'):
+        return dict(powerText=f'Loading models… {since:.0f} s', powerTint=WARN)
+    if P.get('pending') == 'resume':
+        return dict(powerText='Resuming…', powerTint=ACCENT)
+    if P.get('first_update_s') is not None and since < 20:
+        what = 'reloaded' if P.get('load_s') is not None else 'resumed'
+        return dict(powerText=f"Counting again {P['first_update_s']:.1f} s after {what}", powerTint=ACCENT)
+    return dict(powerText='', powerTint=FAINT)
+
+
 # ---------------------------------------------------------------------- header and footer
 def chrome(st):
     """Texts and colours for the header status and the footer."""
@@ -337,27 +379,34 @@ def chrome(st):
     else:
         name = (src.get('label') or 'No source').split(':', 1)[-1]
         detail = ''
+    power = (st.get('power') or {}).get('state', 'running')
     if r:
         age = r['age_s']
         update_text = f"{'Count' if r['counter'] else 'Masks'} updated {age:.0f} s ago, {(r['t_ms'].get('total') or 0) / 1000:.1f} s per update"
         update_tint = ACCENT if age < 12 else WARN if age < 30 else BAD
+        if power != 'running':
+            update_text, update_tint = f"{'Paused' if power == 'paused' else 'Off'}, last count {age:.0f} s ago", MUTED
     else:
         update_text = 'Counter off' if not tg.get('counter') else 'Waiting for the first count'
+        if power != 'running':
+            update_text = 'Paused' if power == 'paused' else 'Models off'
         update_tint = FAINT
     note, note_tint = rec_note(st)
     return dict(statusText=status_text, statusTint=status_tint, sourceName=name, sourceDetail=detail,
                 updateText=update_text, updateTint=update_tint, recNote=note, recNoteTint=note_tint, recFiles=rec_files(st),
-                **model_notes(st), **rec_chrome(st))
+                **model_notes(st), **rec_chrome(st), **power_chrome(st))
 
 
 def widget_state(st):
     """objectName -> the value its QML control should show (checked / active)."""
     tg, src, R = st.get('toggles') or {}, st.get('source') or {}, st.get('recording') or {}
     kind, minp = src.get('kind'), str(tg.get('minp'))
+    power = (st.get('power') or {}).get('state', 'running')
     w = dict(tgCounter=bool(tg.get('counter')), tgMasks=bool(tg.get('masks')), tgInstances=bool(tg.get('instances')),
              tgOverlay=bool(tg.get('overlay')), tgBoxes=bool(tg.get('boxes')), tgPoints=bool(tg.get('points')),
              tgHeat=bool(tg.get('heat')), segCam102=kind == 'cam102', segCam129=kind == 'cam129', segFile=kind == 'file',
-             tgRecRaw=bool(R.get('raw', True)), tgRecVideo=bool(R.get('video')))
+             tgRecRaw=bool(R.get('raw', True)), tgRecVideo=bool(R.get('video')),
+             pwRun=power == 'running', pwPause=power == 'paused', pwOff=power == 'off')
     for i, v in enumerate(MINP):
         w[f'pChip{i}'] = v == minp
     for i, v in enumerate(RES_CHIPS):
