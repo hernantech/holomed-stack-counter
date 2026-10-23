@@ -77,8 +77,7 @@ int main(int argc, char **argv)
     if (engine.rootObjects().isEmpty())
         return 1;
     backend.bind(engine.rootObjects().first());
-    if (!host.isEmpty())
-        backend.connectServer(host, port, p.value(oCode));
+    backend.start(host, port, p.value(oCode));          // --connect, else back to the last server if it was connected
     if (p.isSet(oGrab)) {                                // a screenshot of the real window, for tests on a device
         auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         const QString name = p.value(oGrab);

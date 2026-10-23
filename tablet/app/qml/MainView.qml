@@ -81,6 +81,7 @@ Item {
 
                 TabBar {
                     id: tabs
+                    objectName: "tabs"
                     Layout.fillWidth: true
                     background: Rectangle { color: "transparent"; Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.line } }
                     TabBtn { objectName: "tabCount"; text: "Count" }
@@ -196,8 +197,10 @@ Item {
                                 }
                             }
                             Text { text: backend.ui.modeNote; visible: backend.ui.modeNote; color: "#e0a84a"; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            Heading { text: "Recent servers" }
+                            Select { objectName: "serverSelect"; model: backend.serversModel; displayText: "Pick a server"; Layout.fillWidth: true }
                             Heading { text: "Server" }
-                            Text { text: "The Mac app started with --tablet, or the Jetson. Wi-Fi, or USB (adb reverse / USB network)."; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            Text { text: "The Mac app started with --tablet, or the Jetson: Wi-Fi, Tailscale, or USB (adb reverse / USB network)."; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
                             Field { objectName: "hostField"; placeholderText: "Address, e.g. 192.168.1.20"; Layout.fillWidth: true; inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText | Qt.ImhUrlCharactersOnly }
                             Field { objectName: "portField"; placeholderText: "Port (8770)"; Layout.fillWidth: true; inputMethodHints: Qt.ImhDigitsOnly }
                             Field { objectName: "codeField"; placeholderText: "Pairing code (first time only)"; Layout.fillWidth: true; inputMethodHints: Qt.ImhDigitsOnly }
@@ -206,6 +209,7 @@ Item {
                                 Btn { objectName: "btnConnect"; text: backend.ui.connectText }
                                 Btn { objectName: "btnForget"; text: "Forget pairing" }
                             }
+                            LayerRow { toggleName: "tgBackground"; title: "Keep running in the background"; subtitle: "Stays connected when you switch apps: the video pauses, the counts keep coming. Close the app to stop. When reopened it reconnects to the last server."; keyA: Theme.accent; keyB: "transparent" }
                             RowLayout {
                                 spacing: 8
                                 Rectangle { Layout.preferredWidth: 9; Layout.preferredHeight: 9; radius: 5; color: backend.ui.linkTint }

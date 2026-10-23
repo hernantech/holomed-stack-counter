@@ -41,6 +41,10 @@
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>audio</string>
+    </array>
     <key>NSLocalNetworkUsageDescription</key>
     <string>The stack counter connects to the counting server (the Mac app or the Jetson) on this network to show the live view.</string>
     <key>ITSAppUsesNonExemptEncryption</key>

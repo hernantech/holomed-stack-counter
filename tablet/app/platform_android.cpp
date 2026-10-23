@@ -23,6 +23,30 @@ QString deviceModel()
     return buildField("MODEL");
 }
 
+void backgroundKeepAlive(bool on, const QString &text)
+{
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([on, text] {
+        QJniObject ctx = QNativeInterface::QAndroidApplication::context();
+        if (!ctx.isValid())
+            return;
+        if (on)
+            QJniObject::callStaticMethod<void>("ai/galoislabs/holomed/tablet/KeepAliveService", "start",
+                                               "(Landroid/content/Context;Ljava/lang/String;)V", ctx.object(),
+                                               QJniObject::fromString(text).object<jstring>());
+        else
+            QJniObject::callStaticMethod<void>("ai/galoislabs/holomed/tablet/KeepAliveService", "stop",
+                                               "(Landroid/content/Context;)V", ctx.object());
+    });
+}
+
+void keepAliveText(const QString &text)
+{
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([text] {
+        QJniObject::callStaticMethod<void>("ai/galoislabs/holomed/tablet/KeepAliveService", "update", "(Ljava/lang/String;)V",
+                                           QJniObject::fromString(text).object<jstring>());
+    });
+}
+
 void keepScreenOn(bool on)
 {
     // Window.addFlags / clearFlags(FLAG_KEEP_SCREEN_ON) on the UI thread

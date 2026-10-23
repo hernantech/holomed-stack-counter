@@ -15,5 +15,7 @@ QString deviceModel()
 }
 
 void keepScreenOn(bool) {}
+void backgroundKeepAlive(bool, const QString &) {}
+void keepAliveText(const QString &) {}
 
 } // namespace platform

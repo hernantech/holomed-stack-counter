@@ -108,6 +108,40 @@ The server listens only when asked: `--tablet [PORT]`, default port 8770. It nev
 
 There's no mDNS discovery in v1: hosts are entered by hand and saved. Bonjour/NSD can come later. iOS will need `NSLocalNetworkUsageDescription` either way.
 
+## Multi-camera (next: to settle with Alex)
+
+**Direction (Alex, 2026-10-23):**
+- The counter host, the Mac or the Jetson, counts **every camera at full 4K**.
+- The tablet shows **tiles**. The camera in focus streams at full resolution; the others stream as small tiles from the
+  cameras' sub-streams, or from versions the host scales down.
+- Sub-streams are for preview only and are never counted.
+
+**Facts (ONVIF, read-only, via the AGX):**
+- Each camera has two profiles:
+  - main: 3840x2160 @20 HEVC, capped at 8192 kbit/s (about 6.7 measured), `/media/live/1/1`;
+  - sub: 704x576 @20 H.264, 500 kbit/s, `/media/live/1/2`.
+- The Mac-to-AGX tunnel carries about 12 Mbit/s. The Mac can therefore pull one 4K main stream plus sub-streams. Counting
+  several cameras at 4K needs the **Jetson** on the site LAN as the host.
+
+**Design:**
+
+| piece | change |
+|---|---|
+| link protocol v2 | The VIDEO header gets a `stream` byte (the camera), taken from the reserved bytes so v1 tablets read stream 0. `welcome` lists the cameras, each with its own resolution. A new command, `focus {cam}`, picks the full-res stream; the others drop to their preview stream. `labels` and `state` are tagged per camera. |
+| focus stream | Default: the host re-encodes its own frames at 1080p (exact overlay sync, about 4 Mbit/s). Option: pass the 4K HEVC through unchanged (no encode cost; the A12Z decodes 4K HEVC in hardware; about 6.7 Mbit/s). |
+| preview tiles | The host relays each camera's sub-stream as-is (`-c copy`, no decode or encode, 0.5 Mbit/s each). Count tags come from that camera's labels, scaled to the tile. |
+| host pipeline | One counting pipeline per camera, all at 4K. On the Jetson: CUDA, about 1.5 s per update per camera. On the Mac: Metal, about 3 s per update; one 4K camera over the tunnel. |
+| tablet UI | A large focus view, plus a strip of tiles with each camera's count. Tapping a tile sends `focus`. A video decoder runs per visible stream (hardware decoders handle several small streams). |
+| host choice | A recent-servers list (Mac or Jetson) is already in the app; each host keeps its own pairing. |
+
+**Open questions for Alex:**
+1. Focus stream: host-encoded 1080p (exact overlay) or 4K passthrough?
+2. Should sub-stream previews come only from the host (one connection) or straight from the cameras? Straight from the
+   cameras needs a route to 192.168.1.x on the tailnet.
+3. How many cameras now (102 + 129), and which ones count?
+4. Jetson host: an adapter around its validated pool v1 `live_feed.py` (CUDA, parity checked), or this Mac pipeline ported
+   to Linux/CUDA?
+
 ## Tablet rendering
 
 **Video item.** `VideoItem` is a `QQuickItem` with a `QSGRenderNode` that draws one quad through Qt's RHI.

@@ -48,12 +48,33 @@ HELLO_TIMEOUT_S = 10.0
 CODE_TRIES = 5                                 # wrong pairing codes before the code rotates
 PROTO = 1
 RES = {'1080p': (1920, 1080), '720p': (1280, 720)}
-CODECS = {  # encoder, AUD bitstream filter, raw muxer, AUD NAL prefix after a start code, keyframe test on a NAL header byte
-    'h264': dict(enc='h264_videotoolbox', bsf='h264_metadata=aud=insert', fmt='h264', aud=b'\x00\x00\x01\x09',
-                 key=lambda b: (b & 0x1F) == 5),
-    'hevc': dict(enc='hevc_videotoolbox', bsf='hevc_metadata=aud=insert', fmt='hevc', aud=b'\x00\x00\x01\x46\x01',
+CODECS = {  # AUD bitstream filter, raw muxer, AUD NAL prefix after a start code, keyframe test on a NAL header byte
+    'h264': dict(bsf='h264_metadata=aud=insert', fmt='h264', aud=b'\x00\x00\x01\x09', key=lambda b: (b & 0x1F) == 5),
+    'hevc': dict(bsf='hevc_metadata=aud=insert', fmt='hevc', aud=b'\x00\x00\x01\x46\x01',
                  key=lambda b: 16 <= ((b >> 1) & 0x3F) <= 21),
 }
+# encoders in order of preference, with their low-latency options: VideoToolbox on a Mac, NVENC / V4L2 (Jetson) elsewhere,
+# x264 / x265 on the CPU as the last resort. The first one this ffmpeg has is used (encoder_for).
+ENCODERS = {
+    'h264': [('h264_videotoolbox', ['-realtime', '1']), ('h264_nvenc', ['-preset', 'p1', '-tune', 'ull', '-zerolatency', '1']),
+             ('h264_v4l2m2m', []), ('libx264', ['-preset', 'ultrafast', '-tune', 'zerolatency'])],
+    'hevc': [('hevc_videotoolbox', ['-realtime', '1']), ('hevc_nvenc', ['-preset', 'p1', '-tune', 'ull', '-zerolatency', '1']),
+             ('hevc_v4l2m2m', []), ('libx265', ['-preset', 'ultrafast', '-tune', 'zerolatency'])],
+}
+_ENC_CACHE = {}
+
+
+def encoder_for(ffmpeg, codec):
+    """(encoder name, its options) for this ffmpeg build, or (None, [])."""
+    key = (ffmpeg, codec)
+    if key not in _ENC_CACHE:
+        try:
+            out = subprocess.run([ffmpeg, '-hide_banner', '-encoders'], capture_output=True, text=True, timeout=20).stdout
+        except Exception:
+            out = ''
+        have = {l.split()[1] for l in out.splitlines() if len(l.split()) > 1 and l.startswith(' V')}
+        _ENC_CACHE[key] = next(((n, o) for n, o in ENCODERS[codec] if n in have), (None, []))
+    return _ENC_CACHE[key]
 STATE_DROP = ('resources',)
 COLOR = dict(matrix='bt601', range='limited')    # cv2 COLOR_BGR2YUV_I420 (white -> Y 235, red -> Y 82); tagged in the VUI too                    # big series the tablet does not need
 
@@ -221,9 +242,12 @@ class Encoder:
         c = CODECS[codec]
         self.w, self.h, self.codec, self.on_au, self.log, self.aud, self.is_key = w, h, codec, on_au, log, c['aud'], c['key']
         gop = max(1, int(round(fps)))
+        self.encoder, opts = encoder_for(ffmpeg, codec)
+        if self.encoder is None:
+            raise RuntimeError(f'no {codec} encoder in {ffmpeg}')
         self.cmd = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostats',
                     '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', f'{w}x{h}', '-framerate', f'{fps:g}', '-i', '-',
-                    '-an', '-c:v', c['enc'], '-realtime', '1', '-b:v', bitrate, '-g', str(gop), '-bf', '0',
+                    '-an', '-c:v', self.encoder, *opts, '-b:v', bitrate, '-g', str(gop), '-bf', '0',
                     '-color_range', 'tv', '-colorspace', 'smpte170m', '-color_primaries', 'smpte170m', '-color_trc', 'smpte170m',
                     '-fps_mode', 'passthrough', '-bsf:v', c['bsf'], '-f', c['fmt'], '-']
         self.q = collections.deque(maxlen=2)             # frames waiting for the encoder (older ones are dropped)
@@ -615,7 +639,7 @@ class TabletLink:
         try:
             self.enc = Encoder(self.ffmpeg, self.w, self.h, fps, self.codec, self.bitrate, self._on_au, log=self.log)
             self.enc_fps, self.enc_error = fps, None
-            self.log(f'tablet link: encoder on ({self.codec} {self.w}x{self.h} @ {fps:g} fps)')
+            self.log(f'tablet link: encoder on ({self.enc.encoder} {self.w}x{self.h} @ {fps:g} fps)')
         except Exception as e:
             self.enc, self.enc_error = None, repr(e)
             self.log(f'tablet link: encoder failed: {e!r}')

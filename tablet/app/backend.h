@@ -35,6 +35,7 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *dotsModel READ dotsModel CONSTANT)
     Q_PROPERTY(QObject *heatModel READ heatModel CONSTANT)
     Q_PROPERTY(QObject *tagsModel READ tagsModel CONSTANT)
+    Q_PROPERTY(QObject *serversModel READ serversModel CONSTANT)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -48,13 +49,17 @@ public:
     QObject *dotsModel() const;
     QObject *heatModel() const;
     QObject *tagsModel() const;
+    QObject *serversModel() const;
     Overlay *overlay() const { return m_overlay; }
 
     // Find the controls (objectName) under root and connect them. Call once after the QML is loaded.
     void bind(QObject *root);
+    // At start: connect to host:port if given, else back to the last server if the app was connected when it was closed.
+    void start(const QString &host, int port, const QString &code);
     // Connect to a server: the token saved for host:port, else the pairing code.
     void connectServer(const QString &host, int port, const QString &code);
-    void disconnectServer();
+    // byUser: the Disconnect button (the app then stays disconnected at the next start); else a pause (background, no keep-alive)
+    void disconnectServer(bool byUser = true);
 
     quint64 framesShown() const { return m_frames; }
     quint64 labelsSeen() const { return m_labels; }
@@ -74,6 +79,11 @@ private slots:
 
 private:
     void command(const QString &op, const QVariantMap &args = {});
+    void videoOn(bool on);
+    void updateKeepAlive();
+    void rememberServer();
+    void refreshServers();
+    void pickServer(int i);
     void applyState(const QJsonObject &st);
     void setUi(const QString &k, const QVariant &v);
     void toast(const QString &text, const char *tint = nullptr);
@@ -89,7 +99,11 @@ private:
     QPointer<VideoItem> m_video;
     QQmlPropertyMap *m_ui;
     Overlay *m_overlay;
-    RowsModel *m_stacks, *m_linkRows, *m_serverRows;
+    RowsModel *m_stacks, *m_linkRows, *m_serverRows, *m_servers;
+    QStringList m_recent;                                   // "host:port", most recent first (settings servers/recent)
+    bool m_background = true;                               // keep running in the background (settings app/background)
+    bool m_inBackground = false;
+    QString m_keepText;
     QHash<QString, QPointer<QObject>> m_controls;
     QJsonObject m_state;
     QSettings m_settings;
