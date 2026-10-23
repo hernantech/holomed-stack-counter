@@ -2,7 +2,8 @@
 
 Runs the counter of record, **Quinn x3 + Quentin-last x3**, on this Mac (M1 Max). That is frozen released CoLSR, the
 structure-tensor orientation field, and six QSet heads, with their count expectations averaged and rounded. Same code
-and weights as the Mayo eval and the Orin deploy.
+and weights as the Mayo eval and the Orin deploy. It runs on the CPU by default; `--device metal` (opt-in) runs CoLSR's
+forward on the Apple GPU (see "Device").
 
 ## Layout (`~/work/holomed/deployment/`)
 
@@ -12,7 +13,10 @@ and weights as the Mayo eval and the Orin deploy.
 | `colsr/` | CoLSR repo (code + `checkpoints/bert-base-uncased`) + `colsr_infer.py` + `weights/colsr_released_model_only.pth` (sha256 `eb242856…91b`) |
 | `data/real_v2/` | the 214 1080p real frames the Mayo tables were scored on, SAM 3.1 exact masks, labels |
 | `data/cf_root/` | Mayo reference tables (6 heads) for the parity check |
-| `mac/macshim.py` | points the deploy code at the above and patches its CUDA-only calls (see its docstring) |
+| `mac/macshim.py` | points the deploy code at the above and patches its CUDA-only calls (see its docstring); device selection (`devices()`, `load_counter()`) |
+| `mac/metal.py` | the opt-in Apple-GPU path: CoLSR's forward on MPS + the one-op MPS fix |
+| `mac/metal_diag.py` | GPU tools: the parity bar on two eval outputs (`compare`), per-update timing (`bench`), MPS-vs-CPU drift finders |
+| `mac/metal_masks.py` | the RF-DETR mask models on onnxruntime's CoreML EP vs its CPU EP (mask IoU, latency) |
 | `mac/qq`, `mac/qq.py` | the CLI |
 | `mac/gui/` | live viewer for the two PTZ cameras on the AGX's LAN (web + Qt), with the mask-model and counter selectors |
 | `mac/modelzoo.py` | mask-model registry, per-model ONNX masker and lazy loader |
@@ -29,6 +33,7 @@ because `~/.local/lib/python3.9` holds broken packages that otherwise shadow the
 cd ~/work/holomed/deployment
 ./mac/qq eval                       # 204 real_v2 frames, exact masks, then parity vs the Mayo tables
 ./mac/qq eval --limit 3             # quick smoke
+./mac/qq --device metal eval        # the same with CoLSR on the Apple GPU (opt-in, see "Device"); --device goes first
 ./mac/qq image FRAME.png --mask STACK_MASK.png      # mask: png/npz, > 0 = stack, any size
 ./mac/qq image FRAME.png --poly "x,y x,y x,y ..."   # polygon in image pixels (loose: expect ~+1 on small stacks)
 ./mac/qq image FRAME.png --auto                     # RF-DETR seg-medium stack masks (the live grouping rule)
@@ -36,6 +41,8 @@ cd ~/work/holomed/deployment
 ./mac/qq feed rtsp://$CAM_AUTH@127.0.0.1:18554/media/live/1/1   # a PTZ cam through the AGX tunnel
 ./mac/qq --profile eval --limit 3   # any command + resource log (out/resources/<cmd>_<time>.csv, mean/peak printed)
 python mac/resmon.py --pid PID      # profile any running process tree (Ctrl-C prints the summary)
+python mac/metal_diag.py compare out/metal/eval_cpu221_t4 out/metal/eval_metal28_t4   # the GPU parity bar on two eval outputs
+python mac/metal_diag.py bench --device metal --threads 6 --out t.json             # per-update timing (quiet machine only)
 ```
 
 `resmon.py` samples every 1 s:
@@ -76,11 +83,119 @@ the new one takes over and the next update is its first. Details, API and number
 
 The one flip is frame 0517, a 5-stack with the pool on the 4.5 boundary: Mac 4.49 → 4, Mayo 4.56 → 5. Two heads' third-ranked count swaps at p = 0.07 (3 vs 6), which is a readout tie, not drift. The Orin flagged the same frame. Timing: median 5.7 s/frame (CoLSR forward 4.5 s, heads 1.0 s, field 0.18 s on a parallel thread), with other jobs on the machine.
 
-## Device: CPU, not MPS
+## Device: CPU (default) or the Apple GPU (`metal`, opt-in)
 
-On the first three real_v2 frames, **CPU fp32 matches the Mayo tables per head to 0.00**. MPS reads every head
-0.2–0.7 low (pool 4.08 against 4.51 on a 5-stack), and it's slower too (8.3 against 5.3 s/frame). So `auto` = CPU.
-The likely culprit is the pure-PyTorch deformable attention (grid_sample) on MPS; not chased, since MPS is slower anyway.
+`auto` is the CPU, the validated default. `metal` runs **only CoLSR's forward** (Swin + BERT + the deformable
+transformer, about 80 % of the CPU time) on the GPU through PyTorch MPS, in fp32. Its outputs are copied back, and the
+post-processing, the six heads and the orientation field run the unchanged CPU code. No op falls back to the CPU: the
+evals below ran with `PYTORCH_ENABLE_MPS_FALLBACK=0`.
+
+How to choose it:
+
+- **CLI:** `mac/qq --device metal eval|image|feed ...` (the flag goes before the command).
+- **Any launcher, the GUIs included:** `HOLOMED_DEVICE=metal`, because `auto` reads it.
+- **From code:** `macshim.load_counter('metal', warm_up=True)`. `macshim.devices()` lists the choices with availability,
+  for a selector. The device is fixed when the counter loads.
+
+Without a usable GPU (an Intel Mac, a VM, a CI runner), `metal` falls back to the CPU and says so on stderr and in
+`load_report['device_note']`. The first update after loading compiles the GPU kernels; `warm_up=True` does that on a
+synthetic frame.
+
+**Why plain MPS read every head 0.2–0.7 low (2026-10-14): one op, not grid_sample.** GroundingDINO's
+BiMultiHeadAttention does `attn_weights_l.masked_fill_(attention_mask_v, -inf)` in place, on a transposed
+(non-contiguous) tensor. The image mask is all False, so the fill should change nothing. On MPS in torch 2.2.1 it
+scrambles the tensor. `mac/metal.py` passes an all-False mask as None on MPS, which is exact; CoLSR never pads.
+Every other CoLSR module matched the CPU to fp32 noise (`mac/metal_diag.py modules`). Torch 2.8's MPS gives the same
+numbers without the fix (fixed upstream), and the fix stays because it is exact.
+
+### Parity (204 real_v2 frames, exact masks, 2026-10-23, `out/metal/`)
+
+The bar was registered before any GPU eval ran (`out/metal/BAR_preregistered.md`). It compares each config with the
+CPU fp32 run at the same thread setting: torch 2.2.1, 4 threads (`metal_diag.py compare REF DEV`).
+
+- **(a)** Frames 0492–0494: per-head |Δe| ≤ 0.01.
+- **(b)** Rounded counts are identical, except on frames whose CPU pool is within 0.02 of x.5. Those edge frames are 0492,
+  0509, 0511, 0517, 0521, 0526, 0632 and 0980.
+- **(c)** The unoccluded macro MAE is within 0.005.
+
+| config (4 threads unless noted) | (a) max \|Δe\| | (b) count flips | (c) macro (ref 0.100) | bar | edge frames out: (a) / (c) | vs Mayo: rounded, macro |
+|---|---|---|---|---|---|---|
+| CPU, torch 2.2.1 (reference) | – | – | 0.100 | – | – | 201 / 204, 0.100 |
+| CPU, torch 2.2.1, default threads (10-14 run) | 0.025 ✗ | 0492, 0509, 0526 (all edge) ✓ | 0.100 ✓ | fails (a) | 0.001 / 0.093 vs 0.093 | 203 / 204, 0.100 |
+| **metal, torch 2.2.1** | 0.025 ✗ | 0492, 0509 (edge) ✓ | 0.091 ✗ | **FAIL** (a, c) | 0.008 / 0.093 vs 0.093 | 202 / 204, 0.091 |
+| **metal, torch 2.8.0** | 0.025 ✗ | 0492, 0509, 0526 (edge) ✓ | 0.100 ✓ | **FAIL** (a) | 0.008 / 0.093 vs 0.093 | 203 / 204, 0.100 |
+| CPU, torch 2.8.0 | 0.025 ✗ | 0492, 0509 (edge) ✓ | 0.091 ✗ | fails (a, c) | 0.008 / 0.093 vs 0.093 | 202 / 204, 0.091 |
+| metal 2.8.0 against CPU 2.8.0 (same torch) | 0.000 ✓ | 0526 (edge) ✓ | 0.100 vs 0.091 ✗ | fails (c) | 0.000 / 0.093 vs 0.093 | – |
+
+**Both metal configs fail the bar as registered, and both failures come from one frame, 0492.** The torch upgrade
+alone, on the CPU, fails it the same way.
+
+- **The reference sits on the boundary there.** At 4 threads the CPU pool on 0492 is 4.500, rounding to 4. Metal gives
+  4.506 there, matching the CPU at default threads to four decimals: quentin_last_s1 reads 4.3709 on both.
+- **The CPU fails the same test.** The CPU at default threads, checked against the CPU at 4 threads, fails (a) by the
+  same 0.0246.
+- **(c) cannot absorb a flip that (b) exempts.** One rounding flip among the 36 unoccluded 5-stack frames moves the macro
+  by 0.0093.
+
+With the edge frames left out (post hoc, not the registered verdict), both metal configs pass: (a) ≤ 0.0083, and (c)
+gives identical macros. Over all 204 frames, metal 2.8 against the CPU has a per-head |Δe| p99 of 0.008 and a median
+pool |Δ| of 0. The few large per-head jumps are third-ranked counts swapping at p ≈ 0.07, which the CPU shows between
+thread settings too.
+
+### Timing
+
+**Not measured on a quiet machine yet.** That needs a window with the live app closed and no other jobs.
+`metal_diag.py bench` records it: per-stage medians over 10 frames after a warm-up, at the GUI's 6 torch threads, plus
+CPU % and energy impact (`top`) and GPU utilisation (`resmon`).
+
+Spot checks so far all ran with other work on the machine, so they are indications only:
+
+- **CoLSR forward, median over the 204-frame evals at 4 threads:** CPU about 4.3 s; metal on torch 2.2.1 about 3.5 s;
+  metal on torch 2.8 about 1.2 s.
+- **Heads:** 0.9–1.1 s on the CPU. The metal 2.8 eval measured 2.1 s, but it ran while the live app loaded the
+  machine.
+- **Field:** about 0.2 s, on its parallel thread.
+- **Per update:** a single metal count with the packaged torch 2.8 app took 1.8 s (CoLSR forward 0.8 s). The 4-thread CPU
+  eval's median was 5.4 s.
+- **GPU:** utilisation about 65 % during metal updates; peak GPU memory 3–5 GB.
+
+### Recommendation
+
+- **Default stays `cpu` on this branch.** Metal is opt-in, and the CPU is what the Mayo parity was proven on.
+- **Metal on torch 2.2.1 is not worth it.** Its CoLSR forward is only about 20 % faster than the CPU's.
+- **Metal on torch 2.8 is the candidate for the app's default.**
+  - Its parity with Mayo is as good as the CPU's: 203 / 204 rounded, macro 0.100.
+  - It fails the registered bar only on rounding-edge frames, as any change of CPU setup does.
+  - It takes the update from about 5 s to about 2 s and moves most of the work off the CPU, which the live camera feed
+    shares.
+- **Switch the app to metal once all three hold:**
+  1. a quiet-machine `bench` confirms the speed-up and the lower CPU load;
+  2. the GUI's device selector lands, so a user can go back to the CPU;
+  3. a live soak of about an hour on the PTZ feed shows steady GPU memory and an unaffected video feed.
+
+### Mask models on the GPU (onnxruntime CoreML EP, `mac/metal_masks.py`)
+
+**No win on the app's onnxruntime 1.19.2.**
+
+- **NeuralNetwork format:** slower than the CPU EP (1477 vs 681 ms for seg7_432) and not exact (stack-mask IoU min 0.984).
+- **MLProgram:** aborts the process. CoreML's on-device compile throws an uncaught NSException while the session is
+  created.
+
+**On onnxruntime 1.31 (a py3.11 throwaway env), MLProgram works and is about 5x faster than the CPU EP.** Stack masks
+are exact or nearly so (5 frames per model, with other jobs on the machine):
+
+| model | CPU EP (ORT 1.31) | MLProgram, GPU (ORT 1.31) | stack-mask IoU mean / min |
+|---|---|---|---|
+| seg7_432 (live default) | 0.34 s | 0.074 s | 1.0 / 1.0 |
+| t1s_all, 864 px | 1.84 s | 0.35 s | 0.9993 / 0.9973 |
+| k1_r1296_L2, 1296 px | 7.05 s | 1.46 s | 0.9998 / 0.9993 |
+
+- **Setup cost:** each session compiles for 46–62 s, so cache it with the EP's `ModelCacheDirectory` option.
+- **Neural Engine:** allowing it (`MLComputeUnits=ALL`) is no faster.
+- **Python version blocks it today.** onnxruntime ≥ 1.20 has no Python 3.9 wheels, and the app is Python 3.9. Adopting
+  this means moving the app to Python ≥ 3.10, then re-running mask and count parity.
+- **Where it pays:** for seg7_432 the masks are ~0.6 s of a multi-second update, so this matters mostly for the 864 /
+  1296 px segcls models (2–7 s on the CPU).
 
 ## Caveats (from the training/eval record)
 

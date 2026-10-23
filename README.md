@@ -69,7 +69,7 @@ Class-agnostic models group stacks on class `instrument`.
 
 | path | what |
 |---|---|
-| `mac/` | Mac runner: `macshim.py` (runs the frozen counter on CPU), `qq` (eval / image / feed CLI), `resmon.py`, `modelzoo.py` (model selector), `gui/` (web app + Qt/QML app; the QML has no JavaScript) |
+| `mac/` | Mac runner: `macshim.py` (runs the frozen counter on the CPU, or with `metal.py` CoLSR's forward on the Apple GPU), `qq` (eval / image / feed CLI), `resmon.py`, `modelzoo.py` (model selector), `metal_diag.py` / `metal_masks.py` (GPU parity, timing and CoreML tools), `gui/` (web app + Qt/QML app; the QML has no JavaScript) |
 | `quinn_quentin_pool_v1/` | the frozen counter bundle (code, PCA assets, head configs, deploy notes for the Jetson Orin) |
 | `colsr/` | `colsr_infer.py` + the CoLSR repo (submodule, pinned at 59143f9) |
 | `top_model/` | segcls checkpoints README + sha256 sidecars |
@@ -152,8 +152,11 @@ loads both screens, then exits 0. The live cameras also need `ffmpeg` on the PAT
 
 ## Things to know
 
-- **CPU, not MPS.** On MPS every head reads 0.2–0.7 low. CPU fp32 matches Mayo per head to 0.00. CoLSR must stay fp32
-  with TF32 off: on an H100, TF32 changed counts on 6% of frames, and fp16 failed its parity rule on the Orin.
+- **CPU by default; the Apple GPU is opt-in.** `mac/qq --device metal` (or `HOLOMED_DEVICE=metal`) runs CoLSR's forward
+  on the GPU in fp32, and the rest stays on the CPU. Parity, timings and the recommendation are in `mac/README.md`
+  ("Device"). Plain MPS read every head 0.2–0.7 low because of one in-place op on torch 2.2.1, which `mac/metal.py`
+  fixes exactly. CoLSR must stay fp32 with TF32 off: on an H100, TF32 changed counts on 6% of frames, and fp16 failed
+  its parity rule on the Orin.
 - **The count needs a tight stack mask.** A loose polygon adds about +1 on small stacks.
 - **Thread count can move a count at a rounding edge.** `qq eval --limit 3` gives 0492 = 4.506 with torch's default threads
   but 4.500 (rounds to 4) with `OMP_NUM_THREADS=4`; compare parity runs at the same thread setting.

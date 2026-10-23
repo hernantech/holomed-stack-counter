@@ -1,4 +1,4 @@
-"""macshim.py - run the pool v1 counter (Quinn x3 + Quentin-last x3) on an Apple-silicon Mac (MPS or CPU).
+"""macshim.py - run the pool v1 counter (Quinn x3 + Quentin-last x3) on an Apple-silicon Mac (CPU, or CoLSR on the GPU).
 
 quinn_quentin_pool_v1/ is a mirror of the workstation deploy folder (frozen code + heads, SHA256SUMS), so nothing in it
 is edited. This module points that code at the local copies and patches the few CUDA-only calls it makes at runtime:
@@ -13,8 +13,11 @@ is edited. This module points that code at the local copies and patches the few 
 Patches (applied by install(), only when CUDA is absent):
   - colsr_infer.build_args: args.device = 'cpu'. build_groundingdino moves the (unused) criterion to args.device, which
     defaults to 'cuda'; TokExtractor moves the model to the real device afterwards.
-  - torch.cuda.synchronize -> torch.mps.synchronize (MPS) or a no-op (CPU), for live_count's stage timing.
+  - torch.cuda.synchronize -> torch.mps.synchronize once a counter uses the GPU, else a no-op, for live_count's stage timing.
   - torch.cuda.max_memory_allocated / _reserved -> MPS driver memory (or 0), for live_count's eval summary.
+  - device 'metal' (opt-in: qq --device metal, HOLOMED_DEVICE=metal, or load_counter('metal')): MacCounter is built on the
+    CPU, then mac/metal.py moves only CoLSR's forward to the Apple GPU and fixes the one MPS op that drifted
+    (BiMultiHeadAttention). Without a usable GPU it falls back to the cpu with a message. devices() lists the choices.
   - live_count.LiveCounter -> MacCounter (Mac defaults, fp32 only: autocast('cuda') would silently be a no-op here).
   - live_masks.RfdetrMasker default ONNX -> the local file.
   - MacCounter.reselect(out, heads): the counter selector. All six heads always run; a selection only changes which heads'
@@ -131,27 +134,87 @@ def _install_run_qset(IR):
     IR.run_qset = run_qset
 
 
+# device selector (the GUI lists these; 'mps' is debug-only and not listed)
+DEVICES = [dict(id='cpu', label='CPU', note='the validated default (parity with the Mayo tables)'),
+           dict(id='metal', label='Apple GPU (Metal)', note="CoLSR's forward on the GPU, fp32; heads, field and post-processing on the CPU")]
+_MPS_USED = []      # non-empty once a counter runs anything on MPS: the torch.cuda.* timing / memory shims then use MPS
+_WARNED = set()     # fallback notes already printed
+
+
+def gpu_available():
+    """-> (ok, reason): can the 'metal' device run here (a PyTorch build with MPS, and a Metal GPU it can use)?"""
+    try:
+        import torch
+    except Exception as e:  # noqa: BLE001
+        return False, f'torch import failed: {e!r}'
+    if not torch.backends.mps.is_built():
+        return False, f'torch {torch.__version__} was built without MPS'
+    if not torch.backends.mps.is_available():
+        return False, 'PyTorch sees no Metal GPU: it needs Apple silicon and macOS 12.3+, and VMs have none'
+    return True, ''
+
+
+def devices():
+    """For a device selector: [dict(id, label, note, available, reason)], cpu first. Pass an available id to load_counter()."""
+    ok, why = gpu_available()
+    return [dict(d, available=d['id'] == 'cpu' or ok, reason='' if d['id'] == 'cpu' else why) for d in DEVICES]
+
+
+def resolve_device(name='auto'):
+    """-> (device, note). auto = $HOLOMED_DEVICE if set, else cpu. Choices:
+      cpu    everything on the CPU: the validated default (parity with the Mayo tables, mac/README.md).
+      metal  CoLSR's forward on the Apple GPU (MPS, fp32) with the BiMultiHeadAttention fix; post-processing, heads and the
+             orientation field stay on the CPU (mac/metal.py; parity and timings in mac/README.md). Opt-in.
+      mps    the whole counter on MPS with no fix. On torch 2.2.1 every head reads 0.2-0.7 low (an in-place masked_fill_
+             on a non-contiguous tensor, see metal.py), and its post-processing is slow. Debug only.
+    metal / mps without a usable GPU fall back to cpu; `note` then says why (it is also printed to stderr)."""
+    name = (name or 'auto').strip().lower()
+    if name == 'auto':
+        name = os.environ.get('HOLOMED_DEVICE', '').strip().lower() or 'cpu'
+    if name == 'metal' or name.startswith('mps'):
+        ok, why = gpu_available()
+        if not ok:
+            note = f'device {name!r} is not available here, running on the cpu instead. {why}'
+            if note not in _WARNED:
+                _WARNED.add(note)
+                print(f'macshim: {note}', file=sys.stderr, flush=True)
+            return 'cpu', note
+    elif name != 'cpu':
+        raise ValueError(f'unknown device {name!r}: use cpu, metal or auto')
+    return name, ''
+
+
 def pick_device(name='auto'):
-    """auto = cpu. On 3 real_v2 frames (2026-10-14) CPU fp32 matched the Mayo tables per head to 0.00, while MPS read
-    every head 0.2-0.7 low (pool 4.08 vs 4.51 on a 5-stack) and was slower (8.3 vs 5.3 s/frame). Use mps only to debug."""
-    return 'cpu' if name == 'auto' else name
+    """The device string resolve_device() picks (cpu | metal | mps)."""
+    return resolve_device(name)[0]
+
+
+def load_counter(device='auto', warm_up=False):
+    """Public entry point for the apps: the pool v1 counter (a MacCounter) on `device` ('auto' | 'cpu' | 'metal'). The device
+    is chosen here, at load, and fixed for the counter's life: to switch, load a new counter (about 2 s from warm files).
+    install() runs first if it has not. 'metal' without a usable GPU falls back to the cpu with a message;
+    lc.load_report['device'] is what it runs on (+ 'device_requested' / 'device_note' after a fallback).
+    warm_up=True (metal only) runs one count on a synthetic frame so the first real update does not pay the GPU's one-off
+    kernel compile; lc.load_report['warm_up_s'] has its time."""
+    LC, _ = install(device)
+    lc = LC.LiveCounter(device=device)
+    if warm_up and lc.load_report['device'] == 'metal':
+        import metal
+        lc.load_report['warm_up_s'] = round(metal.warm_up(lc), 1)
+    return lc
 
 
 def install(device='auto'):
-    """Apply the patches once; returns (live_count module, device string)."""
+    """Apply the patches once; returns (live_count module, device string). `device` only sets the default device of
+    LiveCounter() (live_feed, the GUI); load_counter(device) picks one per counter."""
     if _INSTALLED:
         return _INSTALLED['LC'], _INSTALLED['device']
     import torch
     device = pick_device(device)
-    if not torch.cuda.is_available():
-        if device.startswith('mps'):
-            torch.cuda.synchronize = lambda *a, **k: torch.mps.synchronize()
-            torch.cuda.max_memory_allocated = lambda *a, **k: torch.mps.driver_allocated_memory()
-            torch.cuda.max_memory_reserved = lambda *a, **k: torch.mps.driver_allocated_memory()
-        else:
-            torch.cuda.synchronize = lambda *a, **k: None
-            torch.cuda.max_memory_allocated = lambda *a, **k: 0
-            torch.cuda.max_memory_reserved = lambda *a, **k: 0
+    if not torch.cuda.is_available():   # live_count's stage timing / eval summary: MPS once a counter uses it, else nothing
+        torch.cuda.synchronize = lambda *a, **k: torch.mps.synchronize() if _MPS_USED else None
+        torch.cuda.max_memory_allocated = lambda *a, **k: torch.mps.driver_allocated_memory() if _MPS_USED else 0
+        torch.cuda.max_memory_reserved = lambda *a, **k: torch.mps.driver_allocated_memory() if _MPS_USED else 0
     sys.path.insert(0, PAPERS)
     import colsr_infer as CI  # chdirs into the CoLSR repo (its config paths are repo-relative)
     if not getattr(CI.build_args, '_mac', False):
@@ -185,8 +248,17 @@ def install(device='auto'):
         def __init__(self, ckpt=CKPT, papers=PAPERS, device=device, precision='fp32', deploy=POOL, field_thread=True):
             if precision != 'fp32':
                 raise SystemExit('Mac runner is fp32 only (the fp16 path is CUDA autocast; on the Orin it failed its rule anyway)')
-            super().__init__(ckpt, papers, device, precision, deploy, field_thread)
+            requested = device
+            device, note = resolve_device(device)
+            if device != 'cpu':
+                _MPS_USED.append(device)
+            super().__init__(ckpt, papers, 'cpu' if device == 'metal' else device, precision, deploy, field_thread)
+            if device == 'metal':           # built on the CPU as usual, then only CoLSR's forward moves to the GPU
+                import metal                # HOLOMED_HEADS_DEVICE=mps: heads on the GPU too (comparison only, not validated)
+                metal.to_gpu(self, heads_device=os.environ.get('HOLOMED_HEADS_DEVICE', 'cpu'))
             self.load_report['device'] = device
+            if note:
+                self.load_report.update(device_requested=requested, device_note=note)
 
         def colsr(self, bgr, rois):
             tz, cz, tm, info = super().colsr(bgr, rois)

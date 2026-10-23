@@ -1,12 +1,14 @@
 #!/usr/bin/env python
 """qq.py - run the pool v1 stack counter (Quinn x3 + Quentin-last x3) on this Mac. Launch through mac/qq (env + flags).
 
-  qq eval  [--limit N] [--device mps|cpu]        the 204 real_v2 frames with the exact SAM masks, then parity vs the
+  qq [--device cpu|metal] eval [--limit N]       the 204 real_v2 frames with the exact SAM masks, then parity vs the
                                                  Mayo tables (the Orin passed: 204/204 rounded counts, macro MAE 0.091)
   qq image IMG [--mask M ...] [--poly P ...]     count the stack(s) in one image. M = png/jpg/npz (> 0 = stack, any size);
                [--auto]                          P = "x,y x,y ..." in IMG pixels; --auto = RF-DETR stack masks (live rule)
   qq feed SOURCE [live_feed.py flags]            the Orin live loop, headless: SOURCE = video file, rtsp://..., dir:FRAMES.
                                                  Writes <out>/latest.jpg, live.jsonl (+ live.mp4 with --mp4)
+  --device (before the command)                  auto = $HOLOMED_DEVICE, else cpu (the validated default); metal = CoLSR's
+                                                 forward on the Apple GPU (opt-in, fp32; parity + timings in mac/README.md)
 
 The counter needs a stack mask: its readout is calibrated inside a tight (exact) stack mask; a loose polygon adds ~+1 on
 small stacks (README "Performance"). Outputs go to deployment/out/ unless --out is given.
@@ -35,10 +37,16 @@ def cmd_eval(a):
                     s.pop('viz', None)
             return r
     LC.LiveCounter = EvalCounter
+    import torch
+    threads = dict(torch=torch.get_num_threads(), **{k: os.environ.get(k, '') for k in ('OMP_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS')})
+    print(f'threads: {threads}', flush=True)    # a count at a rounding edge can move with the thread count (README)
     try:
         LC.cmd_eval(ns)
     finally:
         LC.LiveCounter = Mac
+    sp = os.path.join(out, 'summary.json')
+    S = json.load(open(sp))
+    json.dump(dict(S, threads=threads), open(sp, 'w'), indent=1)
     if a.limit:
         print(f'\n(--limit: parity_compare needs all three stacks; run without --limit for the verdict) -> {out}/rows.csv')
         return
@@ -113,7 +121,7 @@ def cmd_image(a):
     if not masks:
         raise SystemExit('no stack mask: give --mask, --poly or --auto')
     lc = LC.LiveCounter(device=dev)
-    lc.count(bgr, masks[:1], min_rings)  # warm-up (first MPS call compiles kernels)
+    lc.count(bgr, masks[:1], min_rings)  # warm-up (the first GPU call compiles its kernels)
     r = lc.count(bgr, masks, min_rings)
     os.makedirs(out, exist_ok=True)
     stem = os.path.splitext(os.path.basename(img))[0]
@@ -143,7 +151,9 @@ def cmd_feed(a, rest):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--device', default='auto', help='auto = cpu (MPS gives wrong counts, see README); mps to debug')
+    ap.add_argument('--device', default='auto', help='auto = $HOLOMED_DEVICE, else cpu (the validated default); metal = '
+                    "CoLSR's forward on the Apple GPU, fp32, opt-in (mac/metal.py; falls back to cpu without a GPU); "
+                    'mps = everything on MPS, no fix (debug only)')
     ap.add_argument('--profile', action='store_true', help='sample CPU / RAM / GPU every 1 s (mac/resmon.py) to '
                     'out/resources/<cmd>_<time>.csv and print mean / peak at the end')
     sp = ap.add_subparsers(dest='cmd', required=True)
