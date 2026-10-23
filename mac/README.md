@@ -182,6 +182,7 @@ The columns:
 | **metal, torch 2.8** (CoLSR on the GPU) | 1.08 | 0.10 | 1.36 | 0.22 | 2.64 | 0.70 | **3.34** | 203 / 329 | 62 / 89 | 5.5 | 3.1 |
 | metal + heads on the GPU, torch 2.8 | 1.17 | 0.14 | 3.32 | 0.27 | 4.69 | 0.71 | **5.40** | 85 / 312 | 90 / 100 | 4.9 | 5.0 |
 | mps (post and heads on the GPU too), torch 2.8 | 0.90 | 4.82 | 2.77 | 0.32 | 8.59 | 0.59 | **9.17** | 46 / 313 | 96 / 100 | 5.6 | 10.3 |
+| Core ML CoLSR on the GPU (feature/tablet export), torch 2.8 glue | 1.09 | 0.08 | 0.99 | 1.23 | 2.34 | 0.41 | **2.75** | 201 / 352 | 39 / 100 | 3.5 | 2.2 |
 
 - **The best placement is CoLSR's forward on the GPU and everything else on the CPU: `metal` on torch 2.8.**
   - An update takes 3.3 s against 6.4 s on the CPU (1.9x). The counter alone is 2.3x faster.
@@ -190,6 +191,18 @@ The columns:
   - The orientation field is numpy/OpenCV with no GPU path, and it is already hidden behind CoLSR.
   - Masks on the GPU need CoreML MLProgram, which needs Python 3.11 (next section).
 - **Every config stays under the 800 % cap,** at 641 % at most, in this process.
+- **Core ML vs MPS for CoLSR's forward** (Core ML: `colsr_fp32.mlpackage` from build/wt-tablet, fp32 mlprogram on the
+  GPU, fixed 1x3x750x1333 input; same bench at 15:09):
+  - **Forward:** the same speed, 1.09 s against 1.08 s, or 0.87 s for the Core ML predict alone.
+  - **Update:** Core ML is 0.6 s faster, 2.75 s against 3.34 s, because the CPU stages keep their CPU-config speed next
+    to Core ML but slow down next to MPS.
+  - **Orientation field:** it takes 1.2 s next to Core ML, but it is still hidden (field_wait 0.03 s).
+  - **GPU memory:** 3.5 GB peak against 5.5 GB.
+- **Accuracy is the same** (raw-pool scoring, `out/metal/coreml/scores_raw.json`):
+  - Against CPU 2.8, both fail bar v2 on all-frames (c) by the same edge frame, 0526.
+  - Against the 10-14 CPU 2.2.1 default-thread run (the Core ML session's reference), both pass v1 and v2. Metal has 0
+    count flips and an all-frames head max of 0.018, against Core ML's 2 edge flips and 0.236.
+  - Both match Mayo on 203 / 204 frames.
 - **Thread count:**
   - Metal 2.8 gives the same expectations at 6 threads as at 4 (|Δe| ≤ 5e-6).
   - The CPU on torch 2.8 is identical at 4 and 8 threads, but 6 threads moves 0493 by 0.008.
@@ -214,6 +227,16 @@ The columns:
   - The switch is one line (`APP_DEVICE = 'metal'`) once confirmed. It is worth a live soak of about an hour on the PTZ
     feed first (steady GPU memory, unaffected video), and the GUI device selector, so a user can go back to the CPU.
 - **Metal on torch 2.2.1 isn't worth it:** 5.3 s per update against 6.4 s.
+- **Core ML or MPS for the Mac app: ship MPS now.**
+  - **MPS's case:** it is already in the app (one torch model, any input size, no extra file), packaged and smoke-tested
+    with torch 2.8, and as accurate as Core ML.
+  - **Core ML's case:** it is 0.6 s faster per update and uses less GPU memory.
+  - **Core ML's cost:** an exported `.mlpackage` to version, fetch and verify as a weight; a re-export whenever CoLSR or
+    the caption changes; coremltools 9 in the bundle (untested with torch 2.8); a fixed 16:9 750x1333 input; and the
+    tablet session's glue (`tok_from_outputs`) moved into the app.
+  - **First fix to try:** the slower CPU stages under MPS. The forwards take the same time, so fixing that would close
+    most of the gap.
+  - **Core ML's home:** it remains the path for the tablet (iOS).
 
 ### Mask models on the GPU (onnxruntime CoreML EP, `mac/metal_masks.py`)
 
