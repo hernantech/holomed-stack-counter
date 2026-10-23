@@ -278,10 +278,10 @@ Pacing: `--mask-period 2` (min seconds between RF-DETR-only updates when the cou
 about 4 cores) and `--count-period 0` (min seconds between counter updates; 0 = back to back, freshest overlay; set e.g. 3
 to leave idle gaps and cut CPU). Turning "RF-DETR masks" off stops all model work (feed only, about 0.7 core).
 
-## Mask-model and counter selectors
+## Mask-model, counter and device selectors
 
-Two selectors, in the web header (**Mask model**, **Counter heads**, an amber "loading ..." note next to them, plus a Models card in
-the side panel) and in the Qt Models tab (plus the footer). They switch at runtime, with the video running.
+Three selectors, in the web header (**Mask model**, **Counter heads**, **Device**, an amber "loading ..." note next to them, plus a
+Models card in the side panel) and in the Qt Models tab (plus the footer). They switch at runtime, with the video running.
 
 **Mask model** (`modelzoo.py`): the segmenter that makes the stack masks. Options come from `deployment/top_model_serving/registry.json`
 (a list, or `{"models": [...]}`; per entry `id, label, path` (relative to the registry), `res, classes, tau, deployable, sha256`, optional
@@ -325,12 +325,37 @@ Measured on 2026-10-22 with the Mac heavily loaded (load average 20 to 50, torch
 | first update with the new masks | one dropped in-flight update + one full update (about 11 s each on this machine) |
 | mask inference (masks only part of an update) | `seg7_432` 0.6 to 0.9 s, `t1s_all` 3.6 to 5.2 s, K1 13 s (loaded machine) |
 
-Both are in `/api/state` (`models`: options with enabled / reason / state / load times, selected, running, `last_switch`; the
-result says which models made it) and in the snapshot json (`models`, and `update.mask_model` / `update.counter_heads`).
+**Device** (`--device cpu|metal`, `macshim.DEVICES`): where the counter runs.
+
+- `cpu` is everything on the CPU: the validated default and the parity reference.
+- `metal` runs CoLSR's forward on the Apple GPU (PyTorch MPS, fp32). The post-processing, the six heads, the orientation
+  field and the mask model stay on the CPU, inside the same `--threads` budget, so the 80 % rule is unchanged.
+- The default is `$HOLOMED_DEVICE`, else `macshim.APP_DEVICE` = `metal` (decided 2026-10-23); `qq` keeps cpu as the
+  parity reference.
+- `metal` without a usable GPU falls back to the CPU and says why under the drop-down. The option is greyed out when torch
+  reports no Metal GPU.
+
+Switching drops the counter under the compute lock (its GPU memory is freed) and reloads it on the new device, while the
+video keeps playing; tracks and the median history start fresh. Metal loads in about 2 s, plus a 3 s warm-up that compiles the
+GPU kernels on a synthetic frame. The CPU loads in about 1.5 s.
+
+Measured with a 3-frame folder (torch 2.8, 4 threads, other jobs on the machine):
+
+- **On metal:** about 2.6 s per update, masks included.
+- **After switching to the CPU:** about 6 s.
+- **The switch:** active 3.6 s after the click.
+- **Readings:** the same pool, 5.923, on both.
+
+The quiet-machine table is in `mac/README.md` ("Device"): 3.3 s against 6.4 s per update. A recording gets a `device` line.
+
+All three are in `/api/state` (`models`: options with enabled / reason / state / load times, selected, running, `last_switch`;
+`models.device`: selected, running, fallback note, warm-up seconds, options with availability; the result says which models made
+it) and in the snapshot json (`models`, and `update.mask_model` / `update.counter_heads`).
 
 ```bash
 curl -s -X POST localhost:8765/api/select -H 'Content-Type: application/json' -d '{"mask":"t1s_all"}'
-curl -s -X POST localhost:8765/api/select -H 'Content-Type: application/json' -d '{"counter":"quinn_x3"}'   # either or both
+curl -s -X POST localhost:8765/api/select -H 'Content-Type: application/json' -d '{"counter":"quinn_x3"}'   # any of them
+curl -s -X POST localhost:8765/api/select -H 'Content-Type: application/json' -d '{"device":"metal"}'      # reloads the counter
 curl -s localhost:8765/api/models
 ```
 

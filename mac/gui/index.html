@@ -76,6 +76,7 @@
   <div class="grp" title="what makes the stack masks, and which heads are averaged. Switches live; the video keeps running.">
     <label class="pickl">Mask model <select class="pick" id="sel_mask"></select></label>
     <label class="pickl">Counter heads <select class="pick" id="sel_counter"></select></label>
+    <label class="pickl" title="where the counter runs: CPU, or CoLSR's forward on the Apple GPU (the rest stays on the CPU)">Device <select class="pick" id="sel_device"></select></label>
     <span id="mstat" class="mono"></span>
   </div>
   <div class="grp"><button id="snap">Snapshot</button></div>
@@ -180,9 +181,10 @@ function recording(R) {
     : (R.error ? `<span class="bad">${esc(R.error).slice(0, 100)}</span>` : (L ? `last: ${esc(L.dir.split('/').pop())} ${mmss(L.elapsed_s)} ${mb(L.bytes)}` : ''));
 }
 const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let pickedAt = {mask:0, counter:0};
+let pickedAt = {mask:0, counter:0, device:0};
 $('#sel_mask').onchange = e => { pickedAt.mask = Date.now(); post('/api/select', {mask:e.target.value}).then(flash); };
 $('#sel_counter').onchange = e => { pickedAt.counter = Date.now(); post('/api/select', {counter:e.target.value}).then(flash); };
+$('#sel_device').onchange = e => { pickedAt.device = Date.now(); post('/api/select', {device:e.target.value}).then(flash); };
 // options: [{value, text, disabled, title}]; rebuilt only when they change, so an open dropdown is not disturbed
 function fillSelect(el, opts, want, key) {
   const sig = JSON.stringify(opts);
@@ -196,6 +198,9 @@ function models(M) {
   fillSelect($('#sel_mask'), mk.options.map(o => ({value:o.id, text:o.label + (o.res ? ' · ' + o.res + ' px' : '') + (o.enabled && o.deployable === false ? ' · research' : '') + st(o),
     disabled:!o.enabled, title:o.enabled ? (o.path || '') : o.reason})), mk.selected || '', 'mask');
   fillSelect($('#sel_counter'), M.counter.options.map(o => ({value:o.id, text:o.label, title:o.heads.join(', ')})), M.counter.selected, 'counter');
+  const D = M.device;
+  if (D) fillSelect($('#sel_device'), D.options.map(o => ({value:o.id, text:o.label + (o.available === false ? ' (not available)' : ''),
+    disabled:o.available === false, title:o.available === false ? o.reason : o.note})), D.selected, 'device');
   const loading = mk.options.find(o => o.state === 'loading');
   $('#mstat').innerHTML = loading ? `<span class="warn">loading ${esc(loading.id)}… ${loading.loading_s ?? 0} s, still running ${esc(mk.active || 'nothing')}</span>`
     : (mk.error ? `<span class="bad">${esc(mk.error).slice(0, 120)}</span>` : '');
@@ -208,6 +213,9 @@ function models(M) {
     ...(mk.error ? [['load error', esc(mk.error).slice(0, 200), 'bad']] : []),
     ['cached', mk.options.filter(o => o.cached).map(o => o.id).join(', ') || '-'],
     ['counter heads', esc(M.counter.label)], ['  averaged', esc(M.counter.heads.join(', '))],
+    ...(M.device ? [['device', esc(M.device.running ? M.device.running + (M.device.running !== M.device.selected ? ` (switching to ${M.device.selected})` : '') : `${M.device.selected}, counter not loaded`),
+      M.device.running && M.device.running === M.device.selected ? 'ok' : 'warn']] : []),
+    ...(M.device && M.device.note ? [['  note', esc(M.device.note).slice(0, 200), 'warn']] : []),
     ...(sw ? [['last switch', `${sw.kind} -> ${sw.id}: ` + (sw.active_ms != null ? `active after ${sw.active_ms} ms` : 'loading…') + `, ${sw.ago_s} s ago`]] : [])]);
 }
 

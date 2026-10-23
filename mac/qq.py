@@ -1,12 +1,15 @@
 #!/usr/bin/env python
 """qq.py - run the pool v1 stack counter (Quinn x3 + Quentin-last x3) on this Mac. Launch through mac/qq (env + flags).
 
-  qq eval  [--limit N] [--device mps|cpu]        the 204 real_v2 frames with the exact SAM masks, then parity vs the
-                                                 Mayo tables (the Orin passed: 204/204 rounded counts, macro MAE 0.091)
+  qq [--device cpu|metal] eval [--limit N]       the 204 real_v2 frames with the exact SAM masks, then parity vs the
+               [--masks DIR]                     Mayo tables (the Orin passed: 204/204 rounded counts, macro MAE 0.091).
+                                                 --masks: DIR/<frame>.npz stack masks instead (e.g. metal_masks.py's)
   qq image IMG [--mask M ...] [--poly P ...]     count the stack(s) in one image. M = png/jpg/npz (> 0 = stack, any size);
                [--auto]                          P = "x,y x,y ..." in IMG pixels; --auto = RF-DETR stack masks (live rule)
   qq feed SOURCE [live_feed.py flags]            the Orin live loop, headless: SOURCE = video file, rtsp://..., dir:FRAMES.
                                                  Writes <out>/latest.jpg, live.jsonl (+ live.mp4 with --mp4)
+  --device (before the command)                  auto = $HOLOMED_DEVICE, else cpu (the validated default); metal = CoLSR's
+                                                 forward on the Apple GPU (fp32; the apps' default; parity + timings in mac/README.md)
 
 The counter needs a stack mask: its readout is calibrated inside a tight (exact) stack mask; a loose polygon adds ~+1 on
 small stacks (README "Performance"). Outputs go to deployment/out/ unless --out is given.
@@ -21,10 +24,11 @@ CLASSES = ('forcep', 'forcep_stack', 'fork', 'retractor', 'scalpel', 'suction', 
 
 def cmd_eval(a):
     out = os.path.abspath(a.out) if a.out else ''  # before install(): colsr_infer chdirs into the CoLSR repo
+    masks = os.path.abspath(a.masks) if a.masks else ''
     LC, dev = macshim.install(a.device)
     out = out or os.path.join(macshim.OUT, f'parity_{dev}' + (f'_n{a.limit}' if a.limit else ''))
     ns = argparse.Namespace(data=macshim.DATA, out=out, ckpt=macshim.CKPT, papers=macshim.PAPERS, device=dev,
-                            precision='fp32', limit=a.limit, masks='', no_thread=False)
+                            precision='fp32', limit=a.limit, masks=masks, no_thread=False)
     Mac = LC.LiveCounter
 
     class EvalCounter(Mac):     # live_count.cmd_eval json-dumps each stack: drop MacCounter's viz (numpy density maps) first
@@ -35,10 +39,16 @@ def cmd_eval(a):
                     s.pop('viz', None)
             return r
     LC.LiveCounter = EvalCounter
+    import torch
+    threads = dict(torch=torch.get_num_threads(), **{k: os.environ.get(k, '') for k in ('OMP_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS')})
+    print(f'threads: {threads}', flush=True)    # a count at a rounding edge can move with the thread count (README)
     try:
         LC.cmd_eval(ns)
     finally:
         LC.LiveCounter = Mac
+    sp = os.path.join(out, 'summary.json')
+    S = json.load(open(sp))
+    json.dump(dict(S, threads=threads), open(sp, 'w'), indent=1)
     if a.limit:
         print(f'\n(--limit: parity_compare needs all three stacks; run without --limit for the verdict) -> {out}/rows.csv')
         return
@@ -92,16 +102,17 @@ def draw(bgr, masks, stacks, title):
 
 
 def cmd_image(a):
-    import numpy as np, cv2
+    import cv2
     img = os.path.abspath(a.image)
     out = os.path.abspath(a.out or os.path.join(macshim.OUT, 'image'))
+    mask_paths = [os.path.abspath(p) for p in a.mask]  # before install(): colsr_infer chdirs into the CoLSR repo
     LC, dev = macshim.install(a.device)
     bgr = cv2.imread(img, cv2.IMREAD_COLOR)
     if bgr is None:
         raise SystemExit(f'cannot read {img}')
     bgr = cv2.resize(bgr, LC.SIZE, interpolation=cv2.INTER_AREA) if bgr.shape[:2] != (LC.SIZE[1], LC.SIZE[0]) else bgr
     shape = (LC.SIZE[1], LC.SIZE[0])
-    masks = [read_mask(os.path.abspath(p), shape) for p in a.mask] + [poly_mask(p, shape) for p in a.poly]
+    masks = [read_mask(p, shape) for p in mask_paths] + [poly_mask(p, shape) for p in a.poly]
     min_rings = 0
     if a.auto:
         import live_masks as LM
@@ -112,7 +123,7 @@ def cmd_image(a):
     if not masks:
         raise SystemExit('no stack mask: give --mask, --poly or --auto')
     lc = LC.LiveCounter(device=dev)
-    lc.count(bgr, masks[:1], min_rings)  # warm-up (first MPS call compiles kernels)
+    lc.count(bgr, masks[:1], min_rings)  # warm-up (the first GPU call compiles its kernels)
     r = lc.count(bgr, masks, min_rings)
     os.makedirs(out, exist_ok=True)
     stem = os.path.splitext(os.path.basename(img))[0]
@@ -142,11 +153,15 @@ def cmd_feed(a, rest):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--device', default='auto', help='auto = cpu (MPS gives wrong counts, see README); mps to debug')
+    ap.add_argument('--device', default='auto', help='auto = $HOLOMED_DEVICE, else cpu (the validated default); metal = '
+                    "CoLSR's forward on the Apple GPU, fp32 (mac/metal.py; falls back to cpu without a GPU); "
+                    'mps = everything on MPS, no fix (debug only)')
     ap.add_argument('--profile', action='store_true', help='sample CPU / RAM / GPU every 1 s (mac/resmon.py) to '
                     'out/resources/<cmd>_<time>.csv and print mean / peak at the end')
     sp = ap.add_subparsers(dest='cmd', required=True)
     e = sp.add_parser('eval'); e.add_argument('--limit', type=int, default=0); e.add_argument('--out', default='')
+    e.add_argument('--masks', default='', help='DIR of <frame>.npz stack masks (ids > 0) instead of the exact SAM masks, '
+                   'e.g. metal_masks.py output; parity then compares mask sources (parity_compare.py masks)')
     i = sp.add_parser('image'); i.add_argument('image')
     i.add_argument('--mask', action='append', default=[]); i.add_argument('--poly', action='append', default=[])
     i.add_argument('--auto', action='store_true'); i.add_argument('--min-rings', type=int, default=2)

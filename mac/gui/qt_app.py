@@ -56,7 +56,7 @@ REC_TOGGLES = dict(tgRecRaw='raw', tgRecVideo='video')               # what to r
 CHIPS = tuple(f'pChip{i}' for i in range(len(V.MINP)))
 RCHIPS = tuple(f'rChip{i}' for i in range(len(V.RES_CHIPS)))
 FCHIPS = tuple(f'fChip{i}' for i in range(len(V.FPS_CHIPS)))
-SELECTS = ('selMask', 'selCounter')
+SELECTS = ('selMask', 'selCounter', 'selDevice')
 POWER = dict(pwRun='running', pwPause='paused', pwOff='off')         # the power switch's segments (Pipeline.set_power)
 OBJECTS = (*TOGGLES, *REC_TOGGLES, *CHIPS, *RCHIPS, *FCHIPS, *SELECTS, *POWER, 'segCam102', 'segCam129', 'segFile', 'fileMenu', 'miVideo',
            'miFolder', 'miPath', 'btnSnap', 'btnRec', 'btnRec2', 'btnReveal', 'pathField', 'pathDlg', 'fileDlg', 'folderDlg', 'scSnap', 'scRec',
@@ -211,12 +211,13 @@ class Backend(QObject):
         opt = ('optLabel', 'optOk', 'optTint', 'optNote', 'optNoteVisible', 'optActive')
         self._models = dict(update=RowsModel(kv, self), evidence=RowsModel(kv, self), resources=RowsModel(kv, self),
                             runtime=RowsModel(kv, self), stacks=RowsModel(stk, self), mask=RowsModel(opt, self),
-                            counter=RowsModel(opt, self), rec=RowsModel(kv, self))
+                            counter=RowsModel(opt, self), device=RowsModel(opt, self), rec=RowsModel(kv, self))
         self._c = dict(statusText='', statusTint=V.FAINT, sourceName='', sourceDetail='', updateText='', updateTint=V.FAINT,
-                       emptyNote='', classesNote='', maskNote='', maskNoteTint=V.FAINT, counterNote='', modelText='', modelTint=V.MUTED,
+                       emptyNote='', classesNote='', maskNote='', maskNoteTint=V.FAINT, counterNote='', deviceNote='',
+                       deviceNoteTint=V.FAINT, modelText='', modelTint=V.MUTED,
                        recText='Record', recOn=False, recStatus='', recTint=V.FAINT, recNote='', recNoteTint=V.MUTED, recFiles='',
                        recSourceFps='Source', powerText='', powerTint=V.FAINT)
-        self._ids = dict(selMask=[], selCounter=[])                  # drop-down index -> id, from the last state
+        self._ids = dict(selMask=[], selCounter=[], selDevice=[])    # drop-down index -> id, from the last state
         self.frameReady.connect(self._deliver)                       # emitted from the publisher thread -> queued to this one
         self.pl = pipeline if pipeline is not None else P.Pipeline(args, frame_cb=self._on_frame)
         if args.source.startswith('file:'):
@@ -265,6 +266,9 @@ class Backend(QObject):
     def counterOptions(self): return self._models['counter']
 
     @Property(QObject, constant=True)
+    def deviceOptions(self): return self._models['device']
+
+    @Property(QObject, constant=True)
     def recordModel(self): return self._models['rec']
 
     # the recorder: the header button's text, the red dot, time and size; the Record tab's status line and file names
@@ -290,6 +294,8 @@ class Backend(QObject):
     maskNote = Property(str, lambda s: s._c['maskNote'], notify=chromeChanged)
     maskNoteTint = Property(str, lambda s: s._c['maskNoteTint'], notify=chromeChanged)
     counterNote = Property(str, lambda s: s._c['counterNote'], notify=chromeChanged)
+    deviceNote = Property(str, lambda s: s._c['deviceNote'], notify=chromeChanged)
+    deviceNoteTint = Property(str, lambda s: s._c['deviceNoteTint'], notify=chromeChanged)
     modelText = Property(str, lambda s: s._c['modelText'], notify=chromeChanged)
     modelTint = Property(str, lambda s: s._c['modelTint'], notify=chromeChanged)
     emptyNote = Property(str, lambda s: s._c['emptyNote'], notify=chromeChanged)
@@ -332,10 +338,12 @@ class Backend(QObject):
             self._models['stacks'].setRows(V.stack_rows(st))
             self._models['mask'].setRows(V.mask_options(st))
             self._models['counter'].setRows(V.counter_options(st))
+            self._models['device'].setRows(V.device_options(st))
             self._models['rec'].setRows(V.rec_rows(st))
             M = st.get('models') or {}
             self._ids = dict(selMask=[o['id'] for o in (M.get('mask') or {}).get('options', [])],
-                             selCounter=[o['id'] for o in (M.get('counter') or {}).get('options', [])])
+                             selCounter=[o['id'] for o in (M.get('counter') or {}).get('options', [])],
+                             selDevice=[o['id'] for o in (M.get('device') or {}).get('options', [])])
             chrome = dict(V.chrome(st), emptyNote=V.empty_note(st), classesNote=V.classes_note(st))
             if chrome != self._c:
                 self._c = chrome
@@ -386,6 +394,7 @@ class Backend(QObject):
         on('scOff', 'activated()', lambda *_: self.power('running' if self.pl.power == 'off' else 'off'))
         on('selMask', 'activated(int)', lambda i, *_: self.pick('mask', i))
         on('selCounter', 'activated(int)', lambda i, *_: self.pick('counter', i))
+        on('selDevice', 'activated(int)', lambda i, *_: self.pick('device', i))
         for i, name in enumerate(CHIPS):
             on(name, 'clicked()', lambda *_, v=V.MINP[i]: self.setMinP(float(v)))
         for i, name in enumerate(RCHIPS):
@@ -419,12 +428,15 @@ class Backend(QObject):
         self.loadPath(url.toLocalFile())
 
     def pick(self, which, index):
-        """A drop-down row was chosen: switch the mask model / the counter heads. A mask model may load in the background."""
-        ids = self._ids['selMask' if which == 'mask' else 'selCounter']
+        """A drop-down row was chosen: switch the mask model / the counter heads / the counter's device. A mask model loads in
+        the background; a device switch reloads the counter in the worker."""
+        name, fn = dict(mask=('selMask', self.pl.set_mask_model), counter=('selCounter', self.pl.set_counter),
+                        device=('selDevice', self.pl.set_device))[which]
+        ids = self._ids[name]
         if not 0 <= index < len(ids):
             return
         try:
-            (self.pl.set_mask_model if which == 'mask' else self.pl.set_counter)(ids[index])
+            fn(ids[index])
             self._say('')
         except ValueError as e:
             self._say(str(e))
@@ -715,6 +727,8 @@ class IdlePipeline(P.Pipeline):
         self.boxes_on, self.points_on, self.heat_on, self.minp = True, True, False, 0.2
         self.rt = dict(masker='not loaded (selftest)', counter='off', device=None, error=None, load_s={})
         self.counter_sel = a.counter_heads
+        self.device_sel = (a.device or macshim.app_device_name()).strip().lower()
+        self.dev_opts, self._dev_req, self._trim_req = macshim.devices(), False, False
         self.entries, _ = modelzoo.load_registry(a.registry, self.classes)
         self.mm = modelzoo.MaskerManager(self.entries)
         self.switch, self.stream_ts, self.n_updates, self.marks, self.last_snapshot, self.lc = None, [], 0, [], None, None
@@ -789,6 +803,14 @@ def selftest(a, app, ui):
         ui.backend.toggle('heat', True)                              # a Python slot round trip: pipeline -> view model -> QML
         ui.backend.pick('counter', 1)
         assert ui.backend.pl.counter_sel == macshim.COUNTERS[1]['id']
+        gpu_ok = macshim.gpu_available()[0]                          # the device selector: metal where the GPU is usable, else refused
+        ids = [d['id'] for d in macshim.DEVICES]
+        ui.backend.pick('device', ids.index('cpu'))
+        assert ui.backend.pl.device_sel == 'cpu'
+        ui.backend.pick('device', ids.index('metal'))
+        assert ui.backend.pl.device_sel == ('metal' if gpu_ok else 'cpu'), (ui.backend.pl.device_sel, ui.backend.toast)
+        say(f"app default device {macshim.app_device_name()} -> {macshim.app_default_device()} here")
+        say(f"device selector ok ({', '.join(d['id'] + ('' if d['available'] else ' (n/a)') for d in macshim.devices())})")
         ui.backend.power('paused')                                   # the power switch's round trip (no models to unload here)
         assert ui.backend.pl.power == 'paused' and not ui.backend.pl.run_ev.is_set()
         ui.backend.power('running')

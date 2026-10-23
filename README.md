@@ -21,7 +21,7 @@ conda create -n colsr-mac python=3.9 -y && conda activate colsr-mac
 PYTHONNOUSERSITE=1 pip install -r requirements-mac.txt
 python tools/fetch_models.py                  # phase1 + phase2 (~1.9 GB): S3 (AWS_PROFILE=holomed) or dev-workstation
 python tools/fetch_models.py --group eval     # + the 214 real_v2 frames, for `qq eval`
-mac/qq eval                                   # parity with the Mayo tables (expect rounded counts 203/204, macro 0.10)
+mac/qq eval                                   # parity with the Mayo tables (torch 2.8: expect rounded counts 202/204, macro 0.091)
 mac/gui/run_qt.sh --source cam102             # Qt app (or mac/gui/run_gui.sh for the web one)
 ```
 
@@ -69,7 +69,7 @@ Class-agnostic models group stacks on class `instrument`.
 
 | path | what |
 |---|---|
-| `mac/` | Mac runner: `macshim.py` (runs the frozen counter on CPU), `qq` (eval / image / feed CLI), `resmon.py`, `modelzoo.py` (model selector), `gui/` (web app + Qt/QML app; the QML has no JavaScript) |
+| `mac/` | Mac runner: `macshim.py` (runs the frozen counter on the CPU, or with `metal.py` CoLSR's forward on the Apple GPU), `qq` (eval / image / feed CLI), `resmon.py`, `modelzoo.py` (model selector), `metal_diag.py` / `metal_masks.py` (GPU parity, timing and CoreML tools), `gui/` (web app + Qt/QML app; the QML has no JavaScript) |
 | `quinn_quentin_pool_v1/` | the frozen counter bundle (code, PCA assets, head configs, deploy notes for the Jetson Orin) |
 | `colsr/` | `colsr_infer.py` + the CoLSR repo (submodule, pinned at 59143f9) |
 | `top_model/` | segcls checkpoints README + sha256 sidecars |
@@ -152,11 +152,18 @@ loads both screens, then exits 0. The live cameras also need `ffmpeg` on the PAT
 
 ## Things to know
 
-- **CPU, not MPS.** On MPS every head reads 0.2–0.7 low. CPU fp32 matches Mayo per head to 0.00. CoLSR must stay fp32
-  with TF32 off: on an H100, TF32 changed counts on 6% of frames, and fp16 failed its parity rule on the Orin.
+- **The apps run on the Apple GPU; `qq` runs on the CPU.** The apps default to `metal` (CoLSR's forward on the GPU in
+  fp32, the rest on the CPU), which is about twice as fast per update. They fall back to the CPU without a usable GPU, and
+  the CPU is one click away in the Models tab. `mac/qq` defaults to the CPU, the parity reference (`--device metal` to
+  compare). Parity, timings and the recommendation are in `mac/README.md`
+  ("Device"). Plain MPS read every head 0.2–0.7 low because of one in-place op on torch 2.2.1, which `mac/metal.py`
+  fixes exactly. CoLSR must stay fp32 with TF32 off: on an H100, TF32 changed counts on 6% of frames, and fp16 failed
+  its parity rule on the Orin.
 - **The count needs a tight stack mask.** A loose polygon adds about +1 on small stacks.
-- **Thread count can move a count at a rounding edge.** `qq eval --limit 3` gives 0492 = 4.506 with torch's default threads
-  but 4.500 (rounds to 4) with `OMP_NUM_THREADS=4`; compare parity runs at the same thread setting.
+- **A count at a rounding edge can move between setups.** On torch 2.2.1 the thread count alone moved frame 0492 between
+  4.506 (default threads) and 4.500 (4 threads, rounds to 4). On torch 2.8.0 the CPU path is identical at 4 and 8
+  threads but not at 6, and the metal path does not change with the thread count. A torch version or the device still
+  moves the same few edge frames, so compare parity runs on one setup.
 - **Camera login is never in the repo.** Put `user:password` in `~/.config/holomed/cam_auth` (chmod 600) or set
   `$HOLOMED_CAM_AUTH`. The PTZ cams are reached through an SSH tunnel to the AGX (`mac/gui/README.md`).
 - **The deploy bundle code is a 2026-10-14 snapshot.** dev-workstation `~/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1`

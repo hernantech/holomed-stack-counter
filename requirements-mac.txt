@@ -1,8 +1,9 @@
-# The colsr-mac env (Python 3.9, Apple silicon, CPU): the versions the Mac runner was validated with
-# (Mayo parity PASS 203/204 on 2026-10-14). torch / transformers / timm / numpy are pinned to the surgcount env
-# that produced the reference numbers. Do not bump them without re-running `mac/qq eval`.
-torch==2.2.1
-torchvision==0.17.1
+# The colsr-mac env (Python 3.9, Apple silicon): the versions the Mac runner was validated with (Mayo parity PASS
+# 203/204 on 2026-10-14). transformers / timm / numpy are pinned to the surgcount env that produced the reference
+# numbers. torch 2.2.1 -> 2.8.0 on 2026-10-23, for the Apple-GPU path (CoLSR's forward ~3x faster on MPS than on 2.2.1);
+# CPU parity re-run on 2.8.0 (mac/README.md "Device"). Do not bump them without re-running `mac/qq eval`.
+torch==2.8.0
+torchvision==0.23.0
 transformers==4.39.1
 tokenizers==0.15.2
 timm==0.9.16
