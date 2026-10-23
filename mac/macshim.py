@@ -271,7 +271,7 @@ def install(device='auto'):
             if device == 'metal':           # built on the CPU as usual, then only CoLSR's forward moves to the GPU
                 import metal                # HOLOMED_HEADS_DEVICE=mps: heads on the GPU too (comparison only, not validated)
                 metal.to_gpu(self, heads_device=os.environ.get('HOLOMED_HEADS_DEVICE', 'cpu'))
-            self.load_report['device'] = device
+            self.load_report.update(device=device, torch=torch.__version__)
             if note:
                 self.load_report.update(device_requested=requested, device_note=note)
 
