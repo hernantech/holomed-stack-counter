@@ -193,14 +193,39 @@ def counter_options(st):
                  optNoteVisible=True, optActive=o['id'] == ct.get('selected')) for o in ct.get('options', [])]
 
 
+def device_options(st):
+    dv = (st.get('models') or {}).get('device') or {}
+    return [dict(optLabel=o['label'], optOk=o.get('available') is not False, optTint=TEXT if o.get('available') is not False else FAINT,
+                 optNote=o['note'] if o.get('available') is not False else f"Not available here: {o.get('reason') or 'no Metal GPU'}",
+                 optNoteVisible=True, optActive=o['id'] == dv.get('running')) for o in dv.get('options', [])]
+
+
+def device_note(st):
+    """The line under the device drop-down: what the counter runs on, a switch in progress, or why metal fell back."""
+    dv = (st.get('models') or {}).get('device') or {}
+    sel, run = dv.get('selected'), dv.get('running')
+    label = {o['id']: o['label'] for o in dv.get('options', [])}
+    if dv.get('note'):
+        return dv['note'][0].upper() + dv['note'][1:], WARN
+    if run is None:
+        return (f"The counter loads on the {label.get(sel, sel)} with the first count.", FAINT)
+    if run != sel:
+        return f"Moving the counter to the {label.get(sel, sel)}… the video keeps playing.", WARN
+    warm = f", GPU warm-up {f(dv['warm_up_s'], 1)} s" if dv.get('warm_up_s') is not None else ''
+    return (f"Running on the {label.get(run, run)}{warm}." + (" CoLSR's forward is on the GPU; the rest stays on the CPU within the "
+            "thread budget." if run == 'metal' else '')), FAINT
+
+
 def select_state(st):
     """objectName -> the index its drop-down should show (the selection, not necessarily what is running yet)."""
     M = st.get('models') or {}
-    mk, ct = M.get('mask') or {}, M.get('counter') or {}
+    mk, ct, dv = M.get('mask') or {}, M.get('counter') or {}, M.get('device') or {}
     ids = [o['id'] for o in mk.get('options', [])]
     cids = [o['id'] for o in ct.get('options', [])]
+    dids = [o['id'] for o in dv.get('options', [])]
     return dict(selMask=ids.index(mk['selected']) if mk.get('selected') in ids else -1,
-                selCounter=cids.index(ct['selected']) if ct.get('selected') in cids else -1)
+                selCounter=cids.index(ct['selected']) if ct.get('selected') in cids else -1,
+                selDevice=dids.index(dv['selected']) if dv.get('selected') in dids else -1)
 
 
 def model_notes(st):
@@ -226,8 +251,9 @@ def model_notes(st):
     else:
         foot, ftint = (f"Masks: {act['id']}  ·  Counter: {short}" if act else 'Loading the mask model…'), MUTED
     heads = ct.get('heads') or []
+    dnote, dtint = device_note(st)
     return dict(maskNote=note, maskNoteTint=tint, counterNote=('Averaging ' + ', '.join(heads)) if heads else '',
-                modelText=foot, modelTint=ftint)
+                deviceNote=dnote, deviceNoteTint=dtint, modelText=foot, modelTint=ftint)
 
 
 def sparklines(st):

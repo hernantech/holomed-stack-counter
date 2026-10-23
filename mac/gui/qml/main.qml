@@ -286,6 +286,14 @@ ApplicationWindow {
                             Select { objectName: "selCounter"; Layout.fillWidth: true; model: backend.counterOptions }
                             Text { text: backend.counterNote; color: Theme.faint; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
                         }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Heading { text: "Counter device" }
+                            Text { text: "Where the counter runs. Apple GPU runs CoLSR on the GPU, about twice as fast; the heads stay on the processor. Switching reloads the counter in a few seconds."; color: Theme.muted; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            Select { objectName: "selDevice"; Layout.fillWidth: true; model: backend.deviceOptions }
+                            Text { text: backend.deviceNote; color: backend.deviceNoteTint; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                        }
                         Divider {}
                         ColumnLayout {
                             Layout.fillWidth: true

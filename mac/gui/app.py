@@ -70,13 +70,16 @@ def make_app(pl):
 
     @app.post('/api/select')
     def select():
-        """{mask: <registry id>, counter: <counter id>}: either or both. The mask model may load in the background (returns at once)."""
+        """{mask: <registry id>, counter: <counter id>, device: cpu|metal}: any of them. A mask model loads in the background and a
+        device switch reloads the counter in the worker (both return at once)."""
         j = request.get_json(force=True)
         try:
             if j.get('mask') is not None:
                 pl.set_mask_model(str(j['mask']))
             if j.get('counter') is not None:
                 pl.set_counter(str(j['counter']))
+            if j.get('device') is not None:
+                pl.set_device(str(j['device']))
         except ValueError as e:
             return jsonify(error=str(e)), 400
         return jsonify(ok=True, switch=pl.switch)

@@ -102,6 +102,10 @@ def add_args(ap):
     ap.add_argument('--mask-model', default=modelzoo.DEFAULT_ID, help='segmenter for the stack masks: an id from the registry (switchable at runtime)')
     ap.add_argument('--counter', dest='counter_heads', default=macshim.DEFAULT_COUNTER, choices=[c['id'] for c in macshim.COUNTERS],
                     help='which heads are averaged: pool_v1 (all six), quinn_x3, quentin_last_x3 or one head (switchable at runtime)')
+    ap.add_argument('--device', default=None, choices=[d['id'] for d in macshim.DEVICES],
+                    help="the counter's device (switchable at runtime): cpu, or metal = CoLSR's forward on the Apple GPU, the rest on "
+                         "the CPU within --threads (falls back to cpu without a usable GPU). Default: $HOLOMED_DEVICE, else "
+                         "macshim.APP_DEVICE (cpu)")
     ap.add_argument('--registry', default=modelzoo.REGISTRY, help='mask-model registry json (see modelzoo.py)')
     ap.add_argument('--mask-cache', type=int, default=3, help='loaded mask models kept in memory (switching back to one is instant)')
     ap.add_argument('--min-rings', type=int, default=2)
@@ -183,6 +187,9 @@ class Pipeline:
                        threads=f"counter {self.threads['torch']}, masks {self.threads['ort']}, cv2 {self.threads['cv2']} "
                                f"(cap {self.threads['budget']} of {self.threads['ncpu']} cores)")
         self.counter_sel = a.counter_heads                           # which heads are averaged (macshim.COUNTERS id)
+        self.device_sel = (a.device or macshim.app_device_name()).strip().lower()   # the counter's device (cpu | metal)
+        self.dev_opts = [dict(d, available=None, reason='') for d in macshim.DEVICES]   # availability is known once torch loads
+        self._dev_req = False                                        # set_device asked for a counter reload on device_sel
         self.entries, reg_problem = modelzoo.load_registry(a.registry, self.classes)
         if reg_problem:
             self.rt['error'] = reg_problem
@@ -358,8 +365,12 @@ class Pipeline:
         pool = getattr(lc, 'pool', None)                            # the counter's orientation-field thread
         if pool is not None:
             pool.shutdown(wait=False)
+        on_gpu = lc is not None and lc.load_report.get('device') == 'metal'
         del lc
         gc.collect()
+        if on_gpu:                                                  # metal: hand the GPU's cached buffers back too
+            import torch
+            torch.mps.empty_cache()
         time.sleep(0.5)                                             # let the allocator return the pages before measuring
         after = rss()
         self.rt['counter'] = 'off' if not self.counter_on else 'unloaded'
@@ -441,6 +452,47 @@ class Pipeline:
             self.switch = dict(kind='counter', id=cid, call_ms=ms, active_ms=ms, t=time.time())
             self.rec.note(dict(type='counter_heads', id=cid, heads=list(macshim.COUNTER_BY_ID[cid]['heads']), rederived=self.lc is not None))
 
+    def set_device(self, dev):
+        """Move the counter to another device (cpu | metal). The counter reloads on it in the worker, about 3-6 s with the
+        GPU warm-up, while the video plays on; tracks and the median history start fresh. Counts at a rounding edge can differ
+        between devices (mac/README.md "Device"). metal without a usable GPU falls back to cpu (load_report device_note)."""
+        dev = str(dev).strip().lower()
+        if dev not in {d['id'] for d in macshim.DEVICES}:
+            raise ValueError(f'unknown device {dev!r}; options: ' + ', '.join(d['id'] for d in macshim.DEVICES))
+        bad = next((d for d in self.dev_opts if d['id'] == dev and d['available'] is False), None)
+        if bad:
+            raise ValueError(f"{bad['label']} is not available here: {bad['reason']}")
+        if dev == self.device_sel:
+            return
+        self._sw_t0 = time.perf_counter()
+        self.device_sel = dev
+        self.switch = dict(kind='device', id=dev, call_ms=0.0, active_ms=None, t=time.time())   # _load_counter fills active_ms
+        if self.lc is not None:
+            self._dev_req = True
+            self.rt['counter'] = 'pending'
+            self.bump()                                   # the in-flight update is dropped; tracks reset
+        elif self.rt['counter'] == 'failed':
+            self.rt['counter'] = 'pending'                # a failed load may work on the other device
+        self.rec.note(dict(type='device', id=dev))
+
+    def _drop_counter(self):
+        """Worker thread, under the compute lock: release the counter (and its GPU memory) so the next update reloads it."""
+        import gc
+        self._dev_req = False
+        lc, self.lc, self._raw = self.lc, None, None
+        pool = getattr(lc, 'pool', None)                  # the counter's orientation-field thread
+        if pool is not None:
+            pool.shutdown(wait=False)
+        was = (lc.load_report.get('device') if lc is not None else None)
+        del lc
+        gc.collect()
+        if was == 'metal':
+            import torch
+            torch.mps.empty_cache()
+        self.rt['counter'] = 'pending' if self.counter_on else 'off'
+        self.rt['device'] = f'{self.device_sel} (counter not loaded yet)'
+        S.log(f'counter dropped ({was}); next update loads it on {self.device_sel}')
+
     def shutdown(self):
         """Stop everything (the source first, so a raw file gets its trailer, then the recording); returns the resource summary."""
         self.stop.set()
@@ -457,14 +509,15 @@ class Pipeline:
     def _load_models(self):
         t0 = time.time()
         import macshim
-        LC, dev = macshim.install('auto')            # BEFORE importing live_feed / live_masks
+        LC, dev = macshim.install(self.device_sel)   # BEFORE importing live_feed / live_masks
         import torch
         torch.set_num_threads(self.threads['torch'])  # the env was set in __init__; this also covers a torch imported before it
         cv2.setNumThreads(self.threads['cv2'])
         import live_feed as LF
         import live_masks as LM
         self.LC, self.LF, self.LM = LC, LF, LM
-        self.rt['device'] = dev
+        self.dev_opts = macshim.devices()
+        self.rt['device'] = f'{self.device_sel} (counter not loaded yet)'
         self.mm.gate.set()                            # macshim is installed: the loader may now build maskers (the default one included)
         S.log(f"torch device {dev}, imports {time.time() - t0:.1f} s; threads: {self.rt['threads']} (OMP {os.environ.get('OMP_NUM_THREADS')}, "
               f"KMP_BLOCKTIME {os.environ.get('KMP_BLOCKTIME', 'default')}); mask model {self.mm.desired or 'none (off)'}"
@@ -474,10 +527,16 @@ class Pipeline:
         self.rt['counter'] = 'loading'
         t0 = time.time()
         try:
-            self.lc = self.LC.LiveCounter()
+            self.lc = macshim.load_counter(self.device_sel, warm_up=True)   # metal: the warm-up compiles the GPU kernels here
+            rep = self.lc.load_report
             self.rt['counter'] = 'ready'
+            self.rt['device'] = rep['device'] + (f" (CoLSR on the GPU, {rep.get('torch', '')})" if rep['device'] == 'metal' else '')
+            self.rt['device_note'] = rep.get('device_note')
             self.rt['load_s']['counter'] = round(time.time() - t0, 1)
-            S.log(f'counter loaded in {time.time() - t0:.1f} s: {self.lc.load_report}')
+            sw = self.switch
+            if sw and sw['kind'] == 'device' and sw['active_ms'] is None:
+                sw['active_ms'] = round((time.perf_counter() - self._sw_t0) * 1000, 1)
+            S.log(f'counter loaded in {time.time() - t0:.1f} s: {rep}')
         except Exception as e:
             self.rt['counter'], self.counter_on = 'failed', False
             self.rt['error'] = f'counter load failed: {e!r}'[:300]
@@ -506,6 +565,9 @@ class Pipeline:
             if frame is None or last == (id(src), seq):
                 time.sleep(0.02); continue
             last = (id(src), seq)
+            if self._dev_req:                                        # set_device: drop the counter; it reloads on the new device
+                with self.compute:
+                    self._drop_counter()
             if self.counter_on and self.lc is None and self.rt['counter'] != 'failed':
                 with self.compute:
                     self._load_counter()
@@ -825,8 +887,11 @@ class Pipeline:
         m = self.mm.snapshot()
         cs = macshim.COUNTER_BY_ID[self.counter_sel]
         sw = self.switch
+        lr = self.lc.load_report if self.lc is not None else {}
         return dict(mask=m, counter=dict(selected=self.counter_sel, label=cs['label'], heads=list(cs['heads']),
                                          options=[dict(id=c['id'], label=c['label'], short=c['short'], heads=list(c['heads'])) for c in macshim.COUNTERS]),
+                    device=dict(selected=self.device_sel, running=lr.get('device'), note=lr.get('device_note'),
+                                warm_up_s=lr.get('warm_up_s'), options=self.dev_opts),
                     last_switch=dict(sw, ago_s=round(time.time() - sw['t'], 1)) if sw else None)
 
     def models_meta(self):
@@ -837,7 +902,8 @@ class Pipeline:
         return dict(mask=dict(id=m['active'], label=act and act['label'], res=act and act['res'], classes=act and act['classes'],
                               tau=act and act['tau'], path=act and act['path'], sha256=act and act['sha256'], load_s=act and act['load_s'],
                               selected=m['selected'], loading=m['loading'], error=m['error']),
-                    counter=dict(id=cs['id'], label=cs['label'], heads=list(cs['heads'])))
+                    counter=dict(id=cs['id'], label=cs['label'], heads=list(cs['heads']),
+                                 device=self.lc.load_report.get('device') if self.lc is not None else self.device_sel))
 
     def resources(self, n=120):
         """Latest resmon sample + the last n samples as columns + the update marks inside that window."""

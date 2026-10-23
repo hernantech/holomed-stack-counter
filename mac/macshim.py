@@ -163,12 +163,16 @@ def devices():
 APP_DEVICE = 'cpu'  # the apps' preferred device when the GPU is usable ('metal' once confirmed); `qq` keeps auto = cpu
 
 
+def app_device_name():
+    """The device the apps ask for: $HOLOMED_DEVICE if set, else APP_DEVICE. No torch import and no availability check:
+    load_counter() falls back to the cpu (with a note) where the GPU is not usable."""
+    return os.environ.get('HOLOMED_DEVICE', '').strip().lower() or APP_DEVICE
+
+
 def app_default_device():
-    """The device the apps start on: $HOLOMED_DEVICE if set, else APP_DEVICE when it can run here, else cpu."""
-    env = os.environ.get('HOLOMED_DEVICE', '').strip().lower()
-    if env:
-        return env
-    return APP_DEVICE if APP_DEVICE == 'cpu' or gpu_available()[0] else 'cpu'
+    """app_device_name(), checked: the device the apps will actually run on here."""
+    name = app_device_name()
+    return name if name == 'cpu' or gpu_available()[0] else 'cpu'
 
 
 def resolve_device(name='auto'):

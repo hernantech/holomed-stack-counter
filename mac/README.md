@@ -54,9 +54,9 @@ python mac/metal_diag.py bench --device metal --threads 6 --out t.json          
 
 Power, temperatures and ANE / media-engine activity would need `sudo powermetrics` and aren't measured.
 
-## Selecting the mask model and the counter (`mac/gui`)
+## Selecting the mask model, the counter and the device (`mac/gui`)
 
-Both GUIs have two selectors that switch at runtime, and CLI flags for the starting choice (`--mask-model ID`, `--counter ID`):
+Both GUIs have three selectors that switch at runtime, and CLI flags for the starting choice (`--mask-model ID`, `--counter ID`, `--device cpu|metal`):
 
 - **Mask model**: the segmenter whose masks are grouped into stacks. `seg7_432` (default, RF-DETR seg-medium, 7 classes, 432 px,
   conf 0.5, the frozen `RfdetrMasker`) plus whatever `deployment/top_model_serving/registry.json` lists: the class-agnostic seg-medium
@@ -66,6 +66,8 @@ Both GUIs have two selectors that switch at runtime, and CLI flags for the start
   the last 3 models (`--mask-cache`).
 - **Counter heads**: `pool_v1` (all six, default, bit-identical to before), `quinn_x3`, `quentin_last_x3`, or one of the six heads.
   All six heads always run; a selection only changes which expectations are averaged (`MacCounter.reselect` in `macshim.py`).
+- **Device** (`--device`): `cpu` (default) or `metal`, CoLSR's forward on the Apple GPU (see "Device" below). Switching reloads
+  the counter on the new device in a few seconds while the video plays on.
 
 Switching resets the tracks and the median history. A counter switch re-derives the last count at once (about 0.2 s, no model runs).
 A cached mask model is active at once; an uncached one loads on a background thread while the old one and the video keep running, then
