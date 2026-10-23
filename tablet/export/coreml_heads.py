@@ -19,6 +19,7 @@ sys.path.insert(0, HERE)
 import coreml_colsr as CC  # noqa: E402
 
 OUTS = ('logits', 'p', 'pt', 'dens', 'setsum', 'valid')
+ML = {n: 'o_' + n for n in OUTS}       # Core ML output names (an input is also called 'dens': names must differ)
 
 
 def roi_align_gs(inp, boxes, output_size=7, spatial_scale=1.0, sampling_ratio=2, aligned=True):
@@ -142,7 +143,7 @@ def cmd_export(a):
         register_logit()
         ml = ct.convert(traced, inputs=[ct.TensorType(name=k, shape=tuple(t.shape), dtype=np.float32 if t.is_floating_point() else np.int32)
                                         for k, t in zip(keys, tens)],
-                        outputs=[ct.TensorType(name=n, dtype=np.float32) for n in OUTS], convert_to='mlprogram',
+                        outputs=[ct.TensorType(name=ML[n], dtype=np.float32) for n in OUTS], convert_to='mlprogram',
                         compute_precision=ct.precision.FLOAT32, minimum_deployment_target=ct.target.iOS17,
                         compute_units=ct.ComputeUnit.CPU_ONLY)
         pkg = os.path.join(out, f'{name}.mlpackage')
@@ -182,7 +183,7 @@ class CoreMLHead:
             v = b[k]
             feeds[k] = (v.float() if (v.dtype == torch.bool or v.is_floating_point()) else v.to(torch.int32)).numpy()
         o = self.ml.predict(feeds)
-        t = {n: torch.from_numpy(np.asarray(o[n], np.float32)) for n in OUTS}
+        t = {n: torch.from_numpy(np.asarray(o[ML[n]], np.float32)) for n in OUTS}
         return dict(logits=t['logits'], p=t['p'], layers=[dict(pt=t['pt'])], dens=t['dens'], setsum=t['setsum'], valid=t['valid'] > 0.5)
 
 
@@ -203,9 +204,9 @@ def cmd_check(a):
             t0 = time.perf_counter()
             o = ml.predict(feeds)
             dt = time.perf_counter() - t0
-            d = {n: float(np.abs(np.asarray(o[n], np.float64) - z[f'out_{n}']).max()) for n in OUTS}
+            d = {n: float(np.abs(np.asarray(o[ML[n]], np.float64) - z[f'out_{n}']).max()) for n in OUTS}
             e_t, top_t = expect_of(z['out_logits'])
-            e_c, top_c = expect_of(np.asarray(o['logits'], np.float32))
+            e_c, top_c = expect_of(np.asarray(o[ML['logits']], np.float32))
             res[unit][name] = dict(e_torch=e_t, e_coreml=e_c, d_e=round(e_c - e_t, 5), top3_same=top_t == top_c, ms=round(dt * 1000, 1), max_abs=d)
             print(unit, name, 'e %.4f -> %.4f' % (e_t, e_c), 'top3 same', top_t == top_c, '%.1f ms' % (dt * 1000),
                   {k: '%.1e' % v for k, v in d.items()}, flush=True)
