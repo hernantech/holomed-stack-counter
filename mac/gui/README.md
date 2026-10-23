@@ -47,6 +47,87 @@ Two front ends on one backend (`pipeline.py`, `sources.py`): a **Qt/QML desktop 
   style is used because the native macOS style ignores custom colours). Closing the window or Ctrl-C quits cleanly in about
   a second: ffmpeg killed, the forwards it added cancelled, resource summary printed.
 
+### Recording
+
+**Record** in the header (or Ctrl+R, or the button on the **Record** tab) records the current source into one folder,
+`<data root>/out/recordings/<stamp>_<source>/`; a red dot with the running time and the file sizes shows while it runs, and
+**Show in Finder** on the Record tab opens the folder. Three outputs, chosen on the Record tab (changes apply to the next
+recording):
+
+- **Camera stream** `raw.mp4` (on by default; `--no-record-raw`): the 4K HEVC stream exactly as the camera sends it, copied
+  (`-c copy`, no decode, no encode) by the *same* ffmpeg that decodes it for the app: one RTSP session with two outputs, so
+  decoded frame *i* of that ffmpeg is frame *i* of the raw file and every label refers to a frame that exists in it. ffmpeg
+  cannot add an output while running, so starting or stopping the copy restarts it: the video pauses for the reconnect (the
+  hitch is logged and shown on the tab, about 1-2 s on the tunnel). An unplanned reconnect while recording continues into
+  `raw_2.mp4` and so on (a `raw` line in the labels for each part). Fragmented MP4 with the `hvc1` tag, so it plays in
+  QuickTime and survives a kill. For a video file or a frames folder the input itself is the raw: nothing is copied.
+- **Labels** `labels.jsonl` (always): a `start` line (source, rate, models, toggles, what the files are); one `update` line
+  per counter / mask update with `ref` = the source frame it was computed on (`index` in the raw file / the input, `part`,
+  `epoch` for a looping file, `seq`, `wall`), `applied` = the frame on screen when it took effect, `wall`, `counter`,
+  `mask_model`, `counter_heads`, `n_inst`, `classes`, `t_ms`; per stack `track`, `shown`, `pool`, `count_raw`, `rings`,
+  `occluded` / `warmup` / `rebaseline` / `skipped`, `roi`, `area`, `heads`, the outline as `polys` (`cv2.findContours` +
+  `approxPolyDP` 1.5 px, 1080p coordinates) and `viz` (CoLSR `boxes` with scores, the heads' `points` with p and slot, the
+  `density` map downsampled to 32x32 with its sum preserved); every instance's `name`, `score`, `class_id`, `xyxy`,
+  `polys`; `raw` lines (part, file, wall, restart hitch), `gap` lines and an `end` line with the counts. When the labelled
+  video is on, each update also carries `video.t` / `video.frame`, the second and frame it appears from in `labelled.mp4`.
+- **Labelled video** `labelled.mp4` (off by default; `--record-video`, `--record-res 1080p|720p|540p`, `--record-fps
+  source|24|30`): every frame the source decodes with the latest overlay composited on it (outlines, count and instrument
+  tags burnt in), H.264 at 8 / 4 / 2.5 Mbit/s. The source's decoder thread hands each frame to the recorder's thread
+  (`recorder.py`), which composites, labels, resizes and encodes it; nothing depends on the window's display rate or on the
+  counter, whose result only changes when an update finishes (about 7 s with seg7 + pool v1 on CPU, longer with the 864 /
+  1296 px models; every frame in between reuses the latest layer). Constant frame rate: the source's own (the cameras send
+  20 fps; a file's fps) or 24 / 30, which repeat frames; a frame's arrival time picks its slot (sequential while the source
+  keeps its rate, so no judder); a stall holds the last frame (up to 5 s, longer stalls are cut and noted); if the encoder
+  ever fell behind, the queue (3 frames) drops the oldest. The tab shows frames / repeated / dropped and the recorder
+  thread's cost per frame.
+
+**Rendering offline.** `mac/gui/render_labels.py` makes the labelled video from the raw and the labels at any time, size,
+rate or layer set, with the same drawing code as the live window (`overlay_draw.py`):
+
+```bash
+python mac/gui/render_labels.py out/recordings/<rec>/raw.mp4 out/recordings/<rec>/labels.jsonl -o review.mp4 \
+    --res 720p --fps 30 --layers outlines,counts,boxes,points,instances,heatmap --align shown
+python mac/gui/render_labels.py clip.mp4 out/recordings/<rec>/labels.jsonl -o review.mp4      # a file recording: its input is the raw
+```
+
+`--align shown` applies each update from the frame that was on screen when it took effect (what the window showed);
+`computed` from the frame it was computed on, about an update's duration earlier. The raw is decoded with the live app's
+ffmpeg filter (VideoToolbox, area scale to 1080p), so a render matches a live `labelled.mp4` of the same recording up to
+H.264 noise and a frame of alignment (measured: see the lead report). Also `--part N` for a reconnected camera recording,
+`--epoch N` for a looping file, `--start` / `--duration`, `--minp`.
+
+Robustness: a source switch ends the folder and starts a new one for the new source (same settings); quitting finalizes
+the files (the camera's ffmpeg is stopped gracefully, so raw.mp4 gets its trailer; a labelled video's ffmpeg sees the end of
+its pipe). If the app is killed mid-recording (`kill -9`, crash), the camera ffmpeg ends on its broken pipe and the
+fragmented raw.mp4 keeps everything up to its last fragment, the labelled video's ffmpeg finalizes on EOF, and labels.jsonl
+holds every line written (no `end` line). Errors (no ffmpeg, disk under 500 MB free, encoder exit, disk nearly full) show
+in the footer toast and on the Record tab; nothing is ever written inside the app bundle. `--record` starts recording at
+launch (with `--quit-after S` for unattended captures). `--selftest` records 2 s of synthetic frames with labels per
+encoder (and one 15 -> 30 fps run) and checks the files.
+
+**Encoder.** The labelled video uses the system `ffmpeg` with Apple's hardware H.264 (`h264_videotoolbox`; the one on the
+PATH, `/opt/homebrew/bin` included in the packaged app), fed `yuv420p` down a pipe (one `cv2.cvtColor` here, half the bytes,
+no swscale in ffmpeg). Without ffmpeg, cv2's AVFoundation writer (`--record-backend cv2`, also hardware, but no bitrate
+control and the file is only finalized by a clean stop); a camera cannot be copied without ffmpeg (it is the decoder too).
+Measured 2026-10-23 at 1080p30 on real tray frames (300 frames, anaconda ffmpeg 6.1.1; Homebrew 8.1.1 within 1-2 points),
+cost per frame on the feeding thread and CPU of one core:
+
+| encoder | feed ms/frame | encoder CPU | notes |
+|---|---|---|---|
+| ffmpeg `h264_videotoolbox` <- bgr24 | 4.3 | 17 % (swscale in ffmpeg) | |
+| ffmpeg `h264_videotoolbox` <- yuv420p (used) | 1.6 convert + 2.2 write | 7 % | python side 14 % incl. the convert |
+| ffmpeg `h264_videotoolbox` <- nv12 | 2.6 + 1.8 | 5 % | the extra interleave costs what it saves |
+| ffmpeg `hevc_videotoolbox` <- bgr24 / yuv420p | 4.6 / 5.5 | 13 / 9 % | same size at the same bitrate; H.264 plays everywhere |
+| PyAV 15.1 `h264_videotoolbox` (wheel has VideoToolbox) | 6.5 | 25 % in-process | +35 MB dependency; not adopted |
+| cv2 `VideoWriter` AVFoundation `avc1` (fallback) | 3.5 | 20 % in-process | hardware (libx264 software: 87 %); 18.6 MB vs 10.3 MB per 10 s, no bitrate control |
+| camera stream `-c copy` (one ffmpeg, second output) | 0 | about 1 % | no decode, no encode |
+
+App-level, counter on, 1080p file source at 20 fps, 100 s each (the app's own resource monitor, process tree with ffmpeg;
+the machine was loaded, load 8-10): recording off 630 % CPU, 13.7 fps shown, 6.8 s per update; labelled video 1080p at the
+source rate 651 % (+0.2 core), 1080p at 30 fps 652 %, 720p 673 %, 540p 661 %, with the display rate (13.6-13.7 fps) and the
+update time (6.6-7.0 s, run-to-run noise) unchanged and 0 dropped frames; recorder thread 15-30 ms per frame.
+
+
 ## Web app (still has JavaScript: index.html)
 
 A local web page: live feed from one of the two PTZ cameras on the AGX's site LAN (or a local video / frames folder),
@@ -119,6 +200,15 @@ result says which models made it) and in the snapshot json (`models`, and `updat
 curl -s -X POST localhost:8765/api/select -H 'Content-Type: application/json' -d '{"mask":"t1s_all"}'
 curl -s -X POST localhost:8765/api/select -H 'Content-Type: application/json' -d '{"counter":"quinn_x3"}'   # either or both
 curl -s localhost:8765/api/models
+```
+
+Recording works the same in the web app (header: Record / Stop, resolution, overlay view / camera stream; status next to them)
+and through its API; the recorder's status is `recording` in `/api/state`:
+
+```bash
+curl -s -X POST localhost:8765/api/record -H 'Content-Type: application/json' -d '{"res":"720p","overlay":true,"raw":false}'   # settings
+curl -s -X POST localhost:8765/api/record -H 'Content-Type: application/json' -d '{"on":true}'    # start (or both in one call)
+curl -s -X POST localhost:8765/api/record -H 'Content-Type: application/json' -d '{"on":false}'   # stop: returns the files
 ```
 
 ## What it does

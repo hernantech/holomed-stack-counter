@@ -4,6 +4,7 @@ The worker is live_feed.main's loop (RF-DETR masks -> stack_components -> match 
 overlay) run on the newest frame of the current source, on its own thread; the video never waits for it. The overlay is
 drawn by live_feed.overlay once per result onto a flat background (a "layer") and composited on every live frame.
 """
+import itertools
 import json
 import os
 import sys
@@ -13,7 +14,10 @@ import time
 import cv2
 import numpy as np
 
+import overlay_draw as OD
+import recorder as REC
 import sources as S
+from overlay_draw import BG, BOX_HI, BOX_LO, BOX_T, HEAT_ALPHA, HEAT_LO, PALETTE, QUENTIN, QUINN, RING_T  # noqa: F401  (drawing constants)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAC = os.path.dirname(HERE)
@@ -23,11 +27,6 @@ for _p in (HERE, MAC):
 import macshim  # noqa: E402  (paths + the counter table; the heavy install() happens in the worker)
 import modelzoo  # noqa: E402
 OUT = os.path.join(macshim.OUT, 'gui')     # deployment/out/gui in a checkout; <data root>/out/gui in the packaged app
-BG = 1                       # layer background value (any pixel != BG is overlay)
-PALETTE = [(255, 150, 40), (200, 210, 110), (230, 110, 170), (150, 220, 150), (255, 200, 150), (170, 170, 170), (200, 120, 80), (180, 230, 200)]
-QUINN, QUENTIN = (0, 140, 255), (255, 0, 255)      # BGR: orange / magenta point colours (the instance palette stays cool)
-BOX_HI, BOX_LO, RING_T, BOX_T = (255, 255, 0), (110, 110, 110), 0.40, 0.26   # CoLSR boxes: cyan = ring (> 0.40), grey = 0.26..0.40
-HEAT_ALPHA, HEAT_LO = 0.45, 0.06                   # density heatmap: blend weight, and the normalised floor it fades in above
 
 
 def clean(o):
@@ -57,20 +56,8 @@ def put_segs(im, org, segs, scale=0.7):
 
 
 def heat_patch(v):
-    """viz density (96x96, sums to ~ the count) -> (x0, y0, x1, y1, colormapped bgr, alpha) over the ROI square, clipped to the frame."""
-    x0, y0, x1, y1 = v['roi']
-    ix, iy, w, h = int(round(x0)), int(round(y0)), int(round(x1 - x0)), int(round(y1 - y0))
-    if w < 2 or h < 2:
-        return None
-    big = cv2.resize(np.clip(v['density'], 0, None), (w, h), interpolation=cv2.INTER_LINEAR)
-    n = np.clip(big / max(float(big.max()), 1e-6), 0, 1)
-    cm = cv2.applyColorMap((n * 255).astype(np.uint8), cv2.COLORMAP_INFERNO)
-    alpha = (HEAT_ALPHA * np.clip((n - HEAT_LO) / 0.12, 0, 1)).astype(np.float32)   # soft edge above the floor
-    cx0, cy0, cx1, cy1 = max(0, ix), max(0, iy), min(S.W, ix + w), min(S.H, iy + h)
-    if cx1 <= cx0 or cy1 <= cy0:
-        return None
-    sl = (slice(cy0 - iy, cy1 - iy), slice(cx0 - ix, cx1 - ix))
-    return cx0, cy0, cx1, cy1, cm[sl], alpha[sl][..., None]
+    """viz density (96x96, sums to ~ the count) -> the blend patch over its ROI square (overlay_draw.heat_patch)."""
+    return OD.heat_patch(v, S.W, S.H)
 
 
 def summarize_viz(track, v):
@@ -83,14 +70,18 @@ def summarize_viz(track, v):
 
 class Result:
     """One counter/mask update, tied to the source generation it was computed in."""
+    _ids = itertools.count(1)
 
     def __init__(self, gen, line, recs, head, inst_c, src_label, frame_seq, viz):
         self.gen, self.line, self.recs, self.head, self.inst_c = gen, line, recs, head, inst_c
+        self.uid = next(Result._ids)                                # the recorder's sidecar logs each new result once
         self.stack_tags = []                                        # clean overlay: [dict(x, y, text, kind, color)] in 0..1 coords
         self.src_label, self.frame_seq, self.t = src_label, frame_seq, time.monotonic()
         self.viz = viz                                              # [(track id, the counter's viz dict)]
         self.vsum = [summarize_viz(t, v) for t, v in viz]
         self.heat = [h for h in (heat_patch(v) for _, v in viz) if h]
+        self.stack_cs = [cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0] for _, m in recs]   # outlines, per stack
+        self.src_ref, self.applied_ref = None, None                 # the source frame it was computed on / shown from (labels)
         self.layers, self.lock = {}, threading.Lock()               # toggle key -> (layer bgr, bool mask), built lazily
 
 
@@ -112,6 +103,14 @@ def add_args(ap):
     ap.add_argument('--count-period', type=float, default=0.0, help='min seconds between counter updates (0 = back to back, freshest overlay)')
     ap.add_argument('--torch-threads', type=int, default=6, help='CPU threads for the counter (the Mac has 10 cores)')
     ap.add_argument('--cv-threads', type=int, default=3)
+    ap.add_argument('--no-record-raw', dest='record_raw', action='store_false',
+                    help='do not copy the camera stream (raw.mp4) while recording; labels are always written')
+    ap.add_argument('--record-video', action='store_true', help='also burn the overlay into labelled.mp4 while recording')
+    ap.add_argument('--record-res', default=REC.DEFAULT_RES, choices=list(REC.RES), help='resolution of the labelled video')
+    ap.add_argument('--record-fps', default=REC.DEFAULT_FPS, choices=list(REC.FPS_MODES),
+                    help="frame rate of the labelled video: the source's own (camera 20, a file's fps), or 24 / 30 (frames repeated)")
+    ap.add_argument('--record-backend', default='auto', choices=list(REC.BACKENDS),
+                    help='labelled-video encoder: ffmpeg (h264_videotoolbox, fragmented mp4) or cv2 (AVFoundation); auto = ffmpeg if found')
     ap.set_defaults(clean_overlay=False)       # the Qt app sets it: outlines only on the video, labels drawn by Qt
 
 
@@ -147,6 +146,9 @@ class Pipeline:
         self.last_snapshot = None
         self.LF = self.LM = self.lc = None
         os.makedirs(OUT, exist_ok=True)
+        self.rec = REC.Recorder(os.path.join(macshim.OUT, 'recordings'), ffmpeg=S.FFMPEG, backend=a.record_backend, log=S.log, jsonable=clean)
+        self.rec.configure(res=a.record_res, fps=a.record_fps, raw=a.record_raw, video=a.record_video)
+        self.n_pub, self.t_pub0, self.upd_ms = 0, None, []      # run totals for the exit summary: frames shown, update times
         self.marks = []                     # [t_start, t_end | None, counter?] of each update, in resmon time (s since monitor start)
         self.mon = None
         try:
@@ -182,16 +184,53 @@ class Pipeline:
                 elif kind == 'file':
                     new = S.FileSource(path)
                 elif kind == 'none':
+                    self.rec.stop('no source')
                     return
                 else:
                     raise ValueError(kind)
+                new.on_frame = self.rec.push                  # every decoded frame goes to the recorder (a queue append)
                 self.src = new.start()
             except Exception as e:
                 S.log(f'switch to {kind} {path or ""} failed: {e!r}')
                 self.rt['error'] = f'source {kind}: {e}'
+                self.rec.stop(f'source {kind} failed')
                 return
             self.rt['error'] = None
             S.log(f'source -> {new.label}')
+            if self.rec.on:                                   # a recording follows the source: a new file per source
+                self.rec.stop('source switched')
+                try:
+                    self._rec_start()
+                except REC.RecordError as e:
+                    S.log(f'recording not restarted on the new source: {e}')
+
+    # ------------------------------------------------------------------ recording
+    def _current_result(self):
+        r = self.result
+        return r if r is not None and r.gen == self.gen else None
+
+    def _rec_start(self):
+        src = self.src
+        if src is None:
+            raise REC.RecordError('no source to record')
+        self.rec.start(src, kind=self.src_kind, compose=self.compose, tags=self.tags, result=self._current_result,
+                       meta=dict(models=self.models_meta(), toggles=dict(counter=self.counter_on, masks=self.masks_on, overlay=self.overlay_on,
+                                 instances=self.inst_on, boxes=self.boxes_on, points=self.points_on, heat=self.heat_on, minp=self.minp)))
+        r = self._current_result()
+        if r is not None:
+            self.rec.on_result(r)                             # the result already on screen is the recording's first label
+
+    def record(self, on):
+        """Start / stop recording the current source. Raises RecordError (a message for the UI) when it cannot start."""
+        if on and not self.rec.on:
+            self._rec_start()
+        elif not on and self.rec.on:
+            self.rec.stop('stopped')
+        return self.rec.status()
+
+    def record_config(self, res=None, fps=None, raw=None, video=None):
+        """Settings for the next recording (a running one keeps its own). Raises ValueError on a bad value."""
+        self.rec.configure(res=res, fps=fps, raw=raw, video=video)
 
     def toggle(self, counter=None, masks=None, overlay=None, instances=None, boxes=None, points=None, heat=None, minp=None):
         if counter is not None and bool(counter) != self.counter_on:
@@ -261,10 +300,15 @@ class Pipeline:
             self.switch = dict(kind='counter', id=cid, call_ms=ms, active_ms=ms, t=time.time())
 
     def shutdown(self):
-        """Stop everything; returns the resource summary (or None)."""
+        """Stop everything (the source first, so a raw file gets its trailer, then the recording); returns the resource summary."""
         self.stop.set()
         if self.src:
             self.src.close()
+        self.rec.stop('app closed')
+        if self.t_pub0 is not None and self.n_pub > 1:
+            S.log(f'run: {self.n_pub} frames shown in {time.monotonic() - self.t_pub0:.0f} s = {self.n_pub / (time.monotonic() - self.t_pub0):.1f} fps; '
+                  f'{len(self.upd_ms)} updates, mean {np.mean(self.upd_ms) if self.upd_ms else 0:.0f} ms'
+                  + (f'; source {self.src.fps:.1f} fps at exit' if self.src else ''))
         return self.mon.stop() if self.mon else None
 
     # ------------------------------------------------------------------ models
@@ -442,15 +486,19 @@ class Pipeline:
         r = Result(gen, line, recs, head, inst_c, src_label, seq, vizs)
         for rec, c in recs:                                  # a count tag per counted stack (drawn by the Qt front end)
             if not rec.get('skipped') and counter:
-                x, y, w, h = cv2.boundingRect(c)
-                r.stack_tags.append(dict(x=x / S.W, y=y / S.H, text='?' if rec['shown'] is None else str(rec['shown']), kind='count',
-                                         color='#e5736a' if rec['occluded'] else '#3fb6a8'))
+                r.stack_tags.append(OD.count_tag(rec['shown'], rec['occluded'], cv2.boundingRect(c), S.W, S.H))
         self.layer_for(r, self.layer_key())                  # pre-build the layer the page is showing
         if gen != self.gen:
             return                                       # source/toggle changed while this update ran: drop it
+        src = self.src
+        if src is not None:
+            r.src_ref, r.applied_ref = src.ref_of(seq), src.ref_of(src.seq)
         self.result = r
+        if self.rec.on:
+            self.rec.on_result(r)                        # one labels record per update (serialised on the recorder's thread)
         if count_rate:
             self.n_updates += 1
+            self.upd_ms.append(tm['total'] * 1000)
             if self.n_updates <= 3 or self.n_updates % 10 == 0:
                 S.log(f"update {self.n_updates} {tag} {len(inst)} inst, " +
                       ' | '.join(f"#{x['track']} {x['pool']:.2f}->{x['shown']}{' OCC' if x['occluded'] else ''}"
@@ -466,37 +514,28 @@ class Pipeline:
             return r.layers[key]
 
     def _build_layer(self, r, inst, boxes, points, minp):
-        """Everything drawn with 'copy where not BG': instance outlines, CoLSR boxes, instance points, then live_feed.overlay."""
-        base = np.full((S.H, S.W, 3), BG, np.uint8)
+        """Everything drawn with 'copy where not BG' (overlay_draw, shared with render_labels.py): instance outlines, CoLSR
+        boxes, instance points, then the stack outlines (clean overlay, Qt) or live_feed.overlay with its text (web)."""
+        base = OD.new_layer(S.W, S.H)
+        clean = self.a.clean_overlay
         if inst:
-            for name, score, cid, (x0, y0, x1, y1), cs in r.inst_c:
-                col = PALETTE[cid % len(PALETTE)]
-                cv2.drawContours(base, cs, -1, col, 2)
-                if not self.a.clean_overlay:
+            OD.draw_instances(base, [(cid, cs) for _name, _score, cid, _xyxy, cs in r.inst_c])
+            if not clean:
+                for name, score, cid, (x0, y0, x1, y1), cs in r.inst_c:
                     lab = f'{name} {score:.2f}'
                     org = (max(2, x0), max(14, y0 - 4))
                     cv2.putText(base, lab, org, cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
-                    cv2.putText(base, lab, org, cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1, cv2.LINE_AA)
+                    cv2.putText(base, lab, org, cv2.FONT_HERSHEY_SIMPLEX, 0.5, PALETTE[cid % len(PALETTE)], 1, cv2.LINE_AA)
         if boxes:
-            for _, v in r.viz:
-                for x0, y0, x1, y1, sc in sorted(v['boxes'], key=lambda b: b[4]):   # strong boxes on top
-                    hi = sc > RING_T
-                    p0, p1 = (int(round(x0)), int(round(y0))), (int(round(x1)), int(round(y1)))
-                    cv2.rectangle(base, p0, p1, BOX_HI if hi else BOX_LO, 2 if hi else 1, cv2.LINE_AA)
-                    if not self.a.clean_overlay:
-                        put_segs(base, (p0[0], max(12, p0[1] - 4)), [(f'{sc:.2f}', BOX_HI if hi else BOX_LO)], 0.4)
+            OD.draw_boxes(base, r.viz)
+            if not clean:
+                for _, v in r.viz:
+                    for x0, y0, x1, y1, sc in sorted(v['boxes'], key=lambda b: b[4]):
+                        hi = sc > RING_T
+                        put_segs(base, (int(round(x0)), max(12, int(round(y0)) - 4)), [(f'{sc:.2f}', BOX_HI if hi else BOX_LO)], 0.4)
         if points:
-            for tr, v in r.viz:
-                pts = sorted(((p, x, y, slot, h['head'].startswith('quinn')) for h in v['points'] for x, y, p, slot in h['pts'] if p >= minp))
-                for p, x, y, slot, quinn in pts:                      # low p first, so the confident points sit on top
-                    col, c, rad = (QUINN if quinn else QUENTIN), (int(round(x)), int(round(y))), int(round(3 + 8 * p))
-                    if slot == 0:                                     # CoLSR query: filled
-                        cv2.circle(base, c, rad, col, -1, cv2.LINE_AA)
-                        cv2.circle(base, c, rad, (0, 0, 0), 1, cv2.LINE_AA)
-                    else:                                             # recovery slot: hollow, with a dark halo
-                        cv2.circle(base, c, rad, (0, 0, 0), 4, cv2.LINE_AA)
-                        cv2.circle(base, c, rad, col, 2, cv2.LINE_AA)
-            for (tr, v), sm in zip(r.viz, r.vsum) if not self.a.clean_overlay else ():
+            OD.draw_points(base, r.viz, minp)
+            for (tr, v), sm in zip(r.viz, r.vsum) if not clean else ():
                 x0, y0, x1, y1 = v['roi']
                 org = (int(min(max(5, x0), S.W - 620)), int(max(60, y0 - 10)) + 78)   # right under the stack's label (live_feed.overlay)
                 fam = [(f'{n} {sm[k]:.1f}', c) for n, k, c in (('quinn', 'set_quinn', QUINN), ('quentin', 'set_quentin', QUENTIN)) if sm[k] is not None]
@@ -504,17 +543,13 @@ class Pipeline:
                 for i, f_ in enumerate(fam):
                     segs += ([(' / ', (255, 255, 255))] if i else []) + [f_]
                 put_segs(base, org, segs + [(f"   dens {sm['dens_sum']:.1f}", (255, 255, 255))])
-        if self.a.clean_overlay:                                        # outlines only; text is drawn by the Qt front end
-            for rec, m in r.recs:
-                cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                if rec.get('skipped'):
-                    cv2.drawContours(base, cs, -1, (118, 112, 106), 1, cv2.LINE_AA)
-                else:
-                    cv2.drawContours(base, cs, -1, (106, 115, 229) if rec['occluded'] else (168, 182, 63), 3, cv2.LINE_AA)
+        if clean:                                                       # outlines only; text is drawn by the Qt front end
+            OD.draw_stacks(base, [('skipped' if rec.get('skipped') else 'occluded' if rec['occluded'] else 'ok', cs)
+                                  for (rec, _m), cs in zip(r.recs, r.stack_cs)])
             layer = base
         else:
             layer = self.LF.overlay(base, r.recs, r.head)
-        return layer, (layer != BG).any(2)
+        return layer, OD.layer_mask(layer)
 
     # ------------------------------------------------------------------ compositing / publishing
     def compose(self, frame):
@@ -524,10 +559,9 @@ class Pipeline:
             return frame, r
         out = frame.copy()
         if self.heat_on:
-            for x0, y0, x1, y1, hbgr, alpha in r.heat:
-                out[y0:y1, x0:x1] = (out[y0:y1, x0:x1] * (1 - alpha) + hbgr * alpha).astype(np.uint8)
+            OD.blend_heat(out, r.heat)
         layer, m = self.layer_for(r, self.layer_key())
-        np.copyto(out, layer, where=m[..., None])
+        OD.apply_layer(out, layer, m)
         if self.a.clean_overlay:                                       # the age is shown by the front end
             return out, r
         age = time.monotonic() - r.t
@@ -542,10 +576,8 @@ class Pipeline:
         if not self.a.clean_overlay or r is None or r.gen != self.gen or not self.overlay_on or not self.masks_on:
             return []
         out = []
-        if self.inst_on:
-            under = lambda x, y: any(t['x'] - 0.02 <= x <= t['x'] + 0.08 and t['y'] - 0.09 <= y <= t['y'] + 0.02 for t in r.stack_tags)
-            out = [dict(x=x0 / S.W, y=y0 / S.H, text=name.replace('_', ' '), kind='instance', color='#cfd2d6')
-                   for name, _score, _cid, (x0, y0, _x1, _y1), _cs in r.inst_c if not under(x0 / S.W, y0 / S.H)]   # keep count tags clear
+        if self.inst_on:                                     # instrument names, kept clear of the count tags
+            out = OD.instance_tags([(name, xyxy) for name, _score, _cid, xyxy, _cs in r.inst_c], r.stack_tags, S.W, S.H)
         return out + r.stack_tags
 
     def _placeholder(self, text):
@@ -568,14 +600,19 @@ class Pipeline:
             if key == last:
                 time.sleep(0.005 if frame is not None else 0.2); continue
             last = key
+            tags = ()
             if frame is None:
                 im = self._placeholder(msg)
             else:
                 im, _ = self.compose(frame)
+                tags = self.tags()
+                if self.t_pub0 is None:
+                    self.t_pub0 = time.monotonic()
+                self.n_pub += 1
                 if im.shape[1] != self.a.stream_w:
                     im = cv2.resize(im, (self.a.stream_w, self.a.stream_w * S.H // S.W), interpolation=cv2.INTER_AREA)
             if self.frame_cb is not None:
-                self.frame_cb(im, self.tags())
+                self.frame_cb(im, tags)
                 ok = True
             else:
                 ok, buf = cv2.imencode('.jpg', im, [cv2.IMWRITE_JPEG_QUALITY, 80])
@@ -607,7 +644,10 @@ class Pipeline:
                   toggles=dict(counter=self.counter_on, masks=self.masks_on, overlay=self.overlay_on, instances=self.inst_on,
                                boxes=self.boxes_on, points=self.points_on, heat=self.heat_on, minp=self.minp),
                   runtime=self.rt, stream_fps=round(sfps, 1), updates=self.n_updates, result=None,
-                  models=self.models_state(), last_snapshot=self.last_snapshot)
+                  models=self.models_state(), last_snapshot=self.last_snapshot,
+                  recording=dict(self.rec.status(), raw_possible=self.src_kind in S.CAMS,
+                                 src_fps=(src.nominal_fps or src.fps) if src else None,
+                                 restart_gap_s=getattr(src, 'restart_gap_s', None) if src else None))
         if r is not None and r.gen == self.gen:
             L = r.line
             st['result'] = dict(age_s=round(time.monotonic() - r.t, 1), frame=L['frame'], counter=L['counter'], n_inst=L['n_inst'],

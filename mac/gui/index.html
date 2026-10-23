@@ -73,6 +73,14 @@
     <span id="mstat" class="mono"></span>
   </div>
   <div class="grp"><button id="snap">Snapshot</button></div>
+  <div class="grp" title="record: the camera stream as it comes (raw.mp4), the count updates as data (labels.jsonl, always) and, optionally, the overlay burnt in (labelled.mp4); one folder per recording in out/recordings/">
+    <button id="rec">Record</button>
+    <label class="tg"><input type="checkbox" id="rec_raw"> raw</label>
+    <label class="tg"><input type="checkbox" id="rec_video"> labelled video</label>
+    <select id="rec_res"><option>1080p</option><option>720p</option><option>540p</option></select>
+    <select id="rec_fps" title="labelled video frame rate: the source's own, or 24 / 30 (frames repeated)"><option value="source">source fps</option><option>24</option><option>30</option></select>
+    <span id="rec_st" class="mono"></span>
+  </div>
   <span id="toast"></span>
 </header>
 <main>
@@ -132,6 +140,29 @@ $('#snap').onclick = () => post('/api/snapshot', {}).then(j => {
   $('#toast').innerHTML = j.error ? `<span class="bad">${j.error}</span>` : `saved ${j.dir}/${j.name}_* · <a href="/out/${j.name}_overlay.jpg" target="_blank">view</a>`;
 });
 function flash(j) { $('#toast').innerHTML = j.error ? `<span class="bad">${j.error}</span>` : ''; }
+let recOn = false;
+$('#rec').onclick = () => post('/api/record', {on: !recOn}).then(flash);
+$('#rec_res').onchange = e => post('/api/record', {res: e.target.value}).then(flash);
+$('#rec_fps').onchange = e => post('/api/record', {fps: e.target.value}).then(flash);
+$('#rec_raw').onchange = e => post('/api/record', {raw: e.target.checked}).then(flash);
+$('#rec_video').onchange = e => post('/api/record', {video: e.target.checked}).then(flash);
+const mb = b => b >= 2 ** 30 ? (b / 2 ** 30).toFixed(2) + ' GB' : Math.round((b || 0) / 2 ** 20) + ' MB';
+const mmss = s => { s = Math.round(s || 0); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+function recording(R) {
+  if (!R) return;
+  recOn = !!R.on;
+  $('#rec').textContent = recOn ? 'Stop' : 'Record';
+  $('#rec').classList.toggle('on', recOn);
+  if (document.activeElement !== $('#rec_res')) $('#rec_res').value = R.res;
+  if (document.activeElement !== $('#rec_fps')) $('#rec_fps').value = String(R.fps_mode);
+  $('#rec_fps').options[0].text = R.src_fps ? `source (${R.src_fps} fps)` : 'source fps';
+  $('#rec_raw').checked = !!R.raw; $('#rec_video').checked = !!R.video;
+  const L = R.last, sz = R.sizes || {};
+  const sizes = ['raw', 'video', 'labels'].filter(k => k in sz).map(k => `${k} ${mb(sz[k])}`).join(' · ');
+  $('#rec_st').innerHTML = recOn ? `<span class="bad">●</span> ${mmss(R.elapsed_s)} · ${sizes} · ${R.labels} labels` + (R.res ? ` · video ${R.frames} frames at ${R.fps} fps` : '')
+    + (R.raw_wanted && R.raw_error ? ` <span class="warn">camera stream reconnected</span>` : '')
+    : (R.error ? `<span class="bad">${esc(R.error).slice(0, 100)}</span>` : (L ? `last: ${esc(L.dir.split('/').pop())} ${mmss(L.elapsed_s)} ${mb(L.bytes)}` : ''));
+}
 const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let pickedAt = {mask:0, counter:0};
 $('#sel_mask').onchange = e => { pickedAt.mask = Date.now(); post('/api/select', {mask:e.target.value}).then(flash); };
@@ -232,6 +263,7 @@ async function poll() {
       $('#stacks tbody').innerHTML = ''; $('#s_cls').textContent = ''; $('#s_viz').innerHTML = '';
     }
     models(s.models);
+    recording(s.recording);
     resources(s.resources);
     const rt = s.runtime;
     kv($('#s_rt'), [['device', rt.device || '-'], ['rf-detr', rt.masker, rt.masker.startsWith('ready') ? 'ok' : (rt.masker === 'failed' ? 'bad' : 'warn')],

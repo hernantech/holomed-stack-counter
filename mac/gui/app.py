@@ -23,6 +23,7 @@ os.environ.setdefault('PYTHONNOUSERSITE', '1')
 from flask import Flask, Response, jsonify, request, send_from_directory  # noqa: E402
 
 import pipeline as P  # noqa: E402
+import recorder as REC  # noqa: E402
 import sources as S  # noqa: E402
 
 
@@ -90,6 +91,20 @@ def make_app(pl):
             return jsonify(pl.snapshot())
         except Exception as e:
             return jsonify(error=str(e)), 400
+
+    @app.post('/api/record')
+    def record():
+        """{on: bool, raw: bool, video: bool, res: '1080p'|'720p'|'540p', fps: 'source'|'24'|'30'}: any subset. Settings apply
+        to the next recording (labels are always written); `on` starts / stops one for the current source. Returns the
+        recorder's status (also in /api/state as `recording`)."""
+        j = request.get_json(force=True)
+        try:
+            pl.record_config(**{k: j[k] for k in ('res', 'fps', 'raw', 'video') if k in j})
+            if 'on' in j:
+                pl.record(bool(j['on']))
+        except (ValueError, REC.RecordError) as e:
+            return jsonify(error=str(e), recording=pl.rec.status()), 400
+        return jsonify(ok=True, recording=pl.rec.status())
 
     @app.get('/out/<path:name>')
     def out(name):

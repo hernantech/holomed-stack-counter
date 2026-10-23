@@ -29,6 +29,7 @@ ApplicationWindow {
     }
 
     Shortcut { objectName: "scSnap"; sequence: "Ctrl+S" }
+    Shortcut { objectName: "scRec"; sequence: "Ctrl+R" }
     Shortcut { objectName: "scCam1"; sequence: "Ctrl+1" }
     Shortcut { objectName: "scCam2"; sequence: "Ctrl+2" }
 
@@ -81,6 +82,9 @@ ApplicationWindow {
             Item { Layout.preferredWidth: 6 }
             Toggle { objectName: "tgCounter"; text: "Counter" }
             Btn { objectName: "btnSnap"; text: "Snapshot" }
+            Rectangle { visible: backend.recOn; Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4; color: backend.recTint; Layout.leftMargin: 6 }
+            Text { visible: backend.recOn; text: backend.recStatus; color: Theme.muted; font.pixelSize: 13 }
+            Btn { objectName: "btnRec"; text: backend.recText }
         }
     }
 
@@ -131,6 +135,7 @@ ApplicationWindow {
                 TabBtn { objectName: "tabCount"; text: "Count" }
                 TabBtn { objectName: "tabLayers"; text: "Layers" }
                 TabBtn { objectName: "tabModels"; text: "Models" }
+                TabBtn { objectName: "tabRecord"; text: "Record" }
                 TabBtn { objectName: "tabSystem"; text: "System" }
             }
 
@@ -274,6 +279,83 @@ ApplicationWindow {
                             spacing: 10
                             Heading { text: "Running now" }
                             KV { model: backend.runtimeModel }
+                        }
+                        Item { Layout.preferredHeight: 8 }
+                    }
+                }
+
+                // ---------------------------------------------------------------- Record
+                ScrollView {
+                    id: recordPage
+                    clip: true
+                    contentWidth: availableWidth
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    ColumnLayout {
+                        width: recordPage.availableWidth
+                        spacing: 24
+                        Item { Layout.preferredHeight: 0 }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Heading { text: "Recording"; Layout.fillWidth: true }
+                                Rectangle { visible: backend.recOn; Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4; color: backend.recTint }
+                                Btn { objectName: "btnRec2"; text: backend.recText }
+                            }
+                            Text { text: backend.recNote; color: backend.recNoteTint; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            KV { model: backend.recordModel }
+                        }
+                        Divider {}
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 20
+                            Heading { text: "What to record" }
+                            LayerRow { toggleName: "tgRecRaw"; title: "Camera stream"; subtitle: "The 4K video exactly as the camera sends it, copied by the same ffmpeg that decodes it: no re-encoding, about one percent of a core. For a video file or a folder, the input is the raw." }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 12
+                                Item { Layout.preferredWidth: 26; Layout.preferredHeight: 20; Layout.alignment: Qt.AlignTop }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Text { text: "Labels"; color: Theme.text; font.pixelSize: 14 }
+                                    Text { text: "Always on: every count update as data in labels.jsonl, keyed to the raw frames. Stack outlines, counts, ring boxes, instance points, density maps, instruments, and which models ran."; color: Theme.muted; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                }
+                                Text { text: "always"; color: Theme.faint; font.pixelSize: 12; Layout.alignment: Qt.AlignTop; Layout.topMargin: 4 }
+                            }
+                            LayerRow { toggleName: "tgRecVideo"; title: "Labelled video"; subtitle: "The overlay burnt into an H.264 file, as this window shows it. Off by default: render_labels.py can make it later from the raw and the labels, at any size or rate." }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 38
+                                spacing: 6
+                                Text { text: "Resolution"; color: Theme.muted; font.pixelSize: 12; Layout.rightMargin: 4 }
+                                Chip { objectName: "rChip0"; text: "1080p" }
+                                Chip { objectName: "rChip1"; text: "720p" }
+                                Chip { objectName: "rChip2"; text: "540p" }
+                                Item { Layout.fillWidth: true }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 38
+                                spacing: 6
+                                Text { text: "Frame rate"; color: Theme.muted; font.pixelSize: 12; Layout.rightMargin: 4 }
+                                Chip { objectName: "fChip0"; text: backend.recSourceFps }
+                                Chip { objectName: "fChip1"; text: "24" }
+                                Chip { objectName: "fChip2"; text: "30" }
+                                Item { Layout.fillWidth: true }
+                            }
+                            Text { text: "Changes apply to the next recording. Starting or stopping the camera copy restarts the camera's decoder: the video pauses for a moment. 24 and 30 repeat frames from a 20 fps camera."; color: Theme.faint; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                        }
+                        Divider {}
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Heading { text: "Files" }
+                            Text { text: backend.recFiles; color: Theme.muted; font.pixelSize: 12; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+                            Btn { objectName: "btnReveal"; text: "Show in Finder" }
                         }
                         Item { Layout.preferredHeight: 8 }
                     }

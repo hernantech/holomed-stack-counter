@@ -42,6 +42,7 @@ from PySide6.QtQuickControls2 import QQuickStyle  # noqa: E402
 
 import pipeline as P  # noqa: E402
 import qt_view as V  # noqa: E402
+import recorder as REC  # noqa: E402
 import sources as S  # noqa: E402
 import macshim  # noqa: E402  (already imported by pipeline: paths, data root)
 import modelzoo  # noqa: E402
@@ -51,10 +52,14 @@ QML_IMPORT_MAJOR_VERSION = 1
 
 TOGGLES = dict(tgCounter='counter', tgMasks='masks', tgInstances='instances', tgOverlay='overlay', tgBoxes='boxes',
                tgPoints='points', tgHeat='heat')
+REC_TOGGLES = dict(tgRecRaw='raw', tgRecVideo='video')               # what to record (Pipeline.record_config); labels are always on
 CHIPS = tuple(f'pChip{i}' for i in range(len(V.MINP)))
+RCHIPS = tuple(f'rChip{i}' for i in range(len(V.RES_CHIPS)))
+FCHIPS = tuple(f'fChip{i}' for i in range(len(V.FPS_CHIPS)))
 SELECTS = ('selMask', 'selCounter')
-OBJECTS = (*TOGGLES, *CHIPS, *SELECTS, 'segCam102', 'segCam129', 'segFile', 'fileMenu', 'miVideo', 'miFolder', 'miPath', 'btnSnap', 'pathField',
-           'pathDlg', 'fileDlg', 'folderDlg', 'scSnap', 'scCam1', 'scCam2', 'frame', 'spCpu', 'spRam', 'spMcpu', 'spGpu')
+OBJECTS = (*TOGGLES, *REC_TOGGLES, *CHIPS, *RCHIPS, *FCHIPS, *SELECTS, 'segCam102', 'segCam129', 'segFile', 'fileMenu', 'miVideo', 'miFolder', 'miPath',
+           'btnSnap', 'btnRec', 'btnRec2', 'btnReveal', 'pathField', 'pathDlg', 'fileDlg', 'folderDlg', 'scSnap', 'scRec', 'scCam1', 'scCam2',
+           'frame', 'spCpu', 'spRam', 'spMcpu', 'spGpu')
 
 
 @QmlElement
@@ -205,9 +210,11 @@ class Backend(QObject):
         opt = ('optLabel', 'optOk', 'optTint', 'optNote', 'optNoteVisible', 'optActive')
         self._models = dict(update=RowsModel(kv, self), evidence=RowsModel(kv, self), resources=RowsModel(kv, self),
                             runtime=RowsModel(kv, self), stacks=RowsModel(stk, self), mask=RowsModel(opt, self),
-                            counter=RowsModel(opt, self))
+                            counter=RowsModel(opt, self), rec=RowsModel(kv, self))
         self._c = dict(statusText='', statusTint=V.FAINT, sourceName='', sourceDetail='', updateText='', updateTint=V.FAINT,
-                       emptyNote='', classesNote='', maskNote='', maskNoteTint=V.FAINT, counterNote='', modelText='', modelTint=V.MUTED)
+                       emptyNote='', classesNote='', maskNote='', maskNoteTint=V.FAINT, counterNote='', modelText='', modelTint=V.MUTED,
+                       recText='Record', recOn=False, recStatus='', recTint=V.FAINT, recNote='', recNoteTint=V.MUTED, recFiles='',
+                       recSourceFps='Source')
         self._ids = dict(selMask=[], selCounter=[])                  # drop-down index -> id, from the last state
         self.frameReady.connect(self._deliver)                       # emitted from the publisher thread -> queued to this one
         self.pl = pipeline if pipeline is not None else P.Pipeline(args, frame_cb=self._on_frame)
@@ -219,6 +226,20 @@ class Backend(QObject):
         self._timer.setInterval(500)
         self._timer.timeout.connect(self._poll)
         self._timer.start()
+        if getattr(args, 'record', False) and args.source != 'none':
+            self._auto_t0 = time.monotonic()
+            QTimer.singleShot(300, self._auto_record)                # --record: start as soon as the source object exists
+
+    def _auto_record(self):
+        try:
+            self.pl.record(True)
+            S.log('recording started (--record)')
+        except REC.RecordError as e:
+            if 'no source' in str(e) and time.monotonic() - self._auto_t0 < 30:
+                QTimer.singleShot(300, self._auto_record)
+            else:
+                S.log(f'--record: {e}')
+                self._say(str(e))
 
     # ---------------------------------------------------------------- models and texts the QML binds to
     @Property(QObject, constant=True)
@@ -241,6 +262,19 @@ class Backend(QObject):
 
     @Property(QObject, constant=True)
     def counterOptions(self): return self._models['counter']
+
+    @Property(QObject, constant=True)
+    def recordModel(self): return self._models['rec']
+
+    # the recorder: the header button's text, the red dot, time and size; the Record tab's status line and file names
+    recText = Property(str, lambda s: s._c['recText'], notify=chromeChanged)
+    recOn = Property(bool, lambda s: bool(s._c['recOn']), notify=chromeChanged)
+    recStatus = Property(str, lambda s: s._c['recStatus'], notify=chromeChanged)
+    recTint = Property(str, lambda s: s._c['recTint'], notify=chromeChanged)
+    recNote = Property(str, lambda s: s._c['recNote'], notify=chromeChanged)
+    recNoteTint = Property(str, lambda s: s._c['recNoteTint'], notify=chromeChanged)
+    recFiles = Property(str, lambda s: s._c['recFiles'], notify=chromeChanged)
+    recSourceFps = Property(str, lambda s: s._c['recSourceFps'], notify=chromeChanged)
 
     # header / footer / notes: plain strings and colours, re-read by the QML whenever chromeChanged fires
     statusText = Property(str, lambda s: s._c['statusText'], notify=chromeChanged)
@@ -294,6 +328,7 @@ class Backend(QObject):
             self._models['stacks'].setRows(V.stack_rows(st))
             self._models['mask'].setRows(V.mask_options(st))
             self._models['counter'].setRows(V.counter_options(st))
+            self._models['rec'].setRows(V.rec_rows(st))
             M = st.get('models') or {}
             self._ids = dict(selMask=[o['id'] for o in (M.get('mask') or {}).get('options', [])],
                              selCounter=[o['id'] for o in (M.get('counter') or {}).get('options', [])])
@@ -307,7 +342,7 @@ class Backend(QObject):
                 if want >= 0 and self._w[name].property('currentIndex') != want:
                     self._w[name].setProperty('currentIndex', want)
             for name, want in V.widget_state(st).items():           # the controls show what the pipeline really is
-                prop = 'checked' if name in TOGGLES else 'active'
+                prop = 'checked' if name in TOGGLES or name in REC_TOGGLES else 'active'
                 if self._w[name].property(prop) != want:
                     self._w[name].setProperty(prop, want)
         except Exception as e:                                       # keep the UI alive
@@ -337,12 +372,22 @@ class Backend(QObject):
         on('pathField', 'accepted()', lambda *_: QMetaObject.invokeMethod(w['pathDlg'], 'accept'))
         on('btnSnap', 'clicked()', lambda *_: self.snapshot())
         on('scSnap', 'activated()', lambda *_: self.snapshot())
+        on('btnRec', 'clicked()', lambda *_: self.record_toggle())
+        on('btnRec2', 'clicked()', lambda *_: self.record_toggle())
+        on('scRec', 'activated()', lambda *_: self.record_toggle())
+        on('btnReveal', 'clicked()', lambda *_: self.reveal())
         on('selMask', 'activated(int)', lambda i, *_: self.pick('mask', i))
         on('selCounter', 'activated(int)', lambda i, *_: self.pick('counter', i))
         for i, name in enumerate(CHIPS):
             on(name, 'clicked()', lambda *_, v=V.MINP[i]: self.setMinP(float(v)))
+        for i, name in enumerate(RCHIPS):
+            on(name, 'clicked()', lambda *_, v=V.RES_CHIPS[i]: self.record_config(res=v))
+        for i, name in enumerate(FCHIPS):
+            on(name, 'clicked()', lambda *_, v=V.FPS_CHIPS[i]: self.record_config(fps=v))
         for name, key in TOGGLES.items():
             on(name, 'toggled()', lambda *_, n=name, k=key: self.toggle(k, bool(w[n].property('checked'))))
+        for name, key in REC_TOGGLES.items():
+            on(name, 'toggled()', lambda *_, n=name, k=key: self.record_config(**{k: bool(w[n].property('checked'))}))
         self._item = w['frame']
         self._poll()
 
@@ -391,6 +436,31 @@ class Backend(QObject):
             self._say(f"saved {r['dir']}/{r['name']}_*")
         except Exception as e:
             self._say(f'snapshot failed: {e}')
+
+    def record_toggle(self):
+        """Record / Stop (the header button, the Record tab's button, Ctrl+R)."""
+        try:
+            st = self.pl.record(not self.pl.rec.on)
+            self._say('' if st.get('on') else f"saved {st['last']['dir']}" if st.get('last') else '')
+        except REC.RecordError as e:
+            self._say(f'cannot record: {e}')
+        self._poll()
+
+    def record_config(self, **kw):
+        try:
+            self.pl.record_config(**kw)
+        except ValueError as e:
+            self._say(str(e))
+        self._poll()
+
+    def reveal(self):
+        """Open the running / last recording's folder in the Finder, else the recordings folder."""
+        R = self._state.get('recording') or {}
+        d = (R if R.get('on') else R.get('last') or {}).get('dir')
+        if not d or not os.path.isdir(d):
+            d = R.get('dir') or P.OUT
+            os.makedirs(d, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(d))
 
     def shutdown(self):
         summary = self.pl.shutdown()
@@ -597,6 +667,8 @@ def build(argv=None):
     ap.add_argument('--stream-w', type=int, default=1600, help='width of the composed frame handed to the window')
     ap.add_argument('--grab', default='', help='save a screenshot of the window to this png after --grab-after s, then quit')
     ap.add_argument('--grab-after', type=float, default=40.0)
+    ap.add_argument('--record', action='store_true', help='start recording as soon as the source is set (see --record-video / --no-record-raw)')
+    ap.add_argument('--quit-after', type=float, default=0.0, help='quit after this many seconds (unattended runs)')
     ap.add_argument('--selftest', action='store_true', help='import everything, load both screens, exit 0 (or 1); no weights needed')
     a, qt_argv = ap.parse_known_args(argv)
     a.clean_overlay = True                                          # outlines on the video; labels are drawn by Qt (FrameItem)
@@ -629,12 +701,15 @@ class IdlePipeline(P.Pipeline):
         self.entries, _ = modelzoo.load_registry(a.registry, self.classes)
         self.mm = modelzoo.MaskerManager(self.entries)
         self.switch, self.stream_ts, self.n_updates, self.marks, self.last_snapshot, self.lc = None, [], 0, [], None, None
+        self.rec = REC.Recorder(os.path.join(macshim.OUT, 'recordings'), ffmpeg=S.FFMPEG, backend=a.record_backend, log=S.log)
+        self.rec.configure(res=a.record_res, fps=a.record_fps, raw=a.record_raw, video=a.record_video)
         self.mon = resmon.ResourceMonitor(interval=0.25).start()
 
     def set_source(self, kind, path=None):
         self.src_kind = None if kind == 'none' else kind
 
     def shutdown(self):
+        self.rec.stop('app closed')
         return self.mon.stop() if self.mon else None
 
 
@@ -693,7 +768,21 @@ def selftest(a, app, ui):
         ui.backend.toggle('heat', True)                              # a Python slot round trip: pipeline -> view model -> QML
         ui.backend.pick('counter', 1)
         assert ui.backend.pl.counter_sel == macshim.COUNTERS[1]['id']
+        ui.backend.record_config(res='720p', fps='30', video=True)
+        ui.backend.record_toggle()                                   # no source: the toast says so, nothing starts
+        assert not ui.backend.pl.rec.on and (ui.backend.pl.rec.res, ui.backend.pl.rec.fps_mode, ui.backend.pl.rec.want_video) == ('720p', '30', True) \
+            and 'no source' in ui.backend.toast, ui.backend.toast
         ui.backend.shutdown()
+        rec_dir = tempfile.mkdtemp(prefix='holomed_selftest_rec_')    # the recorder itself: 2 s of synthetic frames + labels per encoder
+        ff, _ = REC.find_ffmpeg(S.FFMPEG)
+        backends = (['ffmpeg'] if ff and REC.has_videotoolbox(ff) else []) + ['cv2']
+        for be in backends:
+            say('recorder ' + REC.selfcheck(rec_dir, ffmpeg=S.FFMPEG, backend=be))
+        say('recorder ' + REC.selfcheck(rec_dir, ffmpeg=S.FFMPEG, backend=backends[0], fps_mode='30'))   # 15 fps source -> 30 fps file
+        if not ff:
+            say('recorder: ffmpeg not found; labelled videos would use the cv2 fallback (not crash-safe), and a camera cannot be copied')
+        import shutil
+        shutil.rmtree(rec_dir, ignore_errors=True)
         say(f'ok in {time.monotonic() - t0:.1f} s')
         return 0
     except BaseException:                                            # SystemExit from a missing QML object counts as a failure
@@ -723,6 +812,8 @@ def main():
             S.log(f'window grab -> {a.grab} ({"ok" if ok else "FAILED"})')
             app.quit()
         QTimer.singleShot(int(a.grab_after * 1000), grab)
+    if a.quit_after > 0:
+        QTimer.singleShot(int(a.quit_after * 1000), lambda: (S.log(f'--quit-after {a.quit_after:g} s: quitting'), app.quit()))
     S.log('Qt window up (Ctrl-C or close the window to quit)')
     code = app.exec()
     os._exit(code)          # daemon worker threads + torch: don't wait for interpreter teardown
