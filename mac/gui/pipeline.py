@@ -27,6 +27,8 @@ if getattr(REC, 'API', 0) != 2 or not all(hasattr(REC.Recorder, m) for m in ('st
     raise ImportError(f'recorder.py does not match pipeline.py (API {getattr(REC, "API", None)}): restart from a consistent checkout')
 if not hasattr(S._Base, 'ref_of') or not all(hasattr(S.FfmpegSource, m) for m in ('set_raw', 'ensure_probed')):
     raise ImportError('sources.py does not match pipeline.py: restart from a consistent checkout')
+if getattr(TL, 'API', 0) != 1 or not all(hasattr(TL.TabletLink, m) for m in ('start', 'stop', 'push', 'on_result', 'status')):
+    raise ImportError(f'tablet_link.py does not match pipeline.py (API {getattr(TL, "API", None)}): restart from a consistent checkout')
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAC = os.path.dirname(HERE)

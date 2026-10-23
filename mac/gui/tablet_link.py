@@ -38,6 +38,7 @@ import time
 
 import numpy as np
 
+API = 1                                        # pipeline.py checks this at import (a stale module mix fails at start-up)
 T_JSON, T_VIDEO = 0x01, 0x02
 VHDR = struct.Struct('<IqB3x')                 # seq, pts_us, flags
 FHDR = struct.Struct('<IB')                    # length (type + payload), type
