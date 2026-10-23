@@ -113,16 +113,20 @@ quarantined. macOS 15 then says "Not Opened … Apple could not verify" (only Do
 the flag:
 
 ```bash
-xattr -d com.apple.quarantine ~/Downloads/HolomedStackCounter-*-macos-arm64.zip 2>/dev/null   # before unzipping, or:
+xattr -d com.apple.quarantine ~/Downloads/HolomedStackCounter-*-macos-arm64.zip 2>/dev/null   # before unzipping
+ditto -x -k --noqtn ~/Downloads/HolomedStackCounter-*-macos-arm64.zip /Applications       # ditto copies the flag unless --noqtn
 xattr -dr com.apple.quarantine /Applications/HolomedStackCounter.app                          # after; the usual fix
 codesign --force --deep -s - /Applications/HolomedStackCounter.app   # only if it still says "damaged"
 ```
 
 Without Terminal:
-- **macOS 15 and newer:** open the app once, then System Settings → Privacy & Security → **Open Anyway**.
+- **macOS 15 and newer:** open the app once, then System Settings → Privacy & Security → **Open Anyway**. The button shows for
+  about an hour after the blocked attempt and may ask for an admin password.
 - **macOS 14 and older:** right-click → Open → Open.
 
-`gh release download` / `curl` downloads are never quarantined. The full steps are in the release notes
+Move the app into /Applications *before* its first launch, or macOS runs it from a temporary read-only location. Each new
+version needs this once again. `curl`, `scp` and `git` downloads are never quarantined (nor was `gh release download` in our
+test). The full steps are in the release notes
 (`mac/packaging/release_notes.md`).
 
 **Data root.** The bundle is read-only, so weights and outputs live in a data root with the repo layout (`colsr/weights/`,

@@ -12,7 +12,7 @@ Download `{{ZIP}}` and `{{ZIP}}.sha256` into Downloads, then in Terminal:
 cd ~/Downloads
 shasum -a 256 -c {{ZIP}}.sha256                                        # must print: OK
 xattr -d com.apple.quarantine {{ZIP}} 2>/dev/null                      # clear the browser-download flag
-ditto -x -k {{ZIP}} /Applications                                      # unzip into /Applications
+ditto -x -k --noqtn {{ZIP}} /Applications                              # unzip straight into /Applications, no flag
 xattr -dr com.apple.quarantine /Applications/HolomedStackCounter.app   # clear the flag on the app too
 open /Applications/HolomedStackCounter.app
 ```
@@ -28,11 +28,18 @@ codesign --force --deep -s - /Applications/HolomedStackCounter.app      # only i
 ```
 
 Without Terminal:
+- **First, move it:** move `HolomedStackCounter.app` into **Applications** on its own *before* the first launch. Otherwise
+  macOS runs a quarantined app from a temporary read-only location.
 - **macOS 15 and newer:** open the app once (it is blocked), then go to **System Settings → Privacy & Security**, scroll to
   Security, click **Open Anyway** and confirm.
+  - The button shows for about an hour after the blocked attempt.
+  - It may ask for an administrator's password.
 - **macOS 14 and older:** right-click the app → **Open** → **Open**.
 
-`gh release download` and `curl` never set the flag, so a copy fetched with them opens directly.
+Things to know:
+- **Downloads without the flag:** `curl`, `scp` and `git` don't set it, and `gh release download` didn't in our test, so a
+  copy fetched that way opens directly. Browsers, Mail and AirDrop do set it.
+- **Updates:** each new version is a new app to macOS, so do this once again after every update.
 
 ## Fetch the models (once, about 1.9 GB)
 
