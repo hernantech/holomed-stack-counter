@@ -66,6 +66,8 @@ int runSnapshot(const SnapshotArgs &a)
 
     backend.bind(root);
     backend.connectServer(a.host, a.port, a.code);
+    if (a.glance)
+        QTimer::singleShot(3000, &backend, [&backend] { backend.setGlance(true); });
 
     QElapsedTimer t;
     t.start();

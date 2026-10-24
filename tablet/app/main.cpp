@@ -39,7 +39,8 @@ int main(int argc, char **argv)
                              "the app's Documents folder under this name (device tests; fetch it with devicectl copy from)."), QStringLiteral("name"));
     QCommandLineOption oSettings(QStringLiteral("settings"), QStringLiteral("Keep settings (pairings) as INI files in this folder (tests)."),
                                  QStringLiteral("dir"));
-    p.addOptions({oConnect, oCode, oSnap, oAfter, oSize, oSettings, oGrab});
+    QCommandLineOption oGlance(QStringLiteral("glance"), QStringLiteral("Snapshot test: Glance mode on."));
+    p.addOptions({oConnect, oCode, oSnap, oAfter, oSize, oSettings, oGrab, oGlance});
     p.process(app);
     if (p.isSet(oSettings)) {
         QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -63,6 +64,7 @@ int main(int argc, char **argv)
         a.port = port;
         a.code = p.value(oCode);
         a.afterS = p.value(oAfter).toDouble();
+        a.glance = p.isSet(oGlance);
         const QStringList wh = p.value(oSize).split(QLatin1Char('x'));
         if (wh.size() == 2)
             a.size = QSize(wh[0].toInt(), wh[1].toInt());

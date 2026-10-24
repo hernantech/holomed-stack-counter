@@ -12,6 +12,7 @@ struct SnapshotArgs {
     QString code;
     double afterS = 6.0;
     QSize size{1366, 1024};
+    bool glance = false;
 };
 
 int runSnapshot(const SnapshotArgs &a);

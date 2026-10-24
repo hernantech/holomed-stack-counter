@@ -66,6 +66,7 @@ public:
     void connectServer(const QString &host, int port, const QString &code);
     // byUser: the Disconnect button (the app then stays disconnected at the next start); else a pause (background, no keep-alive)
     void disconnectServer(bool byUser = true);
+    void setGlance(bool on);                                 // Glance mode (also the --glance test option)
 
     quint64 framesShown() const { return m_frames; }
     quint64 labelsSeen() const { return m_labels; }
@@ -91,7 +92,6 @@ private:
     void onLabels(const QJsonObject &m);
     void refreshCounts(const QList<int> &pulse = {});
     QString tierNow() const;
-    void setGlance(bool on);
     void videoOn(bool on);
     void updateKeepAlive();
     void rememberServer();

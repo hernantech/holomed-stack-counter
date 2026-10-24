@@ -646,6 +646,24 @@ void Backend::refreshCounts(const QList<int> &pulse)
         else
             banner = QStringLiteral("No new count for %1 s · as of %2").arg(ago).arg(asOf), bt = vm::WARN;
     }
+    // the footer's freshness line from the tablet's own clock (the server's state message goes quiet when the link drops)
+    if (m_labelsAt.isValid()) {
+        const int ago = int(m_labelsAt.secsTo(QDateTime::currentDateTime()));
+        const double per = m_state.value(QStringLiteral("result")).toObject().value(QStringLiteral("t_ms")).toObject()
+                               .value(QStringLiteral("total")).toDouble(0) / 1000.0;
+        QString ut;
+        const char *tint = vm::ACCENT;
+        if (m_tier == QLatin1String("fresh"))
+            ut = QStringLiteral("Count updated %1 s ago").arg(ago) + (per > 0 ? QStringLiteral(", %1 s per update").arg(per, 0, 'f', 1) : QString());
+        else if (m_tier == QLatin1String("lost"))
+            ut = QStringLiteral("No connection · last count %1").arg(asOf), tint = vm::BAD;
+        else if (m_tier == QLatin1String("paused"))
+            ut = QStringLiteral("Paused · last count %1").arg(asOf), tint = vm::WARN;
+        else
+            ut = QStringLiteral("No new count for %1 s · last %2").arg(ago).arg(asOf), tint = vm::WARN;
+        setUi(QStringLiteral("updateText"), ut);
+        setUi(QStringLiteral("updateTint"), QString::fromLatin1(tint));
+    }
     setUi(QStringLiteral("bannerVisible"), !banner.isEmpty());
     setUi(QStringLiteral("bannerText"), banner);
     setUi(QStringLiteral("bannerTint"), QString::fromLatin1(bt));
