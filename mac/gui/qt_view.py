@@ -116,12 +116,13 @@ def overlap_rows(st):
     if not o:
         return []
     if not o['on']:
-        rows = [row('Overlap', 'off: masks, then the count, one frame at a time', MUTED)]
+        rows = [row('Overlap', 'off: the masks, then the count', MUTED)]
     else:
-        drop = sum(o['dropped'].values())
-        rows = [row('Overlap', f"on: the next frame's masks run during {o['where']}"),
-                row('Masks ready', f"{o['prefetched']} counts prefetched, {o['sequential']} computed first"
-                    + (f", {drop} dropped ({', '.join(o['dropped'])})" if drop else ''), WARN if drop else TEXT)]
+        rows = [row('Overlap', f"on: each frame's masks run beside {o['where']}"),
+                row('Counts', f"{o['parallel']} in parallel, {o['sequential']} sequential"
+                    + (f", {o['wasted']} early forwards unused (no stack)" if o['wasted'] else ''))]
+        if o['forward_s']:
+            rows.append(row('Forward / masks', f"{f(o['forward_s'], 2)} s / {f(o['masks_s'], 2)} s, waited {f(o['wait_s'], 2)} s"))
     rows += [row('Update period', f"{f(o['period_s'], 2)} s" if o['period_s'] else '–'),
              row('Result latency', f"{f(o['latency_s'], 2)} s from frame capture (max {f(o['latency_max_s'], 2)} s)" if o['latency_s'] else '–')]
     return rows

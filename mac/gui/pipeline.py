@@ -107,14 +107,10 @@ def add_args(ap):
                          "the CPU within --threads (falls back to cpu without a usable GPU). Default: $HOLOMED_DEVICE, else "
                          "macshim.APP_DEVICE (metal)")
     ap.add_argument('--overlap', dest='overlap', action='store_true', default=True,
-                    help="while CoLSR runs for one frame, compute the next frame's masks (default on): the next update starts with its "
-                         "masks ready. Metal: during the GPU forward, with the mask model's usual threads; cpu: during the CPU forward, "
-                         "with a 1-thread copy of the mask model (the thread budget). The masks never overlap the heads")
-    ap.add_argument('--no-overlap', dest='overlap', action='store_false', help='masks then count, one frame at a time (to compare)')
-    ap.add_argument('--overlap-max-age', type=float, default=0.0,
-                    help='seconds: prefetched masks whose frame is older than this when the next update starts are dropped. 0 = auto: '
-                         '1.5 x the median time of the last counts, at least 3 s (a prefetched frame normally ages by the post-processing '
-                         'and heads, about half an update; a pause, stall or warm-up makes it much older)')
+                    help="run each frame's CoLSR forward on a thread while the same frame's masks are computed (default on): the masks "
+                         "leave the critical path and the latency stays one update. metal: beside the GPU forward, with the mask model's "
+                         "usual threads; cpu: beside the CPU forward, with a 1-thread copy of the mask model (the thread budget)")
+    ap.add_argument('--no-overlap', dest='overlap', action='store_false', help='masks, then the count, one after the other (to compare)')
     ap.add_argument('--registry', default=modelzoo.REGISTRY, help='mask-model registry json (see modelzoo.py)')
     ap.add_argument('--mask-cache', type=int, default=3, help='loaded mask models kept in memory (switching back to one is instant)')
     ap.add_argument('--min-rings', type=int, default=2)
@@ -154,19 +150,15 @@ DEFAULT_THREADS = max(1, min(NCPU - 1, BUDGET - RESERVE))       # 6 on an M1 Max
 _THREAD_ENV = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS')
 
 
-def _ema(old, new, k=0.3):
-    return new if old is None else (1 - k) * old + k * new
-
-
 def thread_budget(a, log=None):
     """Resolve --threads into (torch, ort, cv2) counts and put them in the environment, BEFORE torch is imported (OpenMP and
     OpenBLAS read their variables at load). --threads wins over the environment; without it $OMP_NUM_THREADS (heavy.sh,
     a shell) wins over DEFAULT_THREADS. Anything above BUDGET is clamped (the rule), above DEFAULT_THREADS warned about.
     KMP_BLOCKTIME (how long an idle OpenMP thread spins before it sleeps; libomp's default is 200 ms) defaults to 0: with
     CoLSR's thousands of small kernels per forward the spinning doubled the counter's CPU seconds for no speed (README).
-    ort_pf_cpu: ORT threads for the overlap's mask prefetch on the cpu device, which runs beside the torch threads of the CoLSR
-    forward and the orientation-field thread: what the budget leaves, at least 1 and at most ort.
-    Returns dict(torch, ort, ort_pf_cpu, cv2, budget, ncpu, note)."""
+    ort_ov_cpu: ORT threads for the overlap's masks on the cpu device, which run beside the torch threads of the CoLSR forward
+    (and then the orientation-field thread): what the budget leaves, at least 1 and at most ort.
+    Returns dict(torch, ort, ort_ov_cpu, cv2, budget, ncpu, note)."""
     n, note = a.threads, None
     if n is None:
         try:
@@ -186,7 +178,7 @@ def thread_budget(a, log=None):
     os.environ.setdefault('KMP_BLOCKTIME', '0')
     cv = a.cv_threads if a.cv_threads is not None else min(3, n)
     ort = min(4, n)
-    return dict(torch=n, ort=ort, ort_pf_cpu=max(1, min(ort, BUDGET - n - 1)), cv2=max(1, cv), budget=BUDGET, ncpu=NCPU, note=note)
+    return dict(torch=n, ort=ort, ort_ov_cpu=max(1, min(ort, BUDGET - n - 1)), cv2=max(1, cv), budget=BUDGET, ncpu=NCPU, note=note)
 
 
 class Pipeline:
@@ -207,14 +199,12 @@ class Pipeline:
         self.dev_opts = [dict(d, available=None, reason='') for d in macshim.DEVICES]   # availability is known once torch loads
         self._dev_req = False                                        # set_device asked for a counter reload on device_sel
         self._trim_req = False                                       # Pause asked for the GPU cache to be emptied
-        # the overlap (--overlap): while CoLSR runs for frame N, a thread computes frame N+1's masks; update N+1 takes them
+        # the overlap (--overlap): this frame's CoLSR forward runs on a thread while the worker computes the same frame's masks
         self.overlap = bool(getattr(a, 'overlap', True))
-        self._pf = None                     # the stored prefetch: frame, seq, capture time, masks + what it is valid for
-        self._pf_arm = None                 # set by _update for the forward hook: the prefetch to start (one per update)
-        self._pf_epoch = 0                  # bumped by power and recording changes: a stored prefetch from before is dropped
-        self._pf_masker = None              # cpu device: (mask_id, 1-thread masker) for the prefetch beside the CPU forward
-        self._fwd_s, self._pf_masks_s = None, dict(cpu=None, gpu=None)   # running averages for the just-in-time start
-        self.pf_stats = dict(prefetched=0, sequential=0, dropped={}, skipped={}, wait_s=[])
+        self._spec = None                   # the forward started for the update in progress (consumed by the forward hook)
+        self._ov_masker = None              # cpu device: (mask_id, 1-thread masker) for the masks beside the CPU forward
+        self._last_comps = True             # start the forward early only while stacks are being counted (else it is wasted)
+        self.ov_stats = dict(parallel=0, sequential=0, wasted=0, mismatch=0, wait_s=[], fwd_s=[], masks_s=[])
         self.res_t, self.lat_s = [], []     # result times (monotonic) and frame capture -> result seconds, last 30
         self.entries, reg_problem = modelzoo.load_registry(a.registry, self.classes)
         if reg_problem:
@@ -317,8 +307,6 @@ class Pipeline:
         return r if r is not None and r.gen == self.gen else None
 
     def _rec_start(self):
-        self._pf_epoch += 1                                         # any recording start (incl. a source switch) drops a prefetch
-        self._pf = None
         src = self.src
         if src is None:
             raise REC.RecordError('no source to record')
@@ -332,12 +320,8 @@ class Pipeline:
     def record(self, on):
         """Start / stop recording the current source. Raises RecordError (a message for the UI) when it cannot start."""
         if on and not self.rec.on:
-            self._pf_epoch += 1                                     # the recording's first update uses a frame taken after it began
-            self._pf = None
             self._rec_start()
         elif not on and self.rec.on:
-            self._pf_epoch += 1
-            self._pf = None
             self.rec.stop('stopped')
         return self.rec.status()
 
@@ -356,8 +340,6 @@ class Pipeline:
         if state == prev:
             return
         self.power = state
-        self._pf_epoch += 1                                         # a prefetch from before is not used after a power change
-        self._pf = None
         now = time.time()
         info = dict(state=state, since=now, previous=prev, pending=None, first_update_s=None, unload_s=self.power_info.get('unload_s'),
                     rss_before_gb=self.power_info.get('rss_before_gb'), rss_after_gb=self.power_info.get('rss_after_gb'), load_s=None)
@@ -399,7 +381,7 @@ class Pipeline:
             pass
         before, t0 = rss(), time.monotonic()
         had = self.mm.unload()
-        self._pf, self._pf_masker = None, None                      # the prefetch and its 1-thread mask model copy go too
+        self._ov_masker = None                                      # the overlap's 1-thread mask model copy goes too
         lc, self.lc, self._raw = self.lc, None, None
         pool = getattr(lc, 'pool', None)                            # the counter's orientation-field thread
         if pool is not None:
@@ -530,132 +512,85 @@ class Pipeline:
 
     # ------------------------------------------------------------------ the overlap (--overlap)
     def _hook_forward(self, lc):
-        """Wrap the counter's CoLSR forward: an armed update (_update sets _pf_arm) starts the next frame's masks when the forward
-        starts and waits for them before it returns, so they never run beside the post-processing or the heads."""
+        """Wrap the counter's CoLSR forward: when this update's forward was started early (_spec_start), the counter's own call
+        waits for it and takes its result, after checking that the input tensor is the same; otherwise it runs as usual."""
+        import torch
         ex = lc.ex
         orig = ex.forward
 
         def forward(t):
-            t0 = time.perf_counter()
-            job = self._pf_begin()
-            try:
-                return orig(t)
-            finally:
-                self._fwd_s = _ema(self._fwd_s, time.perf_counter() - t0)
-                self._pf_end(job)
+            sp, self._spec = self._spec, None
+            if sp is not None:
+                t0 = time.perf_counter()
+                sp['th'].join()
+                self.ov_stats['wait_s'] = (self.ov_stats['wait_s'] + [time.perf_counter() - t0])[-30:]
+                if sp.get('out') is not None and sp['t'].shape == t.shape and torch.equal(sp['t'], t):
+                    ex.cap = sp['cap']
+                    return sp['out']
+                self.ov_stats['mismatch'] += 1               # (never seen) a failed or different early forward: run it again
+                S.log(f"overlap: early forward not used ({sp.get('err') or 'input differs'})")
+            return orig(t)
         ex.forward = forward
+        lc._orig_forward = orig
 
-    def _pf_begin(self):
-        """Worker thread, at the start of the CoLSR forward: start the next frame's masks on a thread. Just in time: the thread
-        waits about (expected forward - expected masks - 0.1 s), then takes the newest frame, so the frame is as fresh as it can
-        be while the masks still end with the forward; if the forward ends sooner, it starts at once (_pf_end sets `go`)."""
-        arm, self._pf_arm = self._pf_arm, None
-        if arm is None:
-            return None
-        src = arm['src']
-        key = 'cpu' if arm['cpu_forward'] else 'gpu'
-        delay = max(0.0, self._fwd_s - self._pf_masks_s[key] - 0.1) if self._fwd_s and self._pf_masks_s[key] else 0.0
-        job = dict(arm, frame=None, seq=None, t=None, ep=None, inst=None, err=None, skip=None, delay_s=delay, go=threading.Event())
+    def _spec_start(self, bgr):
+        """Start this frame's CoLSR forward on a thread (the input transform + the forward, exactly what LiveCounter.colsr runs).
+        The forward does not need the masks: only the crops and the heads after it do."""
+        import numpy as np_
+        from PIL import Image
+        lc = self.lc
+        ex, orig = lc.ex, lc._orig_forward
+        sp = dict(out=None, err=None)
 
         def run():
             try:
-                if delay:
-                    job['go'].wait(delay)
-                frame, seq, t = src.latest()
-                if frame is None or seq == arm['seq'] or src is not self.src:
-                    job['skip'] = 'no newer frame' if frame is not None and seq == arm['seq'] else 'no frame'
-                    return
-                job.update(frame=frame, seq=seq, t=t, ep=getattr(src, 'epoch', 0))
-                m = self._cpu_pf_masker(arm['mask_id']) if arm['cpu_forward'] else arm['masker']
                 t0 = time.perf_counter()
-                job['inst'], job['trf'] = m(frame)
-                job['masks_s'] = time.perf_counter() - t0
-                self._pf_masks_s[key] = _ema(self._pf_masks_s[key], job['masks_s'])
-            except Exception as e:                       # the next update then computes its masks itself
-                job['err'] = repr(e)
-        job['th'] = threading.Thread(target=run, name='mask-prefetch', daemon=True)
-        job['th'].start()
-        return job
+                t, _ = ex.transform(Image.fromarray(np_.ascontiguousarray(bgr[..., ::-1])), None)
+                sp['t'] = t
+                sp['out'] = orig(t)
+                sp['cap'] = ex.cap
+                sp['fwd_s'] = time.perf_counter() - t0
+                self.ov_stats['fwd_s'] = (self.ov_stats['fwd_s'] + [sp['fwd_s']])[-30:]
+            except Exception as e:                          # the counter then runs its forward itself
+                sp['err'] = repr(e)
+        sp['th'] = threading.Thread(target=run, name='colsr-forward', daemon=True)
+        sp['th'].start()
+        self._spec = sp
+        return sp
 
-    def _pf_end(self, job):
-        """Worker thread, at the end of the CoLSR forward: wait for the prefetch (the 80 % rule), keep it for the next update."""
-        if job is None:
+    def _spec_drop(self, sp):
+        """The update counted nothing (no stack, or the counter is off now): wait for the early forward and throw it away."""
+        if sp is None:
             return
-        t0 = time.perf_counter()
-        job['go'].set()                                  # the forward is over: a still-waiting prefetch starts now
-        job['th'].join()
-        job['wait_s'] = time.perf_counter() - t0
-        self.pf_stats['wait_s'] = (self.pf_stats['wait_s'] + [job['wait_s']])[-30:]
-        if job['skip']:
-            self._pf_note('skipped', job['skip'])
-            return
-        if job['err'] or job['inst'] is None:
-            self._pf_note('dropped', 'error')
-            S.log(f"mask prefetch failed: {job['err']}")
-            return
-        del job['th'], job['masker'], job['go']
-        self._pf = job
+        if self._spec is sp:
+            self._spec = None
+        sp['th'].join()
+        self.ov_stats['wasted'] += 1
 
-    def _pf_take(self, src, gen):
-        """The stored prefetch if it is still this update's to use, else None (and why it was dropped)."""
-        pf, self._pf = self._pf, None
-        if pf is None:
-            return None
-        if not self.overlap:
-            why = 'overlap off'
-        elif pf['src'] is not src:                         # (a folder loop / camera reconnect is not a switch: the frame keeps its
-            why = 'source changed'                           #  own epoch, so the tracks reset at the first frame of the new one)
-        elif pf['gen'] != gen:
-            why = 'switch (model, device, source or toggle)'
-        elif pf['mask_id'] != self.mm.active:
-            why = 'mask model changed'
-        elif pf['device'] != self.device_sel:
-            why = 'device changed'
-        elif pf['epoch'] != self._pf_epoch:
-            why = 'power or recording changed'
-        elif time.monotonic() - pf['t'] > self._pf_max_age():
-            why = 'too old'
-        else:
-            return pf
-        self._pf_note('dropped', why)
-        return None
-
-    def _pf_max_age(self):
-        """--overlap-max-age, or auto: 1.5 x the median of the last counts' update time, at least 3 s."""
-        if self.a.overlap_max_age > 0:
-            return self.a.overlap_max_age
-        u = [x / 1000 for x in self.upd_ms[-10:]]
-        return max(3.0, 1.5 * float(np.median(u))) if u else 3.0
-
-    def _pf_note(self, kind, why):
-        d = self.pf_stats[kind]
-        d[why] = d.get(why, 0) + 1
-
-    def _cpu_pf_masker(self, mask_id):
-        """cpu device: the prefetch runs beside the CoLSR forward's torch threads, so it gets its own copy of the mask model with
-        ort_pf_cpu threads (1 on a 10-core Mac): torch + field + this stays within the budget. ORT gives the same masks at any
-        thread count (checked on 5 real_v2 frames: 0 differing pixels). Built once per mask model, on the prefetch thread."""
-        have = self._pf_masker
+    def _ov_cpu_masker(self, mask_id):
+        """cpu device: the masks run beside the CoLSR forward's torch threads, so they use their own copy of the mask model with
+        ort_ov_cpu threads (1 on a 10-core Mac): torch + this (+ the field thread after it) stays within the budget. ORT gives
+        the same masks at any thread count (checked on 5 real_v2 frames: 0 differing pixels). Built once per mask model."""
+        have = self._ov_masker
         if have is None or have[0] != mask_id:
-            m = modelzoo.build_masker(self.mm.entries[mask_id], self.threads['ort_pf_cpu'])
-            self._pf_masker = have = (mask_id, m)
-            S.log(f"overlap: {mask_id} prefetch copy with {self.threads['ort_pf_cpu']} ORT thread(s) for the cpu device")
+            m = modelzoo.build_masker(self.mm.entries[mask_id], self.threads['ort_ov_cpu'])
+            self._ov_masker = have = (mask_id, m)
+            S.log(f"overlap: {mask_id} copy with {self.threads['ort_ov_cpu']} ORT thread(s) for the masks beside the CPU forward")
         return have[1]
 
     def overlap_state(self):
-        """For the UIs: on/off, how updates got their masks, the update period and the result latency (last 30 counts)."""
-        st, rt = self.pf_stats, self.res_t
+        """For the UIs: on / off, how the last counts ran, the update period and the result latency (last 30 counts)."""
+        st, rt = self.ov_stats, self.res_t
         per = float(np.median(np.diff(rt))) if len(rt) > 2 else None
         lat = sorted(self.lat_s)
-        lr = self.lc.load_report.get('device') if self.lc is not None else self.device_sel
-        return dict(on=self.overlap, where=('the GPU forward' if lr == 'metal' else
-                                            f"the CPU forward ({self.threads['ort_pf_cpu']} ORT thread)") if self.overlap else None,
-                    prefetched=st['prefetched'], sequential=st['sequential'], dropped=dict(st['dropped']), skipped=dict(st['skipped']),
-                    wait_s=round(float(np.median(st['wait_s'])), 3) if st['wait_s'] else None,
-                    forward_s=round(self._fwd_s, 2) if self._fwd_s else None,
-                    masks_s={k: round(v, 2) for k, v in self._pf_masks_s.items() if v},
+        dev = self.lc.load_report.get('device') if self.lc is not None else self.device_sel
+        med = lambda v: round(float(np.median(v)), 2) if v else None  # noqa: E731
+        return dict(on=self.overlap, where=('the GPU forward' if dev == 'metal' else
+                                            f"the CPU forward ({self.threads['ort_ov_cpu']} ORT thread)") if self.overlap else None,
+                    parallel=st['parallel'], sequential=st['sequential'], wasted=st['wasted'], mismatch=st['mismatch'],
+                    forward_s=med(st['fwd_s']), masks_s=med(st['masks_s']), wait_s=med(st['wait_s']),
                     period_s=round(per, 2) if per else None, latency_s=round(lat[len(lat) // 2], 2) if lat else None,
-                    latency_max_s=round(lat[-1], 2) if lat else None, max_age_s=round(self._pf_max_age(), 2))
+                    latency_max_s=round(lat[-1], 2) if lat else None)
 
     def _drop_counter(self):
         """Worker thread, under the compute lock: release the counter (and its GPU memory) so the next update reloads it."""
@@ -686,9 +621,10 @@ class Pipeline:
                   f'{len(self.upd_ms)} updates, mean {np.mean(self.upd_ms) if self.upd_ms else 0:.0f} ms'
                   + (f'; source {self.src.fps:.1f} fps at exit' if self.src else ''))
         ov = self.overlap_state()
-        S.log(f"overlap {'on (' + ov['where'] + ')' if ov['on'] else 'off'}: {ov['prefetched']} counts with prefetched masks, "
-              f"{ov['sequential']} sequential, dropped {ov['dropped'] or 0}, skipped {ov['skipped'] or 0}; period {ov['period_s']} s, "
-              f"latency median {ov['latency_s']} s (max {ov['latency_max_s']} s), prefetch wait {ov['wait_s']} s")
+        S.log(f"overlap {'on (masks beside ' + ov['where'] + ')' if ov['on'] else 'off'}: {ov['parallel']} counts in parallel, "
+              f"{ov['sequential']} sequential, {ov['wasted']} early forwards unused, {ov['mismatch']} mismatches; forward "
+              f"{ov['forward_s']} s, masks {ov['masks_s']} s, wait {ov['wait_s']} s; period {ov['period_s']} s, latency median "
+              f"{ov['latency_s']} s (max {ov['latency_max_s']} s)")
         return self.mon.stop() if self.mon else None
 
     # ------------------------------------------------------------------ models
@@ -752,15 +688,10 @@ class Pipeline:
                 continue
             src, gen = self.src, self.gen
             if src is None or not self.masks_on or self.mm.masker is None:
-                self._pf = None
                 time.sleep(0.1); continue
-            pf = self._pf_take(src, gen)
-            if pf is not None:                                       # the overlap: this frame's masks were made during the last count
-                frame, seq, t_frame = pf['frame'], pf['seq'], pf['t']
-            else:
-                frame, seq, t_frame = src.latest()
-                if frame is None or last == (id(src), seq):
-                    time.sleep(0.02); continue
+            frame, seq, t_frame = src.latest()
+            if frame is None or last == (id(src), seq):
+                time.sleep(0.02); continue
             last = (id(src), seq)
             if self._dev_req:                                        # set_device: drop the counter; it reloads on the new device
                 with self.compute:
@@ -774,7 +705,7 @@ class Pipeline:
             t_upd = time.monotonic()
             try:
                 with self.compute:                                   # not while a mask model builds / warms up (the 80 % rule)
-                    self._update(src, gen, frame, seq, t_frame, pf)
+                    self._update(src, gen, frame, seq, t_frame)
                 mark[1] = round(time.time() - self.mon.t0, 2) if self.mon else 0.0
             except Exception as e:
                 import traceback
@@ -791,52 +722,57 @@ class Pipeline:
         self.tracks, self.track_gen, self.rate = [], (gen, ep), []   # camera switched / counter toggled / file looped / selector changed
         self.LF.Track.nid = 0
 
-    def _update(self, src, gen, bgr, seq, t_frame=None, pf=None):
-        """One update on frame `seq` (captured at t_frame, monotonic). pf: that frame's masks, already computed during the
-        previous update's CoLSR forward (the overlap); else they are computed here first."""
+    def _update(self, src, gen, bgr, seq, t_frame=None):
+        """One update on frame `seq` (captured at t_frame, monotonic): its masks, then (if a stack is found) the count. With the
+        overlap the count's CoLSR forward for this same frame is started first, on a thread, and runs while the masks are
+        computed; the count then takes its result (_hook_forward). The early forward always ends inside this update."""
         LF, LM, a = self.LF, self.LM, self.a
         T0 = time.perf_counter()
         masker, mask_id = self.mm.masker, self.mm.active          # fixed for this update: a switch mid-update drops it (gen changes)
         counter = self.counter_on and self.lc is not None
-        ep = pf['ep'] if pf is not None else getattr(src, 'epoch', 0)     # a prefetched frame keeps the epoch it was taken in
+        ep = getattr(src, 'epoch', 0)
+        sp = self._spec_start(bgr) if (self.overlap and counter and self._last_comps) else None
         tm = {}
-        if pf is not None:
-            inst = pf['inst']
-            tm.update({f'pf_{k}': v for k, v in pf['trf'].items()}, pf_wait=pf['wait_s'])
-        else:
+        try:
+            if sp is not None and self.lc.load_report.get('device') != 'metal':
+                masker = self._ov_cpu_masker(mask_id)       # beside the CPU forward: the 1-thread copy keeps the thread budget
+            tm0 = time.perf_counter()
             inst, trf = masker(bgr)
             tm.update(trf)
-        t = time.perf_counter()
-        comps = LM.stack_components(inst, tuple(self.mm.entries[mask_id]['group']), a.min_area)
-        tm['group'] = time.perf_counter() - t
-        res = trs = gates = None
-        if counter and comps:
+            if sp is not None:
+                self.ov_stats['masks_s'] = (self.ov_stats['masks_s'] + [time.perf_counter() - tm0])[-30:]
             t = time.perf_counter()
-            with self._tl:
-                if (gen, ep) != self.track_gen:
-                    self._reset_tracks(gen, ep)
-                trs = LF.match(self.tracks, comps)
-                gates = [tr.gate(bgr, c) for tr, c in zip(trs, comps)]
-            tm['gate'] = time.perf_counter() - t
-            if self.overlap:                                         # the forward hook starts the next frame's masks (_pf_begin)
-                self._pf_arm = dict(src=src, gen=gen, seq=seq, masker=masker, mask_id=mask_id, device=self.device_sel,
-                                    cpu_forward=self.lc.load_report.get('device') != 'metal', epoch=self._pf_epoch)
-            try:
-                raw = self.lc.count(bgr, comps, a.min_rings)        # all six heads, always
-            finally:
-                self._pf_arm = None
-            tm.update({f'cnt_{k}': v for k, v in raw['t'].items()})
-            if gen != self.gen:
-                return                                       # source / toggle / selector changed while this update ran: drop it
-            res = self.lc.reselect(raw, macshim.COUNTER_BY_ID[self.counter_sel]['heads'])
-            tm_raw = dict(tm, total=time.perf_counter() - T0)
-            self._raw = dict(src=src, ep=ep, bgr=bgr, seq=seq, inst=inst, comps=comps, raw=raw, tm=tm_raw, T0=T0, mask_id=mask_id)
-        else:
-            with self._tl:
-                if (gen, ep) != self.track_gen:
-                    self._reset_tracks(gen, ep)
+            comps = LM.stack_components(inst, tuple(self.mm.entries[mask_id]['group']), a.min_area)
+            tm['group'] = time.perf_counter() - t
+            if counter:
+                self._last_comps = bool(comps)
+            res = trs = gates = None
+            if counter and comps:
+                t = time.perf_counter()
+                with self._tl:
+                    if (gen, ep) != self.track_gen:
+                        self._reset_tracks(gen, ep)
+                    trs = LF.match(self.tracks, comps)
+                    gates = [tr.gate(bgr, c) for tr, c in zip(trs, comps)]
+                tm['gate'] = time.perf_counter() - t
+                raw = self.lc.count(bgr, comps, a.min_rings)        # all six heads, always (takes the early forward, if any)
+                tm.update({f'cnt_{k}': v for k, v in raw['t'].items()})
+                if sp is not None:
+                    tm['ov_fwd'] = sp.get('fwd_s')                  # the early forward's own time (cnt_colsr_fwd = the wait for it)
+                if gen != self.gen:
+                    return                                   # source / toggle / selector changed while this update ran: drop it
+                res = self.lc.reselect(raw, macshim.COUNTER_BY_ID[self.counter_sel]['heads'])
+                tm_raw = dict(tm, total=time.perf_counter() - T0)
+                self._raw = dict(src=src, ep=ep, bgr=bgr, seq=seq, inst=inst, comps=comps, raw=raw, tm=tm_raw, T0=T0, mask_id=mask_id)
+            else:
+                with self._tl:
+                    if (gen, ep) != self.track_gen:
+                        self._reset_tracks(gen, ep)
+        finally:
+            if sp is not None and self._spec is sp:        # not consumed (no stack, an error): never leave it running
+                self._spec_drop(sp)
         ctx = dict(src_label=src.label, seq=seq, bgr=bgr, inst=inst, comps=comps, tm=tm, T0=T0, mask_id=mask_id, t_frame=t_frame,
-                   overlap=('prefetched' if pf is not None else 'sequential') if self.overlap else 'off')
+                   overlap=('parallel' if sp is not None else 'sequential') if self.overlap else 'off')
         self._finish(ctx, gen, counter, res, trs, gates)
 
     def _rederive(self):
@@ -936,8 +872,8 @@ class Pipeline:
                 self.res_t = (self.res_t + [time.monotonic()])[-30:]
                 if lat is not None:
                     self.lat_s = (self.lat_s + [lat])[-30:]
-                if ctx.get('overlap') in ('prefetched', 'sequential'):
-                    self.pf_stats[ctx['overlap']] += 1
+                if ctx.get('overlap') in ('parallel', 'sequential'):
+                    self.ov_stats[ctx['overlap']] += 1
             if self.n_updates <= 3 or self.n_updates % 10 == 0:
                 S.log(f"update {self.n_updates} {tag} {len(inst)} inst, " +
                       ' | '.join(f"#{x['track']} {x['pool']:.2f}->{x['shown']}{' OCC' if x['occluded'] else ''}"
