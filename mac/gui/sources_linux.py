@@ -145,7 +145,8 @@ class GstCamSource(_base()._Base):
         ip = S.CAMS[cam][0] if cam in S.CAMS else ''
         super().__init__(f'{cam} ({ip})' if ip else cam)
         self.S, self.cam, self._url, self.Gst = S, cam, url, gst()
-        self.codec = os.environ.get(f'HOLOMED_CAM_CODEC_{cam.upper()}', 'h265').strip().lower()
+        self._codec_env = os.environ.get(f'HOLOMED_CAM_CODEC_{cam.upper()}')
+        self.codec = (self._codec_env or 'h265').strip().lower()
         if self.codec not in CODECS:
             raise ValueError(f'{cam}: codec {self.codec!r}, one of {", ".join(CODECS)}')
         self.passthrough_codec = CODECS[self.codec][3]
@@ -210,10 +211,20 @@ class GstCamSource(_base()._Base):
                     self._open_part()
             if self.stop.is_set():
                 break
+            if not got and not self.is_file and self._codec_env is None and any(k in why for k in ('not-linked', 'not negotiated')):
+                self._swap_codec(why)                     # the stream is the other codec (ONVIF says H264 for both cameras; they send HEVC)
             self.status, self.error, self.fps, self.decode_fps = 'reconnecting', why, 0.0, None
             backoff = 1.0 if got else backoff
             self.S.log(f'{self.label}: {why} after {got} frames, {self.decode_errors} decode errors; reconnecting in {min(backoff, 10):g} s')
             self.stop.wait(min(backoff, 10)); backoff *= 2
+
+    def _swap_codec(self, why):
+        """No frame and a linking error: the camera sends the other codec. Switch, and tell the tablets' relay."""
+        self.codec = 'h264' if self.codec == 'h265' else 'h265'
+        self.passthrough_codec = CODECS[self.codec][3]
+        if self.passthrough is not None:
+            self.passthrough.codec = self.passthrough_codec
+        self.S.log(f'{self.label}: {why[:80]}: trying {self.codec} next')
 
     def _build(self, Gst, url):
         depay, parse, caps, _ = CODECS[self.codec]
