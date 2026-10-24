@@ -37,25 +37,16 @@ The stack counter's live view on a tablet, as a Qt 6.11 / QML app with a C++ cor
 
 ## The Jetson as the server
 
-`tablet/jetson/tablet_feed.py` wraps the Jetson's frozen pool v1 `live_feed.py`. That is the bundle deployed on 2026-10-14; its sha256 matches `quinn_quentin_pool_v1/code`, and it may be older than dev-workstation's `colsr_fusion/deploy`.
-- **Counts and outlines:** from its per-update `overlay()` call.
-- **Video:** the camera's own 4K H.265 comes from a tee in its GStreamer pipeline (one RTSP session, no decode or encode for the tablet).
+Since 2026-10-23 19:11 the Jetson runs **the Mac app's own pipeline on CUDA** (tmux `holomed_gui`, port 8770 on the tailnet address, the same pairing as before). The iPad gets the same controls as with the Mac: camera (cam102 / cam129), Run / Pause / Off, layers, mask model, recording, snapshot, plus the pile gate. Start, stop, deploy and what was checked are in [`jetson/README.md`](jetson/README.md).
 
 | | |
 |---|---|
-| deploy | `scp mac/gui/tablet_link.py tablet/jetson/tablet_feed.py tablet/jetson/tablet_live.sh user@agx:colsr_count/tablet/` |
-| start | `~/colsr_count/tablet/tablet_live.sh` (tmux `colsr_tablet`, port 8770 on the tailnet address, log `~/colsr_count/logs/colsr_tablet.log`, the same outputs as before in `~/colsr_count/out/live`) |
-| stop | `tmux send-keys -t colsr_tablet C-c` |
-| restore the plain service | stop `colsr_tablet`, then `~/colsr_count/code/colsr_live.sh` |
-| pairing code | in the log (`tablet link: pairing code ...`) |
+| stop | `tmux send-keys -t holomed_gui C-c` |
+| fall back to the old wrapper | stop `holomed_gui`, then `~/colsr_count/tablet/tablet_live.sh` (tmux `colsr_tablet`) |
 
-The plain service that ran before, in tmux `colsr_live` from 2026-10-14:
-- Its command: `cd ~/colsr_count/code && PYTHONPATH=~/colsr_count/pydeps TOKENIZERS_PARALLELISM=false ~/colsr/venv/bin/python live_feed.py --source rtsp://192.168.1.102:554/media/live/1/1 --codec h265 --precision fp32 --n 9 --save-every 25 --save-max 100 --out ~/colsr_count/out/live`.
-- It had been failing since Oct 19 with "Error getting capabilities for device /dev/nvhost-nvdec": that long-running process had lost NVDEC. A fresh process decodes fine.
+**The old wrapper** (`tablet/jetson/tablet_feed.py`, kept as the fallback) wraps the frozen pool v1 `live_feed.py`: counts from its `overlay()` call, the camera's own 4K H.265 from a tee in its GStreamer pipeline. It has one camera fixed at start and no pause, layer or model switches; since 2026-10-23 it runs with `--min-rings 4` (a simpler pile gate).
 
-**Not on the Jetson:** live_feed has no pause, layer or model switches, so those commands answer "not on the Jetson". Camera switching isn't there either.
-
-**First run (2026-10-23):** the iPad showed the camera's 4K at 20 fps, with the Jetson's counts and outlines every 1.6-2 s.
+The plain service that ran before it, in tmux `colsr_live` from 2026-10-14 (restore: stop the tablet server, then `~/colsr_count/code/colsr_live.sh`), had been failing since Oct 19 with "Error getting capabilities for device /dev/nvhost-nvdec": that long-running process had lost NVDEC. A fresh process decodes fine.
 
 ## Tailscale
 
