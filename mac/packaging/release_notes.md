@@ -4,6 +4,27 @@ The Qt app counts the instruments in each stack on a tray, live from the PTZ cam
 **The download holds the app only, no model weights.** On first launch it shows which weights are missing and how to fetch
 them (about 1.7 GB).
 
+## What's new in 0.2.0
+
+- **Counting on the Apple GPU by default.** About 3 s per update on an M1 Max, vs about 6.5 s on the CPU, with the same
+  accuracy.
+  - CoLSR runs on the GPU; the rest stays on the CPU.
+  - Torch moves from 2.2.1 to 2.8.
+  - The CPU is one click away on the Models tab (**Counter device**), or `--device cpu`.
+  - Macs without a usable GPU fall back to the CPU by themselves.
+- **Recording** (Record button or Ctrl+R; options on the Record tab). A recording saves:
+  - the camera's original stream, copied without re-encoding;
+  - a labels file with every count update;
+  - optionally, a video with the labels drawn on.
+
+  `render_labels.py` draws labels onto the original video afterwards.
+- **Run / Pause / Off** in the header (Ctrl+P / Ctrl+Shift+P):
+  - Pause keeps the models loaded and resumes at once.
+  - Off unloads them to free memory; switching back on reloads them in a few seconds.
+- **Lighter on the machine.**
+  - The thread budget is worked out from the core count, so the app stays below 80% of the CPU.
+  - The camera's 4K picture is scaled on the GPU.
+
 ## Install
 
 Download `{{ZIP}}` and `{{ZIP}}.sha256` into Downloads, then in Terminal:
@@ -83,6 +104,9 @@ Snapshots and resource logs go to `<data root>/out/gui/`.
 
 ## Notes
 
-- Counting runs on the CPU (fp32), like the validated Mac runner; expect several seconds per update.
+- Counting is fp32 throughout.
+  - **GPU (default):** CoLSR on the Apple GPU, about 3 s per update.
+  - **CPU:** about 6.5 s per update, and matches the validated Mac runner.
+  - The command-line `qq eval` stays on the CPU as the parity reference.
 - The PTZ cameras need `ffmpeg` (`brew install ffmpeg`) and the SSH tunnel to the AGX described in `mac/gui/README.md`.
   Video files and frame folders work without them.
