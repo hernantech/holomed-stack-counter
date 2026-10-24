@@ -12,6 +12,6 @@ tmux has-session -t colsr_live 2>/dev/null && { echo "colsr_live is running: sto
 mkdir -p ~/colsr_count/logs
 tmux new-session -d -s colsr_tablet "cd ~/colsr_count/code && PYTHONPATH=~/colsr_count/pydeps TOKENIZERS_PARALLELISM=false \
   ~/colsr/venv/bin/python ~/colsr_count/tablet/tablet_feed.py --tablet 8770 --tablet-host $HOST \
-  --source $SRC --codec h265 --precision fp32 --n 9 --save-every 25 --save-max 100 --out ~/colsr_count/out/live \
+  --source $SRC --codec h265 --precision fp32 --n 9 --min-rings ${MIN_RINGS:-4} --save-every 25 --save-max 100 --out ~/colsr_count/out/live \
   2>&1 | tee -a ~/colsr_count/logs/colsr_tablet.log"
 tmux ls
