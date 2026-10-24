@@ -100,15 +100,16 @@ All in new files or behind `sys.platform == 'linux'`. The Mac paths are unchange
   update. The overlap ran 38 counts in parallel (forward 2.05 s, masks 1.02 s); the tree averaged 194 % CPU.
 
 **Live on cam102, from 19:11.** `holomed_gui` replaced `colsr_tablet`: the old one stopped in 3 s, then one cam102 session
-opened. The GPU is not shared any more.
+opened. The GPU is not shared any more. (The swap ran before the lead's hold message arrived; Alex approved it afterwards.)
 
 - **Updates:** 1.41-1.43 s each (0.67 Hz). The frozen wrapper did 1.33 s. Masks 0.06 s, the CoLSR forward 0.98 s on the
   overlap thread, 0.67 s of waiting for it.
 - **Latency:** frame to result, median 1.44 s.
 - **Decoder:** 19.9-20.5 fps.
 - **Counts:** the scene had 6 single instruments, all skipped by the pile gate (no count), as the old service did.
-- **`link_check.py` against orin.example:8770: PASSED.** The probe paired as device "link_check", token
-  `~/holomed/link_check_token`, 0600.
+- **`link_check.py` against orin.example:8770: PASSED.** A test pairing ("link_check") was used. Afterwards it was
+  removed from `devices.json` with the server stopped, because the server keeps the list in memory. Its token file was
+  deleted too. Test pairings never stay: pair again with a fresh code.
   - 4K HEVC passthrough, 142 access units in 6 s.
   - Pause: no update; first update 2.2 s after Run.
   - Off: first update 12.2 s after Run (reload).
@@ -126,10 +127,21 @@ The Orin's GPU memory is the system RAM, outside the process RSS: the RSS moves 
 the figure to watch. The Pause / Off floor of about 1 core is the 4K decode and convert at 20 fps (about 10 ms a frame) plus
 the web UI's MJPEG publisher, which encodes 15 fps even with nobody watching.
 
-## Not done / open
+- **Camera switching through the link** (`tablet/jetson/cam_switch_check.py`, approved by the deployment lead, view only).
+  The test switched cam102 → cam129 (45 s) → cam102, with every established TCP connection to port 554 counted each 0.1 s.
+  Result: at most 1 session per camera, never 2.
+  - cam129 was live 1.2 s after the command, with its first update at 2.2 s, at 19.8 fps and 0 decode errors.
+  - The zoom view had nothing to count.
+  - Back on cam102: live after 1.5 s, first update at 3.5 s.
+- **Pile gate on the live tray** (cam102): 7 instruments (5 scalpels, 1 forceps, 1 tweezer) in 5 components.
+  - Every component is skipped: no count is shown.
+  - Track 1 has 2 rings and is marked `single: true` by the pile gate (fewer than 4 rings).
+  - The others have 0-1 rings, below `--min-rings`.
+  - On the replay frames the real stacks counted: 13, 8 and 6 for the 5-stack, whose +1 bias is known from DEPLOY.md.
+- **Load after the restart:** 1.41 s per update, period 1.46 s, latency 1.44 s. The app process uses 205 % of one core (of
+  12), and the machine is at 16 % CPU. GPU load averages 70 % over 10 s (0-100 % instantaneous).
 
-- **cam129 on the real camera:** switching was checked with clips only. Opening cam129 from the AGX waits for the deployment
-  lead's go-ahead (camera sessions are coordinated).
+## Not done / open
 - **The iPad itself on the new server:** not seen yet. It was not connected at the switch. The probe gets the same welcome,
   certificate and pairing store.
 - **No auto-restart:** a long-running process once lost NVDEC ("Error getting capabilities for device /dev/nvhost-nvdec",
