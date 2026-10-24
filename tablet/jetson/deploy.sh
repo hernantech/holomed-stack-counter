@@ -27,18 +27,19 @@ while [ $# -gt 0 ]; do
   esac
 done
 SHA=$(git -C "$REPO" rev-parse --short "$REV")
-echo "deploying $SHA${OVERLAY[*]:+ + overlay ${OVERLAY[*]}} to $AGX:~/$DEST"
+OV=$(IFS=,; echo "${OVERLAY[*]+${OVERLAY[*]}}")
+echo "deploying $SHA${OV:+ + overlay $OV} to $AGX:~/$DEST"
 
 # 1. the code at REV (+ overlay files from the working tree)
 git -C "$REPO" archive --format=tar "$REV" mac tools models.json top_model_serving/registry.json top_model_serving/README.md tablet/jetson \
   | "${SSH[@]}" "$AGX" "mkdir -p ~/$DEST && tar -xf - -C ~/$DEST"
-for f in "${OVERLAY[@]}"; do
+for f in ${OVERLAY[@]+"${OVERLAY[@]}"}; do               # (bash 3.2: an empty array is unbound under set -u)
   "${SSH[@]}" "$AGX" "mkdir -p ~/$DEST/$(dirname "$f")"
   scp -q -o ControlMaster=no -o ControlPath=none -o BatchMode=yes "$REPO/$f" "$AGX:$DEST/$f"
 done
 
 # 2. the layout macshim expects, as symlinks to the Orin's validated copies; the deploy stamp
-"${SSH[@]}" "$AGX" bash -s "$DEST" "$SHA" "$(IFS=,; echo "${OVERLAY[*]:-none}")" <<'EOF'
+"${SSH[@]}" "$AGX" bash -s "$DEST" "$SHA" "${OV:-none}" <<'EOF'
 set -euo pipefail
 D=~/$1
 cd "$D"
