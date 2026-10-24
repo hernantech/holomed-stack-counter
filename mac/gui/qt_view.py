@@ -439,9 +439,45 @@ def chrome(st):
             update_text = 'Paused' if power == 'paused' else 'Models off'
         update_tint = FAINT
     note, note_tint = rec_note(st)
+    if (st.get('relay') or {}).get('fallback'):
+        status_text, status_tint = status_text + ' · relay failed, reading the camera directly', BAD
     return dict(statusText=status_text, statusTint=status_tint, sourceName=name, sourceDetail=detail,
                 updateText=update_text, updateTint=update_tint, recNote=note, recNoteTint=note_tint, recFiles=rec_files(st),
-                **model_notes(st), **rec_chrome(st), **power_chrome(st))
+                **model_notes(st), **rec_chrome(st), **power_chrome(st), **relay_chrome(st))
+
+
+# ---------------------------------------------------------------------- the relay (System tab, "Forward to clients")
+RELAY_ROWS = 4          # cam102, cam102_sub, cam129, cam129_sub: fixed rows with a Copy button each (Backend.copy_relay)
+
+
+def relay_chrome(st):
+    """Status line, tint, and the four client URLs with their reader counts."""
+    R = st.get('relay') or {}
+    on = bool(R.get('on'))
+    n = R.get('readers') or 0
+    if R.get('pending'):
+        status, tint = ('Starting the relay…' if R['pending'] == 'starting' else 'Stopping the relay…'), WARN
+    elif R.get('fallback'):
+        status, tint = f"Relay failed, this app reads the camera directly (one session, as with the option off); clients get nothing. {R.get('error') or ''}", BAD
+    elif R.get('error'):
+        status, tint = f"Relay: {R['error']}", BAD
+    elif on:
+        status = f"Serving on {R.get('host')}:{R.get('port')} ({ {'localhost': 'this Mac only', 'tailscale': 'Tailscale', 'all': 'every interface'}.get(R.get('bind'), R.get('bind'))}), " \
+                 f"{n} reader{'s' if n != 1 else ''} connected; this app reads its camera through it"
+        tint = WARN if R.get('warning') else ACCENT
+        if R.get('warning'):
+            status += f". {R['warning'][0].upper()}{R['warning'][1:]}"
+    elif not R.get('available'):
+        status, tint = 'Unavailable: mediamtx not found (brew install mediamtx; the packaged app bundles it)', MUTED
+    else:
+        status, tint = f"Off. Clients log in with the user and password in {R.get('auth_file')}", MUTED
+    out = dict(relayStatus=status, relayTint=tint, relayOn=on)
+    paths = R.get('paths') or []
+    for i in range(RELAY_ROWS):
+        p = paths[i] if i < len(paths) else None
+        out[f'relayUrl{i}'] = (p.get('url') or '') if p and on else ''
+        out[f'relayNote{i}'] = (f"{p['readers']} reader{'s' if p['readers'] != 1 else ''}" + (', pulling' if p.get('ready') else '')) if p and on else ''
+    return out
 
 
 def widget_state(st):
@@ -454,6 +490,9 @@ def widget_state(st):
              tgHeat=bool(tg.get('heat')), segCam102=kind == 'cam102', segCam129=kind == 'cam129', segFile=kind == 'file',
              tgRecRaw=bool(R.get('raw', True)), tgRecVideo=bool(R.get('video')),
              pwRun=power == 'running', pwPause=power == 'paused', pwOff=power == 'off')
+    RL = st.get('relay') or {}
+    w.update(tgRelay=bool(RL.get('on') or RL.get('pending') == 'starting'), rbLocal=RL.get('bind') == 'localhost',
+             rbTailscale=RL.get('bind') == 'tailscale', rbAll=RL.get('bind') == 'all')
     for i, v in enumerate(MINP):
         w[f'pChip{i}'] = v == minp
     for i, v in enumerate(RES_CHIPS):

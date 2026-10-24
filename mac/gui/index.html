@@ -121,6 +121,14 @@
     </div>
     <div class="card"><h2>Runtime</h2>
       <div class="kv mono" id="s_rt"></div></div>
+    <div class="card"><h2>Forward to clients</h2>
+      <div class="grp" title="serve each camera once to other apps through a bundled relay; this app then reads its camera through it too (one tunnel session per camera)">
+        <label class="tg"><input type="checkbox" id="rl_on"> Forward to clients</label>
+        <select id="rl_bind"><option value="localhost">this Mac only</option><option value="tailscale">Tailscale</option><option value="all">every interface</option></select>
+        <input type="text" id="rl_port" placeholder="port 8560" style="width:84px">
+      </div>
+      <div id="rl_st" class="mono" style="margin-top:6px"></div>
+      <div class="kv mono" id="rl_paths" style="margin-top:6px"></div></div>
   </aside>
 </main>
 <script>
@@ -148,6 +156,23 @@ $('#snap').onclick = () => post('/api/snapshot', {}).then(j => {
 });
 function flash(j) { $('#toast').innerHTML = j.error ? `<span class="bad">${j.error}</span>` : ''; }
 document.querySelectorAll('#pw button[data-s]').forEach(b => b.onclick = () => post('/api/power', {state: b.dataset.s}).then(flash));
+$('#rl_on').onchange = e => post('/api/relay', {on: e.target.checked}).then(flash);
+$('#rl_bind').onchange = e => post('/api/relay', {bind: e.target.value}).then(flash);
+$('#rl_port').onchange = e => post('/api/relay', {port: parseInt(e.target.value) || null}).then(flash);
+function relay(R) {
+  if (!R) return;
+  if (document.activeElement !== $('#rl_on')) $('#rl_on').checked = !!(R.on || R.pending === 'starting');
+  if (document.activeElement !== $('#rl_bind')) $('#rl_bind').value = R.bind || 'localhost';
+  const n = R.readers || 0;
+  $('#rl_st').innerHTML = R.pending ? `<span class="warn">${R.pending}…</span>`
+    : R.fallback ? `<span class="bad">relay failed: this app reads the camera directly (one session, as with the option off); clients get nothing. ${R.error || ''}</span>`
+    : R.error ? `<span class="bad">${R.error}</span>`
+    : R.on ? `serving on ${R.host}:${R.port}, ${n} reader${n === 1 ? '' : 's'}; this app reads its camera through the relay` + (R.warning ? ` · <span class="warn">${R.warning}</span>` : '')
+    : (R.available ? `off · clients log in with ${R.auth_file}` : 'unavailable: mediamtx not found (brew install mediamtx)');
+  $('#rl_paths').innerHTML = R.on ? (R.paths || []).map(p =>
+    `<div>${p.name}</div><div>${p.url} <button data-copy="${p.url}">copy</button> ${p.readers} reader${p.readers === 1 ? '' : 's'}${p.ready ? ', pulling' : ''}</div>`).join('') : '';
+  document.querySelectorAll('#rl_paths button[data-copy]').forEach(b => b.onclick = () => navigator.clipboard.writeText(b.dataset.copy));
+}
 function power(P) {
   if (!P) return;
   document.querySelectorAll('#pw button[data-s]').forEach(b => b.classList.toggle('on', b.dataset.s === P.state));
@@ -289,6 +314,7 @@ async function poll() {
     }
     models(s.models);
     power(s.power);
+    relay(s.relay);
     recording(s.recording);
     resources(s.resources);
     const rt = s.runtime;

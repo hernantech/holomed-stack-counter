@@ -17,6 +17,7 @@ import numpy as np
 
 import overlay_draw as OD
 import recorder as REC
+import relay as RELAY
 import sources as S
 from overlay_draw import BG, BOX_HI, BOX_LO, BOX_T, HEAT_ALPHA, HEAT_LO, PALETTE, QUENTIN, QUINN, RING_T  # noqa: F401  (drawing constants)
 
@@ -134,6 +135,14 @@ def add_args(ap):
                     help='labelled-video encoder: ffmpeg (h264_videotoolbox, fragmented mp4) or cv2 (AVFoundation); auto = ffmpeg if found')
     ap.add_argument('--start-paused', action='store_true', help='models loaded but no inference until Run is pressed (the power switch)')
     ap.add_argument('--start-off', action='store_true', help='no model loaded until Run is pressed (the power switch)')
+    ap.add_argument('--relay', action='store_true',
+                    help='start with "Forward to clients" on: serve each camera once through the bundled relay (mac/gui/relay.py) and read it through it')
+    ap.add_argument('--relay-bind', default='localhost', choices=list(RELAY.BINDS),
+                    help='where the relay listens: localhost (default), the Tailscale address, or all interfaces (anyone with the password can read)')
+    ap.add_argument('--relay-port', type=int, default=None, help=f'the relay\'s RTSP port (default: the first free one from {RELAY.DEFAULT_PORT})')
+    ap.add_argument('--camera-url', action='append', default=[], metavar='CAM=URL',
+                    help='read CAM (cam102 | cam129) from this RTSP url instead of the camera, e.g. another app\'s relay: '
+                         'cam102=rtsp://user:pw@127.0.0.1:8560/cam102 (the environment form is $HOLOMED_CAM_URL_CAM102)')
     ap.set_defaults(clean_overlay=False)       # the Qt app sets it: outlines only on the video, labels drawn by Qt
 
 
@@ -245,6 +254,19 @@ class Pipeline:
         os.makedirs(OUT, exist_ok=True)
         self.rec = REC.Recorder(os.path.join(macshim.OUT, 'recordings'), ffmpeg=S.FFMPEG, backend=a.record_backend, log=S.log, jsonable=clean)
         self.rec.configure(res=a.record_res, fps=a.record_fps, raw=a.record_raw, video=a.record_video)
+        self._fixed_urls = set()                                     # cameras read from --camera-url (another relay): never overridden here
+        for spec in a.camera_url:
+            cam, _, url = spec.partition('=')
+            if cam not in S.CAMS or not url.startswith('rtsp'):
+                raise SystemExit(f'--camera-url {spec!r}: expected cam102=rtsp://... or cam129=rtsp://...')
+            S.URL_OVERRIDE[cam] = url
+            self._fixed_urls.add(cam)
+        # "Forward to clients": the bundled relay (mac/gui/relay.py); while it runs, the app reads its own camera through it
+        self.relay = RELAY.Relay(S.CAMS, S.cam_rtsp_url, bind=a.relay_bind, port=a.relay_port, log=S.log, ensure_tunnel=S.ensure_tunnel,
+                                 on_down=self._relay_down)
+        self._relay_lock, self._relay_req = threading.Lock(), threading.Lock()
+        self._relay_want, self._relay_dirty, self._relay_busy = bool(a.relay), False, False   # the wanted state and its worker
+        self.relay_fallback = None                                   # set when the option was on but the app reads the camera directly
         self.n_pub, self.t_pub0, self.upd_ms = 0, None, []      # run totals for the exit summary: frames shown, update times
         self.marks = []                     # [t_start, t_end | None, counter?] of each update, in resmon time (s since monitor start)
         self.mon = None
@@ -255,6 +277,89 @@ class Pipeline:
             S.log(f'resource monitor unavailable: {e!r}')
         threading.Thread(target=self._publisher, daemon=True).start()
         threading.Thread(target=self._worker, daemon=True).start()
+        if a.relay:
+            self.set_relay(True)
+
+    # ------------------------------------------------------------------ the relay ("Forward to clients")
+    def set_relay(self, on=None, bind=None, port=None):
+        """Start / stop the relay in the background, or change its bind / port (a running relay restarts). While it runs the
+        app reads its own camera through it, so the current camera source is re-opened (a reconnect hitch, a recording
+        continues in a new folder). Returns at once; `relay` in state() shows pending / on / error. Raises ValueError."""
+        if bind is not None and bind not in RELAY.BINDS:
+            raise ValueError(f'relay bind {bind!r}: one of {", ".join(RELAY.BINDS)}')
+        set_port = port is not None
+        if set_port:
+            port = int(port) or None                                 # 0 = back to the default (the first free port from 8560)
+            if port is not None and not 1024 <= port <= 65535:
+                raise ValueError(f'relay port {port}: 1024-65535 (0 = default)')
+        # requests coalesce: the latest wanted state wins and one worker applies it (clicks during a start are not lost)
+        with self._relay_req:
+            if on is not None:
+                self._relay_want = bool(on)
+            if bind is not None:
+                self.relay.bind = bind
+            if set_port:
+                self.relay.port_wanted = port
+            self._relay_dirty = True
+            self.relay.pending = 'starting' if self._relay_want else 'stopping'
+            if not self._relay_busy:
+                self._relay_busy = True
+                threading.Thread(target=self._relay_worker, daemon=True).start()
+
+    def _relay_worker(self):
+        while True:
+            with self._relay_req:
+                if not self._relay_dirty:
+                    self._relay_busy, self.relay.pending = False, None
+                    return
+                self._relay_dirty = False
+                want, bind, port = self._relay_want, self.relay.bind, self.relay.port_wanted
+            try:
+                self._relay_apply(want, bind, port)
+            except Exception as e:
+                S.log(f'relay: {e!r}')
+
+    def _relay_apply(self, want, bind, port):
+        """Bring the relay to (want, bind, port): stop it when it is on but unwanted or started with another bind / port, start
+        it when wanted and off, then re-point the app's own camera (URL_OVERRIDE) and re-open the current camera source."""
+        with self._relay_lock:
+            before = dict(S.URL_OVERRIDE)
+            if self.relay.on and (not want or self.relay.started_with != (bind, port)):
+                self.relay.stop(keep_pending=True)
+                for cam in S.CAMS:
+                    if cam not in self._fixed_urls:
+                        S.URL_OVERRIDE.pop(cam, None)
+            if want and not self.relay.on:
+                st = self.relay.start(bind, port, keep_pending=True)   # "on" is shown only once the app itself reads through it
+                if st['on']:
+                    self.relay_fallback = None
+                    for cam in S.CAMS:
+                        if cam not in self._fixed_urls:
+                            S.URL_OVERRIDE[cam] = self.relay.local_url(cam)
+                else:
+                    self._fallback(st['error'])
+            elif not want:
+                self.relay_fallback = None
+            if S.URL_OVERRIDE != before and self.src_kind in S.CAMS:
+                S.log(f"relay: re-opening {self.src_kind} {'through the relay' if self.relay.on else 'from the camera'}")
+                self.set_source(self.src_kind)
+
+    def _fallback(self, error):
+        """The option is on but the relay is not: the app reads the camera directly (its own single session, as with the option
+        off) and says so loudly, so a silent second session can never happen. Cleared when the relay runs or is turned off."""
+        self.relay_fallback = f'relay failed, reading the camera directly: {error}'
+        S.log(f'RELAY FAILED: {error}. Reading the camera directly (one session, as with the option off); clients get nothing until it is turned on again')
+
+    def _relay_down(self, error):
+        """The poller saw mediamtx exit by itself: back to the camera, loudly (relay.on_down, its own thread)."""
+        with self._relay_lock:
+            before = dict(S.URL_OVERRIDE)
+            for cam in S.CAMS:
+                if cam not in self._fixed_urls:
+                    S.URL_OVERRIDE.pop(cam, None)
+            self._fallback(error)
+            if S.URL_OVERRIDE != before and self.src_kind in S.CAMS:
+                self.set_source(self.src_kind)
 
     # ------------------------------------------------------------------ control
     def bump(self):
@@ -616,6 +721,10 @@ class Pipeline:
         if self.src:
             self.src.close()
         self.rec.stop('app closed')
+        try:
+            self.relay.stop()                                        # no relay outlives the app (a kill -9 leaves one: the next start stops it)
+        except Exception as e:
+            S.log(f'relay stop: {e!r}')
         if self.t_pub0 is not None and self.n_pub > 1:
             S.log(f'run: {self.n_pub} frames shown in {time.monotonic() - self.t_pub0:.0f} s = {self.n_pub / (time.monotonic() - self.t_pub0):.1f} fps; '
                   f'{len(self.upd_ms)} updates, mean {np.mean(self.upd_ms) if self.upd_ms else 0:.0f} ms'
@@ -1027,7 +1136,8 @@ class Pipeline:
                                  src_fps=(src.nominal_fps or src.fps) if src else None,
                                  restart_gap_s=getattr(src, 'restart_gap_s', None) if src else None),
                   power=dict(self.power_info, state=self.power, since_s=round(time.time() - self.power_info['since'], 1),
-                             loading=self.power == 'running' and self.power_info.get('pending') == 'reload'))
+                             loading=self.power == 'running' and self.power_info.get('pending') == 'reload'),
+                  relay=dict(self.relay.status(), via_relay={c: not S.reads_camera_directly(c) for c in S.CAMS}, fallback=self.relay_fallback))
         if r is not None and r.gen == self.gen:
             L = r.line
             st['result'] = dict(age_s=round(time.monotonic() - r.t, 1), frame=L['frame'], counter=L['counter'], n_inst=L['n_inst'],

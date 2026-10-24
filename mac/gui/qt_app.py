@@ -43,6 +43,7 @@ from PySide6.QtQuickControls2 import QQuickStyle  # noqa: E402
 import pipeline as P  # noqa: E402
 import qt_view as V  # noqa: E402
 import recorder as REC  # noqa: E402
+import relay as RELAY  # noqa: E402
 import sources as S  # noqa: E402
 import macshim  # noqa: E402  (already imported by pipeline: paths, data root)
 import modelzoo  # noqa: E402
@@ -58,9 +59,11 @@ RCHIPS = tuple(f'rChip{i}' for i in range(len(V.RES_CHIPS)))
 FCHIPS = tuple(f'fChip{i}' for i in range(len(V.FPS_CHIPS)))
 SELECTS = ('selMask', 'selCounter', 'selDevice')
 POWER = dict(pwRun='running', pwPause='paused', pwOff='off')         # the power switch's segments (Pipeline.set_power)
+RELAY_BINDS = dict(rbLocal='localhost', rbTailscale='tailscale', rbAll='all')   # the relay's bind segments (Pipeline.set_relay)
 OBJECTS = (*TOGGLES, *REC_TOGGLES, *CHIPS, *RCHIPS, *FCHIPS, *SELECTS, *POWER, 'segCam102', 'segCam129', 'segFile', 'fileMenu', 'miVideo',
            'miFolder', 'miPath', 'btnSnap', 'btnRec', 'btnRec2', 'btnReveal', 'pathField', 'pathDlg', 'fileDlg', 'folderDlg', 'scSnap', 'scRec',
-           'scPause', 'scOff', 'scCam1', 'scCam2', 'frame', 'spCpu', 'spRam', 'spMcpu', 'spGpu')
+           'scPause', 'scOff', 'scCam1', 'scCam2', 'frame', 'spCpu', 'spRam', 'spMcpu', 'spGpu',
+           'tgRelay', *RELAY_BINDS, 'relayPort', *(f'cpRelay{i}' for i in range(V.RELAY_ROWS)))
 
 
 @QmlElement
@@ -216,7 +219,8 @@ class Backend(QObject):
                        emptyNote='', classesNote='', maskNote='', maskNoteTint=V.FAINT, counterNote='', deviceNote='',
                        deviceNoteTint=V.FAINT, modelText='', modelTint=V.MUTED,
                        recText='Record', recOn=False, recStatus='', recTint=V.FAINT, recNote='', recNoteTint=V.MUTED, recFiles='',
-                       recSourceFps='Source', powerText='', powerTint=V.FAINT)
+                       recSourceFps='Source', powerText='', powerTint=V.FAINT, relayStatus='', relayTint=V.FAINT, relayOn=False,
+                       **{f'relayUrl{i}': '' for i in range(V.RELAY_ROWS)}, **{f'relayNote{i}': '' for i in range(V.RELAY_ROWS)})
         self._ids = dict(selMask=[], selCounter=[], selDevice=[])    # drop-down index -> id, from the last state
         self.frameReady.connect(self._deliver)                       # emitted from the publisher thread -> queued to this one
         self.pl = pipeline if pipeline is not None else P.Pipeline(args, frame_cb=self._on_frame)
@@ -283,6 +287,17 @@ class Backend(QObject):
     powerText = Property(str, lambda s: s._c['powerText'], notify=chromeChanged)
     powerTint = Property(str, lambda s: s._c['powerTint'], notify=chromeChanged)
     powerVisible = Property(bool, lambda s: bool(s._c['powerText']), notify=chromeChanged)
+    relayStatus = Property(str, lambda s: s._c['relayStatus'], notify=chromeChanged)
+    relayTint = Property(str, lambda s: s._c['relayTint'], notify=chromeChanged)
+    relayOn = Property(bool, lambda s: bool(s._c['relayOn']), notify=chromeChanged)
+    relayUrl0 = Property(str, lambda s: s._c['relayUrl0'], notify=chromeChanged)
+    relayUrl1 = Property(str, lambda s: s._c['relayUrl1'], notify=chromeChanged)
+    relayUrl2 = Property(str, lambda s: s._c['relayUrl2'], notify=chromeChanged)
+    relayUrl3 = Property(str, lambda s: s._c['relayUrl3'], notify=chromeChanged)
+    relayNote0 = Property(str, lambda s: s._c['relayNote0'], notify=chromeChanged)
+    relayNote1 = Property(str, lambda s: s._c['relayNote1'], notify=chromeChanged)
+    relayNote2 = Property(str, lambda s: s._c['relayNote2'], notify=chromeChanged)
+    relayNote3 = Property(str, lambda s: s._c['relayNote3'], notify=chromeChanged)
 
     # header / footer / notes: plain strings and colours, re-read by the QML whenever chromeChanged fires
     statusText = Property(str, lambda s: s._c['statusText'], notify=chromeChanged)
@@ -392,6 +407,12 @@ class Backend(QObject):
             on(name, 'clicked()', lambda *_, s=state: self.power(s))
         on('scPause', 'activated()', lambda *_: self.power('running' if self.pl.power == 'paused' else 'paused'))
         on('scOff', 'activated()', lambda *_: self.power('running' if self.pl.power == 'off' else 'off'))
+        on('tgRelay', 'toggled()', lambda *_: self.relay(on=bool(w['tgRelay'].property('checked'))))
+        for name, b in RELAY_BINDS.items():
+            on(name, 'clicked()', lambda *_, b=b: self.relay(bind=b))
+        on('relayPort', 'accepted()', lambda *_: self.relay(port=w['relayPort'].property('text')))
+        for i in range(V.RELAY_ROWS):
+            on(f'cpRelay{i}', 'clicked()', lambda *_, i=i: self.copy_relay(i))
         on('selMask', 'activated(int)', lambda i, *_: self.pick('mask', i))
         on('selCounter', 'activated(int)', lambda i, *_: self.pick('counter', i))
         on('selDevice', 'activated(int)', lambda i, *_: self.pick('device', i))
@@ -481,6 +502,24 @@ class Backend(QObject):
         except ValueError as e:
             self._say(str(e))
         self._poll()
+
+    def relay(self, on=None, bind=None, port=None):
+        """The System tab's "Forward to clients" switch, bind segments and port field (Pipeline.set_relay)."""
+        try:
+            if port is not None:
+                port = int(str(port).strip()) if str(port).strip() else None
+            self.pl.set_relay(on, bind=bind, port=port)
+            self._say('')
+        except ValueError as e:
+            self._say(str(e))
+        self._poll()
+
+    def copy_relay(self, i):
+        """Copy a client URL (login included) to the clipboard."""
+        url = self._c.get(f'relayUrl{i}', '')
+        if url:
+            QGuiApplication.clipboard().setText(url)
+            self._say('Client URL copied')
 
     def reveal(self):
         """Open the running / last recording's folder in the Finder, else the recordings folder."""
@@ -743,6 +782,8 @@ class IdlePipeline(P.Pipeline):
         self.run_ev.set()
         self.power_info = dict(state='running', since=time.time(), pending=None, first_update_s=None, unload_s=None,
                                rss_before_gb=None, rss_after_gb=None, load_s=None)
+        self.relay, self._relay_lock, self._fixed_urls, self.relay_fallback = RELAY.Relay(S.CAMS, S.cam_rtsp_url, log=S.log), threading.Lock(), set(), None
+        self._relay_req, self._relay_want, self._relay_dirty, self._relay_busy = threading.Lock(), False, False, False
         self.mon = resmon.ResourceMonitor(interval=0.25).start()
 
     def set_source(self, kind, path=None):
@@ -831,6 +872,7 @@ def selftest(a, app, ui):
         for be in backends:
             say('recorder ' + REC.selfcheck(rec_dir, ffmpeg=S.FFMPEG, backend=be))
         say('recorder ' + REC.selfcheck(rec_dir, ffmpeg=S.FFMPEG, backend=backends[0], fps_mode='30'))   # 15 fps source -> 30 fps file
+        say(RELAY.selfcheck(log=lambda *x: None))                       # the bundled relay starts, answers on its API, stops (or is reported missing)
         if not ff:
             say('recorder: ffmpeg not found; labelled videos would use the cv2 fallback (not crash-safe), and a camera cannot be copied')
         import shutil

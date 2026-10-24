@@ -258,6 +258,80 @@ Why so low: with `KMP_BLOCKTIME=0` the six torch threads sleep between kernels i
 second averages about four cores (the default-blocktime build measured 546 % over 10 s on a quiet machine at the same
 thread count), and the mask model's four ORT threads never run at the same time as the counter.
 
+### Forward to clients (the camera relay)
+
+The Mac <-> AGX tunnel carries about 12 Mbit/s and one 4K camera stream is about 6.7, so two processes each opening cam102
+(this app and the tablet server, say) saturate it. **Forward to clients** (System tab; web: the "Forward to clients" card
+and `POST /api/relay {"on": true, "bind": "localhost"|"tailscale"|"all", "port": 8560}`; CLI `--relay`, `--relay-bind`,
+`--relay-port`; off by default) starts a bundled **mediamtx** (MIT, one Go binary, `Contents/Resources/bin/mediamtx` in the
+packaged app, `brew install mediamtx` or `$GUI_MEDIAMTX` in a checkout; `mac/gui/relay.py`) that pulls each camera **once**,
+through the app's own SSH forward and **only while someone reads it** (closed 10 s after the last reader leaves), and serves:
+
+| path | what | for |
+|---|---|---|
+| `rtsp://<user>:<password>@<host>:<port>/cam102`, `/cam129` | the 4K HEVC main stream (`/media/live/1/1`), as the camera sends it | counting (this app, the tablet server), recording |
+| `.../cam102_sub`, `.../cam129_sub` | the 704x576 @ 20 sub-stream (`/media/live/1/2`, about 0.5 Mbit/s) | small previews only |
+
+While it runs **this app reads its own camera through the relay** too, so the tunnel carries one session per camera whatever
+the number of readers; turning it on or off re-opens the current camera (a reconnect hitch; a running recording continues in
+a new folder). The raw copy and the frame refs work as before: the app's ffmpeg still copies what it receives, now from the
+relay, which forwards the camera's packets unchanged. Clients log in with a generated user / password in
+`~/.config/holomed/relay_auth` (one line `user:password`, chmod 600; never in the repo or the logs). The camera's own login
+goes into the relay's config file only (`~/.config/holomed/relay/mediamtx.yml`, chmod 600) and is never given to clients.
+**Bind:** this Mac only (127.0.0.1, default), the Tailscale address (other machines on the tailnet), or every interface
+(0.0.0.0, shown with a warning: anyone on the LAN with the password can read). The tab / card shows each path's client URL
+with a Copy button and the number of connected readers (mediamtx's API on localhost, polled every 2 s). TCP only (through
+tunnels and Tailscale, no UDP port range).
+
+**If the relay fails** (binary missing, port taken, mediamtx exits) while the option is on, the app **reads the camera
+directly** (its own single session, exactly as with the option off) and says so loudly: `RELAY FAILED: ...` in the log, a
+red line on the System tab / web card and in the header status; clients get nothing until the option is turned on again. A
+silent second session is therefore impossible: either the relay owns the camera session and everyone reads from it, or the
+app alone does.
+
+**Robustness.** A pid file: a relay left behind by a `kill -9` of the app is stopped at the next start. Ports: an explicit
+`--relay-port` that is busy is an error; the default (8560) scans ten ports and reports the one used. A dropped camera or
+tunnel: readers are disconnected, the app's own reader restarts after its stall (10 s, 5 s after decode errors), asks the
+path again and the relay re-pulls; the forward is re-checked by the app's source when it reads the camera directly, and by
+the relay start when it does not.
+
+**Measured 2026-10-23 without a camera** (the 4K HEVC test clip, 20 fps, ~7 Mbit/s, published in real time into a plain
+mediamtx standing in for the camera; the app's relay pulled it on demand exactly as it pulls cam102 through the forward;
+`top` over 8 s; the machine busy with other jobs):
+
+| | value |
+|---|---|
+| relay (mediamtx) CPU with 3 readers of the 4K stream (the app + two `ffmpeg -c copy`) | 1.5 % of one core |
+| the relay hop's latency (the same frame at a direct reader and a relayed one, median of 184) | 2 ms (p90 5 ms) |
+| the app's reader through the relay | 20 fps, 0 decode errors, first frame 3.1 s after the click (the on-demand pull + the keyframe) |
+| camera stream dropped and back | the app's reader was live again 6.5 s after the stream returned (its 10 s stall watchdog, then the relay re-pulled) |
+| start | 0.2-0.7 s to a running relay with its API up; a `kill -9`'d app's relay is stopped at the next start |
+| rejected | a wrong password (401), an explicit port already in use (error shown, relay stays off) |
+
+**Measured 2026-10-23 live on cam102** (the web app with `--relay`, counter on, two extra local `ffmpeg -c copy` readers; the
+Mac -> cam102 sessions are the established TCP connections through the app's 127.0.0.1:18554 forward, by process):
+
+| | value |
+|---|---|
+| Mac -> cam102 sessions with the app alone, and with 3 readers | 1 (mediamtx), 1 (mediamtx; relay readers 3) |
+| relay on / video through it, after launch | 1.1 s / 3.5 s |
+| CPU over 10 s: relay (mediamtx), the app's reader ffmpeg, each extra reader | 2.3 %, 13.2 %, 0.7 % |
+| source fps through the relay over 20 s, decode errors, restarts | 16-23 (decoder 19.9), 0, 0 |
+| the app's reader killed: live again through the relay | 2.9 s |
+| the relay killed: `RELAY FAILED` logged, live directly (one session, now the app's ffmpeg) | 4.5 s |
+| the relay re-enabled: live through it again | 3.3 s |
+| the camera password in the relay log / the app log | no / no |
+
+Why mediamtx: an RTSP server that pulls on demand, authenticates readers, counts them through an API and runs as one
+55 MB static binary (MIT); an `ffmpeg -c copy` fan-out has no on-demand pull, no auth and no reader count, and a Python RTSP
+server would have to be written. The hop costs 2 ms and 1-2 % CPU, well inside the 80 % budget.
+
+**Reading through the relay from another process** (the tablet server's `sources.py`, a script): point the camera at the
+relay with `--camera-url cam102=rtsp://<user>:<password>@127.0.0.1:8560/cam102` or the environment,
+`HOLOMED_CAM_URL_CAM102=rtsp://...` (`HOLOMED_CAM_URL_CAM129` likewise), the login being the line in
+`~/.config/holomed/relay_auth`. `sources.rtsp_url(cam)` returns that URL and the process then does not touch the SSH forward
+for that camera (`sources.reads_camera_directly`). VLC / ffplay: open the client URL from the tab.
+
 ## Web app (still has JavaScript: index.html)
 
 A local web page: live feed from one of the two PTZ cameras on the AGX's site LAN (or a local video / frames folder),
