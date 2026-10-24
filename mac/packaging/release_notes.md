@@ -4,6 +4,20 @@ The Qt app counts the instruments in each stack on a tray, live from the PTZ cam
 **The download holds the app only, no model weights.** On first launch it shows which weights are missing and how to fetch
 them (about 1.7 GB).
 
+## What's new in 0.2.1
+
+- **Faster updates.** Each update runs CoLSR's GPU pass while the same frame's segmentation runs on the CPU.
+  - About 2.1 s per update on an M1 Max instead of about 2.7 s; results reach the screen about 0.6 s sooner.
+  - The counts are identical; `--no-overlap` turns it off.
+  - The System tab shows the update period and how long results take to appear.
+- **Forward to clients** (System tab, off by default): the app pulls each camera once and serves it to other readers on
+  this Mac or your Tailscale network.
+  - Paths: `rtsp://…:8560/cam102`, `/cam129` and the small `/cam102_sub`, `/cam129_sub` previews.
+  - Readers use a generated password; the camera's own login is never shared.
+  - It's a bundled mediamtx relay (MIT): about 2 % of one core, a 1–2 ms hop.
+  - If the relay fails, the app says so and reads the camera directly.
+- The download is about 50 MB larger (the relay binary).
+
 ## What's new in 0.2.0
 
 - **Counting on the Apple GPU by default.** About 3 s per update on an M1 Max, vs about 6.5 s on the CPU, with the same
