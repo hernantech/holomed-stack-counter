@@ -281,6 +281,78 @@ Pacing: `--mask-period 2` (min seconds between RF-DETR-only updates when the cou
 about 4 cores) and `--count-period 0` (min seconds between counter updates; 0 = back to back, freshest overlay; set e.g. 3
 to leave idle gaps and cut CPU). Turning "RF-DETR masks" off stops all model work (feed only, about 0.7 core).
 
+### Overlap: each frame's masks beside its own CoLSR forward (`--overlap`, on by default)
+
+Sequentially, an update computes its masks (RF-DETR, ORT on the CPU) and then the count: the CoLSR forward, the
+post-processing and the heads. The CoLSR forward runs on the whole frame and does not need the masks; only the ROI crops and
+the heads after it do. So with the overlap, the update starts the frame's CoLSR forward on a `colsr-forward` thread first,
+and computes the same frame's masks on the worker while it runs. `lc.count()` then takes the finished forward: its call
+waits for it and checks that the input tensor is identical (`torch.equal`, else it runs the forward again). The masks leave
+the critical path, and the count and the masks always come from the same frame, with the same seq, ref and `pts_time` as
+before. `--no-overlap` restores the sequential order.
+
+- **The 80 % rule.**
+  - **metal:** the forward is on the GPU (about 0.45 cores for the sync and copies), so the masks keep the mask model as
+    loaded, with ORT at min(4, threads).
+  - **cpu:** the forward takes the torch threads, so the masks use a 1-thread copy of the mask model (`ort_ov_cpu` =
+    budget - torch - 1, at least 1). Then torch 6 + ORT 1, and later + the field thread 1, stays within the 8-core budget.
+    ORT gives identical masks at 1, 2 and 4 threads (0 differing pixels on 5 real_v2 frames).
+  - The heads never run beside the masks.
+- **Nothing outlives an update.** The early forward always ends inside the update that started it: either the count takes
+  it, or it is waited for and discarded when no stack is found. It runs under the update's compute lock, like everything
+  in an update. So a mask-model, device or source switch, Pause / Off (and the unload) or a recording start / stop never
+  finds one in flight, and there is no prefetched state to go stale. The forward is started early only while stacks are
+  being counted: after an update with no stack the next one runs sequentially, so an empty tray does not burn GPU forwards.
+- **Visible in:**
+  - the System tab: Overlap, Counts, Forward / masks, Update period, Result latency;
+  - the web Runtime card: overlap, period / latency;
+  - `/api/state` (`overlap`);
+  - each update line: `overlap` (parallel / sequential / off), `latency_ms` (frame capture to result) and `ov_fwd` (the
+    early forward's time; `cnt_colsr_fwd` is then the wait for it);
+  - the exit log line.
+
+**Why not the next frame's masks.** The first version computed the next frame's masks during this frame's forward. The
+masks left the critical path just the same, but the next frame had to be chosen during this update. That made the latency
+about one count longer (metal 6.0–6.4 s against 2.9–3.8 s sequential), and it needed stale-prefetch handling. The same-frame
+version hides the masks equally and makes the latency shorter, not longer.
+
+**Parity** (6-frame folder, 8 counts per config, with the tablet server running): every file's pool is identical with and
+without the overlap on both devices, and the same each time within a run. There were no mismatches and no unused early
+forwards.
+
+| device | 0492 | 0569 | 0704 | 1024 |
+|---|---|---|---|---|
+| metal | 5.923 | 8.464 | 12.968 | 13.108 |
+| cpu | 5.923 | 8.464 | – | 13.108 |
+
+`qq eval` is unaffected.
+
+**Timing.** Taken with the tablet server running (`build/wt-tablet-live`, live cam102, about 1–2.5 cores), 2026-10-23
+17:57–18:02. Settings:
+
+- 10 counts per config (after one warm-up count), configs alternated within one job;
+- the 60-frame folder;
+- `--threads 6` passed explicitly (heavy.sh would give 2 threads while a GUI runs), at nice 20;
+- CPU % is this process tree, from resmon's 1 s samples.
+
+| config, in run order | update period, mean (median) | latency median (max) | masks | early forward / wait | heads | CPU % mean / peak |
+|---|---|---|---|---|---|---|
+| metal, overlap | 2.60 (2.65) s | 2.79 (3.23) s | 0.64 | 1.11 / 0.21 | 1.07 | 286 / 383 |
+| metal, `--no-overlap` | 2.92 (2.98) s | 3.22 (3.43) s | 0.45 | – / (fwd 1.00) | 1.04 | 212 / 313 |
+| cpu, overlap | 5.50 (5.44) s | 5.65 (6.13) s | 1.48 (1 thread) | 4.36 / 2.69 | 0.93 | 337 / 401 |
+| cpu, `--no-overlap` | 5.93 (6.05) s | 6.20 (6.50) s | 0.39 | – / (fwd 4.22) | 0.90 | 311 / 364 |
+| metal, overlap | 2.11 (2.17) s | 2.42 (2.80) s | 0.42 | 0.94 / 0.32 | 0.94 | 267 / 330 |
+| metal, `--no-overlap` | 2.83 (2.79) s | 3.11 (3.38) s | 0.43 | – / (fwd 0.99) | 0.97 | 216 / 313 |
+
+- **metal:** the update period drops from about 2.9 s to 2.1–2.6 s (−0.52 s, about −18 %), and the latency drops by the same,
+  from about 3.2 s to 2.4–2.8 s.
+- **cpu:** −0.43 s (about −7 %). Its masks are on 1 ORT thread beside the 6 torch threads, so they gain less.
+- **CPU:** peaks stay at 401 % or less (the cap is 800 %). The overlap raises the mean by 70–90 % on metal, because the masks
+  now run while the GPU works instead of after it.
+- **Counts:** every count ran in parallel, with no mismatch and no unused early forward. The per-file parity, the selftest
+  (on and `--no-overlap`) and an interaction run (mask-model, device and source switches, Pause / Run, Off / Run, recording
+  start / stop) all pass.
+
 ## Mask-model, counter and device selectors
 
 Three selectors, in the web header (**Mask model**, **Counter heads**, **Device**, an amber "loading ..." note next to them, plus a

@@ -729,6 +729,11 @@ class IdlePipeline(P.Pipeline):
         self.counter_sel = a.counter_heads
         self.device_sel = (a.device or macshim.app_device_name()).strip().lower()
         self.dev_opts, self._dev_req, self._trim_req = macshim.devices(), False, False
+        self.threads = P.thread_budget(a)
+        self.overlap, self._spec, self._ov_masker, self._last_comps = bool(a.overlap), None, None, True
+        self.ov_stats = dict(parallel=0, sequential=0, wasted=0, mismatch=0, wait_s=[], fwd_s=[], masks_s=[])
+        self.res_t, self.lat_s = [], []
+        self.upd_ms = []
         self.entries, _ = modelzoo.load_registry(a.registry, self.classes)
         self.mm = modelzoo.MaskerManager(self.entries)
         self.switch, self.stream_ts, self.n_updates, self.marks, self.last_snapshot, self.lc = None, [], 0, [], None, None
