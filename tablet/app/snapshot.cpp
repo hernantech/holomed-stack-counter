@@ -4,6 +4,9 @@
 #include "overlay.h"
 
 #include <QElapsedTimer>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QGuiApplication>
 #include <QImage>
 #include <QQmlComponent>
@@ -65,7 +68,19 @@ int runSnapshot(const SnapshotArgs &a)
     win.setRenderTarget(QQuickRenderTarget::fromRhiRenderTarget(rt.get()));
 
     backend.bind(root);
-    backend.connectServer(a.host, a.port, a.code);
+    if (!a.stateFile.isEmpty()) {
+        QFile f(a.stateFile);
+        if (!f.open(QIODevice::ReadOnly))
+            return 4;
+        backend.loadState(QJsonDocument::fromJson(f.readAll()).object());
+    } else {
+        backend.connectServer(a.host, a.port, a.code);
+    }
+    if (a.tab >= 0)
+        QTimer::singleShot(500, root, [root, tab = a.tab] {
+            if (QObject *o = root->findChild<QObject *>(QStringLiteral("tabs")))
+                o->setProperty("currentIndex", tab);
+        });
     if (a.glance)
         QTimer::singleShot(3000, &backend, [&backend] { backend.setGlance(true); });
 

@@ -13,6 +13,8 @@ struct SnapshotArgs {
     double afterS = 6.0;
     QSize size{1366, 1024};
     bool glance = false;
+    int tab = -1;          // show this tab (0 Count, 1 Layers, 2 Connect, 3 System)
+    QString stateFile;     // render this saved server state (JSON) instead of connecting
 };
 
 int runSnapshot(const SnapshotArgs &a);

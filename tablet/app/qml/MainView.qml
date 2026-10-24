@@ -309,6 +309,23 @@ Item {
                             width: systemPage.availableWidth
                             spacing: 16
                             Item { Layout.preferredHeight: 4 }
+                            ColumnLayout {
+                                visible: backend.ui.modelsVisible
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Heading { text: "Mask model" }
+                                Select { objectName: "selMask"; model: backend.maskOptions; Layout.fillWidth: true }
+                                Text { text: backend.ui.maskNote; color: backend.ui.maskNoteTint; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Item { Layout.preferredHeight: 6 }
+                                Heading { text: "Counter" }
+                                Select { objectName: "selCounter"; model: backend.counterOptions; Layout.fillWidth: true }
+                                Text { text: backend.ui.counterNote; visible: backend.ui.counterNote; color: Theme.faint; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Item { Layout.preferredHeight: 6 }
+                                Heading { text: "Counter device" }
+                                Select { objectName: "selDevice"; model: backend.deviceOptions; Layout.fillWidth: true }
+                                Text { text: backend.ui.deviceNote; color: backend.ui.deviceNoteTint; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Divider { Layout.topMargin: 6 }
+                            }
                             Heading { text: "Link" }
                             KV { model: backend.linkRows }
                             Divider {}

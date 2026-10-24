@@ -64,6 +64,9 @@ Backend::Backend(QObject *parent)
       m_linkRows(new RowsModel({"label", "value", "tint"}, this)),
       m_serverRows(new RowsModel({"label", "value", "tint"}, this)),
       m_servers(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
+      m_maskOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
+      m_counterOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
+      m_deviceOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_statsTimer(new QTimer(this))
 {
     // defaults for every ui key the QML binds to
@@ -73,6 +76,11 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("statusText"), QStringLiteral("Not connected"));
     m_ui->insert(QStringLiteral("emptyNote"), QStringLiteral("Connect to a server in the Connect tab."));
     m_ui->insert(QStringLiteral("emptyVisible"), true);
+    for (const char *k : {"maskNote", "counterNote", "deviceNote"})
+        m_ui->insert(QString::fromLatin1(k), QString());
+    m_ui->insert(QStringLiteral("maskNoteTint"), QString::fromLatin1(vm::FAINT));
+    m_ui->insert(QStringLiteral("deviceNoteTint"), QString::fromLatin1(vm::FAINT));
+    m_ui->insert(QStringLiteral("modelsVisible"), false);
     m_ui->insert(QStringLiteral("toast"), QString());
     m_ui->insert(QStringLiteral("toastTint"), QString::fromLatin1(vm::MUTED));
     m_ui->insert(QStringLiteral("linkText"), QStringLiteral("Not connected"));
@@ -150,6 +158,9 @@ QObject *Backend::dotsModel() const { return m_overlay->dots(); }
 QObject *Backend::heatModel() const { return m_overlay->heat(); }
 QObject *Backend::tagsModel() const { return m_overlay->tags(); }
 QObject *Backend::serversModel() const { return m_servers; }
+QObject *Backend::maskOptions() const { return m_maskOpts; }
+QObject *Backend::counterOptions() const { return m_counterOpts; }
+QObject *Backend::deviceOptions() const { return m_deviceOpts; }
 QObject *Backend::glanceModel() const { return m_overlay->glance(); }
 QObject *Backend::pulseModel() const { return m_overlay->pulses(); }
 
@@ -277,6 +288,11 @@ void Backend::bind(QObject *root)
         o->setProperty("checked", m_background);
     if (QObject *o = m_controls.value(QStringLiteral("serverSelect")))
         QObject::connect(o, SIGNAL(activated(int)), new IntRelay([this](int i) { pickServer(i); }, this), SLOT(fire(int)));
+    for (const auto &[name, kind] : {std::pair{"selMask", "mask"}, std::pair{"selCounter", "counter"}, std::pair{"selDevice", "device"}}) {
+        const QString k = QString::fromLatin1(kind);
+        if (QObject *o = m_controls.value(QString::fromLatin1(name)))
+            QObject::connect(o, SIGNAL(activated(int)), new IntRelay([this, k](int i) { pickModel(k, i); }, this), SLOT(fire(int)));
+    }
     if (QObject *o = m_controls.value(QStringLiteral("tabs"))) {        // the tab shown last time
         o->setProperty("currentIndex", m_settings.value(QStringLiteral("ui/tab"), 0).toInt());
         QObject::connect(o, SIGNAL(currentIndexChanged()), new Relay([this, o] {
@@ -469,6 +485,19 @@ void Backend::applyState(const QJsonObject &st)
     setUi(QStringLiteral("emptyNote"), empty);
     setUi(QStringLiteral("emptyVisible"), !empty.isEmpty());
     m_serverRows->setRows(vm::serverRows(st));
+    m_maskOpts->setRows(vm::modelOptions(st, QStringLiteral("mask")));
+    m_counterOpts->setRows(vm::modelOptions(st, QStringLiteral("counter")));
+    m_deviceOpts->setRows(vm::modelOptions(st, QStringLiteral("device")));
+    for (const auto &[name, kind] : {std::pair{"selMask", "mask"}, std::pair{"selCounter", "counter"}, std::pair{"selDevice", "device"}}) {
+        QObject *o = m_controls.value(QString::fromLatin1(name));
+        const int i = vm::modelSelected(st, QString::fromLatin1(kind));
+        if (o && o->property("currentIndex").toInt() != i)
+            o->setProperty("currentIndex", i);            // the selection (what runs may still be loading: see the note)
+    }
+    const QVariantMap mn = vm::modelNotes(st);
+    for (auto it = mn.cbegin(); it != mn.cend(); ++it)
+        setUi(it.key(), it.value());
+    setUi(QStringLiteral("modelsVisible"), m_maskOpts->count() > 0);
     const QVariantMap w = vm::widgetState(st);
     for (auto it = w.cbegin(); it != w.cend(); ++it) {
         QObject *o = m_controls.value(it.key());
@@ -788,6 +817,17 @@ void Backend::pickServer(int i)
         connectServer(host, port, QString());
     else
         toast(QStringLiteral("Enter the pairing code %1 shows, then Connect").arg(host), vm::WARN);
+}
+
+void Backend::pickModel(const QString &kind, int i)
+{
+    const QStringList ids = vm::modelIds(m_state, kind);
+    if (i < 0 || i >= ids.size())
+        return;
+    static const QHash<QString, QString> op{{QStringLiteral("mask"), QStringLiteral("mask_model")},
+                                            {QStringLiteral("counter"), QStringLiteral("counter")},
+                                            {QStringLiteral("device"), QStringLiteral("device")}};
+    command(op.value(kind), {{QStringLiteral("id"), ids.at(i)}});
 }
 
 #include "backend.moc"

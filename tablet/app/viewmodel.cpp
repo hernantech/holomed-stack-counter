@@ -1,6 +1,7 @@
 #include "viewmodel.h"
 
 #include <QJsonArray>
+#include <algorithm>
 #include <cmath>
 
 namespace vm {
@@ -237,6 +238,147 @@ QList<QVariantMap> serverRows(const QJsonObject &st)
     if (!err.isEmpty())
         out << row(QStringLiteral("Error"), err.left(160), BAD);
     return out;
+}
+
+namespace {
+
+QJsonArray opts(const QJsonObject &st, const QString &kind)
+{
+    return st.value(QStringLiteral("models")).toObject().value(kind).toObject().value(QStringLiteral("options")).toArray();
+}
+
+QString cap(QString s)
+{
+    if (!s.isEmpty())
+        s[0] = s[0].toUpper();
+    return s;
+}
+
+QString maskOptionNote(const QJsonObject &o, bool active)
+{
+    if (!o.value(QStringLiteral("enabled")).toBool()) {
+        QString r = o.value(QStringLiteral("reason")).toString();
+        if (r.startsWith(QStringLiteral("file missing: "))) {
+            const QStringList parts = r.mid(14).split(QLatin1Char('/'));
+            r = QStringLiteral("Not exported yet: …/") + parts.mid(std::max(0, int(parts.size()) - 2)).join(QLatin1Char('/'));
+        }
+        return cap(r);
+    }
+    const int nc = int(o.value(QStringLiteral("classes")).toArray().size());
+    QStringList bits{QStringLiteral("%1 px").arg(o.value(QStringLiteral("res")).toInt()),
+                     nc == 1 ? QStringLiteral("one class") : QStringLiteral("%1 classes").arg(nc),
+                     QStringLiteral("threshold %1").arg(o.value(QStringLiteral("tau")).toDouble())};
+    if (o.value(QStringLiteral("deployable")).isBool() && !o.value(QStringLiteral("deployable")).toBool())
+        bits << QStringLiteral("research checkpoint");
+    const QString state = o.value(QStringLiteral("state")).toString();
+    if (state == QLatin1String("loading"))
+        bits << QStringLiteral("loading…");
+    else if (state == QLatin1String("failed"))
+        bits << QStringLiteral("last load failed");
+    else if (o.value(QStringLiteral("cached")).toBool() && !active)
+        bits << QStringLiteral("loaded, switches at once");
+    QString out = bits.mid(0, 3).join(QStringLiteral(", "));
+    for (const QString &b : bits.mid(3))
+        out += QStringLiteral(" · ") + b;
+    return out;
+}
+
+QVariantMap opt(const QString &label, bool ok, const QString &note, bool active)
+{
+    return {{QStringLiteral("optLabel"), label}, {QStringLiteral("optOk"), ok},
+            {QStringLiteral("optTint"), QString::fromLatin1(ok ? TEXT : FAINT)}, {QStringLiteral("optNote"), note},
+            {QStringLiteral("optNoteVisible"), !note.isEmpty()}, {QStringLiteral("optActive"), active}};
+}
+
+} // namespace
+
+QList<QVariantMap> modelOptions(const QJsonObject &st, const QString &kind)
+{
+    const QJsonObject m = st.value(QStringLiteral("models")).toObject().value(kind).toObject();
+    QList<QVariantMap> out;
+    for (const auto &v : opts(st, kind)) {
+        const QJsonObject o = v.toObject();
+        const QString id = o.value(QStringLiteral("id")).toString(), label = o.value(QStringLiteral("label")).toString(id);
+        if (kind == QLatin1String("mask")) {
+            const bool act = id == m.value(QStringLiteral("active")).toString();
+            out << opt(label, o.value(QStringLiteral("enabled")).toBool(), maskOptionNote(o, act), act);
+        } else if (kind == QLatin1String("counter")) {
+            const QJsonArray h = o.value(QStringLiteral("heads")).toArray();
+            QStringList hs;
+            for (const auto &x : h)
+                hs << x.toString();
+            out << opt(label, true, h.size() < 6 ? hs.join(QStringLiteral(", ")) : QStringLiteral("all six heads"),
+                       id == m.value(QStringLiteral("selected")).toString());
+        } else {
+            const bool ok = !(o.value(QStringLiteral("available")).isBool() && !o.value(QStringLiteral("available")).toBool());
+            const QString note = ok ? o.value(QStringLiteral("note")).toString()
+                                    : QStringLiteral("Not available here: %1").arg(o.value(QStringLiteral("reason")).toString(QStringLiteral("no GPU")));
+            out << opt(label, ok, note, id == m.value(QStringLiteral("running")).toString());
+        }
+    }
+    return out;
+}
+
+QStringList modelIds(const QJsonObject &st, const QString &kind)
+{
+    QStringList ids;
+    for (const auto &v : opts(st, kind))
+        ids << v.toObject().value(QStringLiteral("id")).toString();
+    return ids;
+}
+
+int modelSelected(const QJsonObject &st, const QString &kind)
+{
+    return int(modelIds(st, kind).indexOf(st.value(QStringLiteral("models")).toObject().value(kind).toObject().value(QStringLiteral("selected")).toString()));
+}
+
+QVariantMap modelNotes(const QJsonObject &st)
+{
+    const QJsonObject M = obj(st, "models"), mk = obj(M, "mask"), ct = obj(M, "counter"), dv = obj(M, "device");
+    QHash<QString, QJsonObject> mo;
+    for (const auto &v : mk.value(QStringLiteral("options")).toArray())
+        mo.insert(v.toObject().value(QStringLiteral("id")).toString(), v.toObject());
+    const QJsonObject act = mo.value(mk.value(QStringLiteral("active")).toString());
+    QJsonObject ld;
+    for (const auto &o : std::as_const(mo))
+        if (o.value(QStringLiteral("state")).toString() == QLatin1String("loading"))
+            ld = o;
+    QString note;
+    const char *tint = FAINT;
+    if (!mk.value(QStringLiteral("error")).toString().isEmpty())
+        note = QStringLiteral("Could not load: %1").arg(mk.value(QStringLiteral("error")).toString().left(160)), tint = BAD;
+    else if (!ld.isEmpty())
+        note = QStringLiteral("Loading %1… %2 s.%3").arg(ld.value(QStringLiteral("id")).toString(), f(ld.value(QStringLiteral("loading_s"))),
+                                                       act.isEmpty() ? QString() : QStringLiteral(" %1 keeps running.").arg(act.value(QStringLiteral("id")).toString())),
+        tint = WARN;
+    else if (!act.isEmpty())
+        note = QStringLiteral("Running %1: %2. Loaded in %3 s.").arg(act.value(QStringLiteral("id")).toString(), maskOptionNote(act, true),
+                                                                   f(act.value(QStringLiteral("load_s")), 1));
+    else
+        note = QStringLiteral("Loading the first mask model…"), tint = WARN;
+    QStringList heads;
+    for (const auto &x : ct.value(QStringLiteral("heads")).toArray())
+        heads << x.toString();
+    // the device line (qt_view.device_note)
+    QHash<QString, QString> dl;
+    for (const auto &v : dv.value(QStringLiteral("options")).toArray())
+        dl.insert(v.toObject().value(QStringLiteral("id")).toString(), v.toObject().value(QStringLiteral("label")).toString());
+    const QString sel = dv.value(QStringLiteral("selected")).toString(), run = dv.value(QStringLiteral("running")).toString();
+    QString dnote;
+    const char *dtint = FAINT;
+    if (!dv.value(QStringLiteral("note")).toString().isEmpty())
+        dnote = cap(dv.value(QStringLiteral("note")).toString()), dtint = WARN;
+    else if (run.isEmpty())
+        dnote = QStringLiteral("The counter loads on the %1 with the first count.").arg(dl.value(sel, sel));
+    else if (run != sel)
+        dnote = QStringLiteral("Moving the counter to the %1… the video keeps playing.").arg(dl.value(sel, sel)), dtint = WARN;
+    else
+        dnote = QStringLiteral("Running on the %1%2.").arg(dl.value(run, run), dv.value(QStringLiteral("warm_up_s")).isDouble()
+                                                                                     ? QStringLiteral(", GPU warm-up %1 s").arg(f(dv.value(QStringLiteral("warm_up_s")), 1))
+                                                                                     : QString());
+    return {{QStringLiteral("maskNote"), note}, {QStringLiteral("maskNoteTint"), QString::fromLatin1(tint)},
+            {QStringLiteral("counterNote"), heads.isEmpty() ? QString() : QStringLiteral("Averaging ") + heads.join(QStringLiteral(", "))},
+            {QStringLiteral("deviceNote"), dnote}, {QStringLiteral("deviceNoteTint"), QString::fromLatin1(dtint)}};
 }
 
 } // namespace vm

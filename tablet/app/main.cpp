@@ -40,7 +40,10 @@ int main(int argc, char **argv)
     QCommandLineOption oSettings(QStringLiteral("settings"), QStringLiteral("Keep settings (pairings) as INI files in this folder (tests)."),
                                  QStringLiteral("dir"));
     QCommandLineOption oGlance(QStringLiteral("glance"), QStringLiteral("Snapshot test: Glance mode on."));
-    p.addOptions({oConnect, oCode, oSnap, oAfter, oSize, oSettings, oGrab, oGlance});
+    QCommandLineOption oState(QStringLiteral("state"), QStringLiteral("Snapshot test: render this saved server state (JSON), no link."),
+                              QStringLiteral("json"));
+    QCommandLineOption oTab(QStringLiteral("tab"), QStringLiteral("Snapshot test: show this tab (0-3)."), QStringLiteral("n"));
+    p.addOptions({oConnect, oCode, oSnap, oAfter, oSize, oSettings, oGrab, oGlance, oState, oTab});
     p.process(app);
     if (p.isSet(oSettings)) {
         QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -65,6 +68,8 @@ int main(int argc, char **argv)
         a.code = p.value(oCode);
         a.afterS = p.value(oAfter).toDouble();
         a.glance = p.isSet(oGlance);
+        a.stateFile = p.value(oState);
+        a.tab = p.isSet(oTab) ? p.value(oTab).toInt() : -1;
         const QStringList wh = p.value(oSize).split(QLatin1Char('x'));
         if (wh.size() == 2)
             a.size = QSize(wh[0].toInt(), wh[1].toInt());

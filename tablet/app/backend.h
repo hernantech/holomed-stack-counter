@@ -38,10 +38,14 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *heatModel READ heatModel CONSTANT)
     Q_PROPERTY(QObject *tagsModel READ tagsModel CONSTANT)
     Q_PROPERTY(QObject *serversModel READ serversModel CONSTANT)
+    Q_PROPERTY(QObject *maskOptions READ maskOptions CONSTANT)
+    Q_PROPERTY(QObject *counterOptions READ counterOptions CONSTANT)
+    Q_PROPERTY(QObject *deviceOptions READ deviceOptions CONSTANT)
     Q_PROPERTY(QObject *glanceModel READ glanceModel CONSTANT)
     Q_PROPERTY(QObject *pulseModel READ pulseModel CONSTANT)
 
 public:
+    void loadState(const QJsonObject &st) { applyState(st); }   // tests: show a saved server state, no link
     explicit Backend(QObject *parent = nullptr);
     ~Backend() override;
 
@@ -54,6 +58,9 @@ public:
     QObject *heatModel() const;
     QObject *tagsModel() const;
     QObject *serversModel() const;
+    QObject *maskOptions() const;
+    QObject *counterOptions() const;
+    QObject *deviceOptions() const;
     QObject *glanceModel() const;
     QObject *pulseModel() const;
     Overlay *overlay() const { return m_overlay; }
@@ -97,6 +104,7 @@ private:
     void rememberServer();
     void refreshServers();
     void pickServer(int i);
+    void pickModel(const QString &kind, int i);   // kind: mask | counter | device -> the server's mask_model / counter / device
     void clampZoom();
     void resetZoom();
     void applyState(const QJsonObject &st);
@@ -116,7 +124,7 @@ private:
     bool m_clamping = false;
     QQmlPropertyMap *m_ui;
     Overlay *m_overlay;
-    RowsModel *m_stacks, *m_linkRows, *m_serverRows, *m_servers;
+    RowsModel *m_stacks, *m_linkRows, *m_serverRows, *m_servers, *m_maskOpts, *m_counterOpts, *m_deviceOpts;
     QStringList m_recent;                                   // "host:port", most recent first (settings servers/recent)
     bool m_background = true;                               // keep running in the background (settings app/background)
     bool m_inBackground = false;
