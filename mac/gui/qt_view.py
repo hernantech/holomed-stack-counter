@@ -105,7 +105,26 @@ def resource_rows(st):
             row('Machine memory', f"{f(used, 1)} of {f(tot)} GB, swap {f(L.get('swap_used_gb'), 1)} GB"),
             row('Graphics', f"{f(L.get('gpu_util_pct'))} %, {f(L.get('gpu_mem_gb'), 2)} GB"),
             row('Load average', f(load, 1), WARN if load is not None and load > 10 else TEXT)]
+    rows += overlap_rows(st)
     rows += decoder_rows(st)
+    return rows
+
+
+def overlap_rows(st):
+    """System tab: the overlap (next frame's masks during the CoLSR forward), the update period and the result latency."""
+    o = st.get('overlap')
+    if not o:
+        return []
+    if not o['on']:
+        rows = [row('Overlap', 'off: the masks, then the count', MUTED)]
+    else:
+        rows = [row('Overlap', f"on: each frame's masks run beside {o['where']}"),
+                row('Counts', f"{o['parallel']} in parallel, {o['sequential']} sequential"
+                    + (f", {o['wasted']} early forwards unused (no stack)" if o['wasted'] else ''))]
+        if o['forward_s']:
+            rows.append(row('Forward / masks', f"{f(o['forward_s'], 2)} s / {f(o['masks_s'], 2)} s, waited {f(o['wait_s'], 2)} s"))
+    rows += [row('Update period', f"{f(o['period_s'], 2)} s" if o['period_s'] else '–'),
+             row('Result latency', f"{f(o['latency_s'], 2)} s from frame capture (max {f(o['latency_max_s'], 2)} s)" if o['latency_s'] else '–')]
     return rows
 
 
@@ -395,6 +414,8 @@ def power_chrome(st):
     if state == 'paused':
         return dict(powerText='Paused: models in memory, no counting', powerTint=WARN)
     if state == 'off':
+        if P.get('unload_s') is None:                     # the worker unloads once the update in flight is done (up to one update)
+            return dict(powerText='Turning the models off after the update in flight…', powerTint=WARN)
         freed = (P.get('rss_before_gb') or 0) - (P.get('rss_after_gb') or 0)
         return dict(powerText='Models off' + (f', {freed:.1f} GB freed' if P.get('rss_after_gb') is not None and freed > 0.05 else ''), powerTint=MUTED)
     if P.get('loading'):
@@ -438,9 +459,45 @@ def chrome(st):
             update_text = 'Paused' if power == 'paused' else 'Models off'
         update_tint = FAINT
     note, note_tint = rec_note(st)
+    if (st.get('relay') or {}).get('fallback'):
+        status_text, status_tint = status_text + ' · relay failed, reading the camera directly', BAD
     return dict(statusText=status_text, statusTint=status_tint, sourceName=name, sourceDetail=detail, tabletVisible=bool(st.get('tablet')),
                 updateText=update_text, updateTint=update_tint, recNote=note, recNoteTint=note_tint, recFiles=rec_files(st),
-                **model_notes(st), **rec_chrome(st), **power_chrome(st))
+                **model_notes(st), **rec_chrome(st), **power_chrome(st), **relay_chrome(st))
+
+
+# ---------------------------------------------------------------------- the relay (System tab, "Forward to clients")
+RELAY_ROWS = 4          # cam102, cam102_sub, cam129, cam129_sub: fixed rows with a Copy button each (Backend.copy_relay)
+
+
+def relay_chrome(st):
+    """Status line, tint, and the four client URLs with their reader counts."""
+    R = st.get('relay') or {}
+    on = bool(R.get('on'))
+    n = R.get('readers') or 0
+    if R.get('pending'):
+        status, tint = ('Starting the relay…' if R['pending'] == 'starting' else 'Stopping the relay…'), WARN
+    elif R.get('fallback'):
+        status, tint = f"Relay failed, this app reads the camera directly (one session, as with the option off); clients get nothing. {R.get('error') or ''}", BAD
+    elif R.get('error'):
+        status, tint = f"Relay: {R['error']}", BAD
+    elif on:
+        status = f"Serving on {R.get('host')}:{R.get('port')} ({ {'localhost': 'this Mac only', 'tailscale': 'Tailscale', 'all': 'every interface'}.get(R.get('bind'), R.get('bind'))}), " \
+                 f"{n} reader{'s' if n != 1 else ''} connected; this app reads its camera through it"
+        tint = WARN if R.get('warning') else ACCENT
+        if R.get('warning'):
+            status += f". {R['warning'][0].upper()}{R['warning'][1:]}"
+    elif not R.get('available'):
+        status, tint = 'Unavailable: mediamtx not found (brew install mediamtx; the packaged app bundles it)', MUTED
+    else:
+        status, tint = f"Off. Clients log in with the user and password in {R.get('auth_file')}", MUTED
+    out = dict(relayStatus=status, relayTint=tint, relayOn=on)
+    paths = R.get('paths') or []
+    for i in range(RELAY_ROWS):
+        p = paths[i] if i < len(paths) else None
+        out[f'relayUrl{i}'] = (p.get('url') or '') if p and on else ''
+        out[f'relayNote{i}'] = (f"{p['readers']} reader{'s' if p['readers'] != 1 else ''}" + (', pulling' if p.get('ready') else '')) if p and on else ''
+    return out
 
 
 def widget_state(st):
@@ -453,6 +510,9 @@ def widget_state(st):
              tgHeat=bool(tg.get('heat')), segCam102=kind == 'cam102', segCam129=kind == 'cam129', segFile=kind == 'file',
              tgRecRaw=bool(R.get('raw', True)), tgRecVideo=bool(R.get('video')),
              pwRun=power == 'running', pwPause=power == 'paused', pwOff=power == 'off')
+    RL = st.get('relay') or {}
+    w.update(tgRelay=bool(RL.get('on') or RL.get('pending') == 'starting'), rbLocal=RL.get('bind') == 'localhost',
+             rbTailscale=RL.get('bind') == 'tailscale', rbAll=RL.get('bind') == 'all')
     for i, v in enumerate(MINP):
         w[f'pChip{i}'] = v == minp
     for i, v in enumerate(RES_CHIPS):

@@ -416,6 +416,67 @@ ApplicationWindow {
                             SparklineItem { objectName: "spGpu"; Layout.fillWidth: true; Layout.preferredHeight: 56 }
                             Text { text: "A line marks each time a count started."; color: Theme.faint; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap }
                         }
+                        Divider {}
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Heading { text: "Forward to clients" }
+                            Text {
+                                text: "Serve each camera once to other apps (on this Mac, the tablet server, VLC, a machine on Tailscale) through a bundled relay. This app then reads its camera through the relay too, so the tunnel carries one session per camera whatever the number of readers. The camera login never leaves this Mac; clients use the generated login shown in the URLs."
+                                color: Theme.muted; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap
+                            }
+                            RowLayout {
+                                spacing: 12
+                                Toggle { objectName: "tgRelay"; text: "Forward to clients" }
+                                Pane {
+                                    padding: 3
+                                    background: Rectangle { color: Theme.surface; radius: 10; border.color: Theme.line }
+                                    contentItem: RowLayout {
+                                        spacing: 2
+                                        Seg { objectName: "rbLocal"; text: "This Mac only" }
+                                        Seg { objectName: "rbTailscale"; text: "Tailscale" }
+                                        Seg { objectName: "rbAll"; text: "Every interface" }
+                                    }
+                                }
+                                Text { text: "Port"; color: Theme.muted; font.pixelSize: 13 }
+                                TextField { objectName: "relayPort"; placeholderText: "8560"; Layout.preferredWidth: 84; selectByMouse: true }
+                                Item { Layout.fillWidth: true }
+                            }
+                            Text { text: backend.relayStatus; color: backend.relayTint; font.pixelSize: 13; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                            RowLayout {
+                                visible: backend.relayOn; spacing: 10
+                                Text { text: "cam102"; color: Theme.muted; font.pixelSize: 12; Layout.preferredWidth: 90 }
+                                Text { text: backend.relayUrl0; color: Theme.text; font.pixelSize: 12; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                                Text { text: backend.relayNote0; color: Theme.muted; font.pixelSize: 12 }
+                                Btn { objectName: "cpRelay0"; text: "Copy" }
+                            }
+                            RowLayout {
+                                visible: backend.relayOn; spacing: 10
+                                Text { text: "cam102 preview"; color: Theme.muted; font.pixelSize: 12; Layout.preferredWidth: 90 }
+                                Text { text: backend.relayUrl1; color: Theme.text; font.pixelSize: 12; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                                Text { text: backend.relayNote1; color: Theme.muted; font.pixelSize: 12 }
+                                Btn { objectName: "cpRelay1"; text: "Copy" }
+                            }
+                            RowLayout {
+                                visible: backend.relayOn; spacing: 10
+                                Text { text: "cam129"; color: Theme.muted; font.pixelSize: 12; Layout.preferredWidth: 90 }
+                                Text { text: backend.relayUrl2; color: Theme.text; font.pixelSize: 12; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                                Text { text: backend.relayNote2; color: Theme.muted; font.pixelSize: 12 }
+                                Btn { objectName: "cpRelay2"; text: "Copy" }
+                            }
+                            RowLayout {
+                                visible: backend.relayOn; spacing: 10
+                                Text { text: "cam129 preview"; color: Theme.muted; font.pixelSize: 12; Layout.preferredWidth: 90 }
+                                Text { text: backend.relayUrl3; color: Theme.text; font.pixelSize: 12; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                                Text { text: backend.relayNote3; color: Theme.muted; font.pixelSize: 12 }
+                                Btn { objectName: "cpRelay3"; text: "Copy" }
+                            }
+                            Text {
+                                visible: backend.relayOn
+                                text: "The main paths are the 4K HEVC streams counting uses; the previews are the cameras' 704x576 sub-streams. A path is pulled from its camera only while someone reads it."
+                                color: Theme.faint; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap
+                            }
+                        }
                         Item { Layout.preferredHeight: 8 }
                     }
                 }

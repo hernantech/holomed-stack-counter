@@ -152,7 +152,10 @@ The worker thread blocks on an event while paused or off (it wakes once a second
 polling of the source). The sidecar of a running recording gets `paused` / `unloading` / `unloaded` (with the RSS before /
 after and the unload seconds) / `resumed` (with the previous state) / `loaded` (the seconds from Run to the first count,
 plus the model load times) or `first_update_after_resume` lines. Off keeps the *selection*: Run reloads whatever mask model
-was selected (a registry model such as `t1s_all` included) and the counter, and the heads selection stays.
+was selected (a registry model such as `t1s_all` included) and the counter, and the heads selection stays. Pause and Off
+take hold after the update in flight (up to one update: about 7 s with `seg7_432`, 8-9 s with `t1s_all`); the header says
+"Turning the models off after the update in flight…" until the unload has run, and Run within that time simply cancels it
+(the sidecar then has `unloading` / `resumed` without an `unloaded` line).
 
 Measured 2026-10-23 on **cam102 live**, counter on (`seg7_432` + `pool_v1`, `--threads 6`), web app, quiet machine (nothing
 else running, the heavy-job lock held; `top -l 2 -s 10 -stats pid,cpu,mem,power` over the app tree = python + its ffmpeg;
@@ -255,6 +258,80 @@ Why so low: with `KMP_BLOCKTIME=0` the six torch threads sleep between kernels i
 second averages about four cores (the default-blocktime build measured 546 % over 10 s on a quiet machine at the same
 thread count), and the mask model's four ORT threads never run at the same time as the counter.
 
+### Forward to clients (the camera relay)
+
+The Mac <-> AGX tunnel carries about 12 Mbit/s and one 4K camera stream is about 6.7, so two processes each opening cam102
+(this app and the tablet server, say) saturate it. **Forward to clients** (System tab; web: the "Forward to clients" card
+and `POST /api/relay {"on": true, "bind": "localhost"|"tailscale"|"all", "port": 8560}`; CLI `--relay`, `--relay-bind`,
+`--relay-port`; off by default) starts a bundled **mediamtx** (MIT, one Go binary, `Contents/Resources/bin/mediamtx` in the
+packaged app, `brew install mediamtx` or `$GUI_MEDIAMTX` in a checkout; `mac/gui/relay.py`) that pulls each camera **once**,
+through the app's own SSH forward and **only while someone reads it** (closed 10 s after the last reader leaves), and serves:
+
+| path | what | for |
+|---|---|---|
+| `rtsp://<user>:<password>@<host>:<port>/cam102`, `/cam129` | the 4K HEVC main stream (`/media/live/1/1`), as the camera sends it | counting (this app, the tablet server), recording |
+| `.../cam102_sub`, `.../cam129_sub` | the 704x576 @ 20 sub-stream (`/media/live/1/2`, about 0.5 Mbit/s) | small previews only |
+
+While it runs **this app reads its own camera through the relay** too, so the tunnel carries one session per camera whatever
+the number of readers; turning it on or off re-opens the current camera (a reconnect hitch; a running recording continues in
+a new folder). The raw copy and the frame refs work as before: the app's ffmpeg still copies what it receives, now from the
+relay, which forwards the camera's packets unchanged. Clients log in with a generated user / password in
+`~/.config/holomed/relay_auth` (one line `user:password`, chmod 600; never in the repo or the logs). The camera's own login
+goes into the relay's config file only (`~/.config/holomed/relay/mediamtx.yml`, chmod 600) and is never given to clients.
+**Bind:** this Mac only (127.0.0.1, default), the Tailscale address (other machines on the tailnet), or every interface
+(0.0.0.0, shown with a warning: anyone on the LAN with the password can read). The tab / card shows each path's client URL
+with a Copy button and the number of connected readers (mediamtx's API on localhost, polled every 2 s). TCP only (through
+tunnels and Tailscale, no UDP port range).
+
+**If the relay fails** (binary missing, port taken, mediamtx exits) while the option is on, the app **reads the camera
+directly** (its own single session, exactly as with the option off) and says so loudly: `RELAY FAILED: ...` in the log, a
+red line on the System tab / web card and in the header status; clients get nothing until the option is turned on again. A
+silent second session is therefore impossible: either the relay owns the camera session and everyone reads from it, or the
+app alone does.
+
+**Robustness.** A pid file: a relay left behind by a `kill -9` of the app is stopped at the next start. Ports: an explicit
+`--relay-port` that is busy is an error; the default (8560) scans ten ports and reports the one used. A dropped camera or
+tunnel: readers are disconnected, the app's own reader restarts after its stall (10 s, 5 s after decode errors), asks the
+path again and the relay re-pulls; the forward is re-checked by the app's source when it reads the camera directly, and by
+the relay start when it does not.
+
+**Measured 2026-10-23 without a camera** (the 4K HEVC test clip, 20 fps, ~7 Mbit/s, published in real time into a plain
+mediamtx standing in for the camera; the app's relay pulled it on demand exactly as it pulls cam102 through the forward;
+`top` over 8 s; the machine busy with other jobs):
+
+| | value |
+|---|---|
+| relay (mediamtx) CPU with 3 readers of the 4K stream (the app + two `ffmpeg -c copy`) | 1.5 % of one core |
+| the relay hop's latency (the same frame at a direct reader and a relayed one, median of 184) | 2 ms (p90 5 ms) |
+| the app's reader through the relay | 20 fps, 0 decode errors, first frame 3.1 s after the click (the on-demand pull + the keyframe) |
+| camera stream dropped and back | the app's reader was live again 6.5 s after the stream returned (its 10 s stall watchdog, then the relay re-pulled) |
+| start | 0.2-0.7 s to a running relay with its API up; a `kill -9`'d app's relay is stopped at the next start |
+| rejected | a wrong password (401), an explicit port already in use (error shown, relay stays off) |
+
+**Measured 2026-10-23 live on cam102** (the web app with `--relay`, counter on, two extra local `ffmpeg -c copy` readers; the
+Mac -> cam102 sessions are the established TCP connections through the app's 127.0.0.1:18554 forward, by process):
+
+| | value |
+|---|---|
+| Mac -> cam102 sessions with the app alone, and with 3 readers | 1 (mediamtx), 1 (mediamtx; relay readers 3) |
+| relay on / video through it, after launch | 1.1 s / 3.5 s |
+| CPU over 10 s: relay (mediamtx), the app's reader ffmpeg, each extra reader | 2.3 %, 13.2 %, 0.7 % |
+| source fps through the relay over 20 s, decode errors, restarts | 16-23 (decoder 19.9), 0, 0 |
+| the app's reader killed: live again through the relay | 2.9 s |
+| the relay killed: `RELAY FAILED` logged, live directly (one session, now the app's ffmpeg) | 4.5 s |
+| the relay re-enabled: live through it again | 3.3 s |
+| the camera password in the relay log / the app log | no / no |
+
+Why mediamtx: an RTSP server that pulls on demand, authenticates readers, counts them through an API and runs as one
+55 MB static binary (MIT); an `ffmpeg -c copy` fan-out has no on-demand pull, no auth and no reader count, and a Python RTSP
+server would have to be written. The hop costs 2 ms and 1-2 % CPU, well inside the 80 % budget.
+
+**Reading through the relay from another process** (the tablet server's `sources.py`, a script): point the camera at the
+relay with `--camera-url cam102=rtsp://<user>:<password>@127.0.0.1:8560/cam102` or the environment,
+`HOLOMED_CAM_URL_CAM102=rtsp://...` (`HOLOMED_CAM_URL_CAM129` likewise), the login being the line in
+`~/.config/holomed/relay_auth`. `sources.rtsp_url(cam)` returns that URL and the process then does not touch the SSH forward
+for that camera (`sources.reads_camera_directly`). VLC / ffplay: open the client URL from the tab.
+
 ## Web app (still has JavaScript: index.html)
 
 A local web page: live feed from one of the two PTZ cameras on the AGX's site LAN (or a local video / frames folder),
@@ -277,6 +354,101 @@ Flags: `--threads N` (compute threads, see *Thread budget* below; `--torch-threa
 Pacing: `--mask-period 2` (min seconds between RF-DETR-only updates when the counter is off; RF-DETR back to back would hold
 about 4 cores) and `--count-period 0` (min seconds between counter updates; 0 = back to back, freshest overlay; set e.g. 3
 to leave idle gaps and cut CPU). Turning "RF-DETR masks" off stops all model work (feed only, about 0.7 core).
+
+### Overlap: each frame's masks beside its own CoLSR forward (`--overlap`, on by default)
+
+Sequentially, an update computes its masks (RF-DETR, ORT on the CPU) and then the count: the CoLSR forward, the
+post-processing and the heads. The CoLSR forward runs on the whole frame and does not need the masks; only the ROI crops and
+the heads after it do. So with the overlap, the update starts the frame's CoLSR forward on a `colsr-forward` thread first,
+and computes the same frame's masks on the worker while it runs. `lc.count()` then takes the finished forward: its call
+waits for it and checks that the input tensor is identical (`torch.equal`, else it runs the forward again). The masks leave
+the critical path, and the count and the masks always come from the same frame, with the same seq, ref and `pts_time` as
+before. `--no-overlap` restores the sequential order.
+
+- **The 80 % rule.**
+  - **metal:** the forward is on the GPU (about 0.45 cores for the sync and copies), so the masks keep the mask model as
+    loaded, with ORT at min(4, threads).
+  - **cpu:** the forward takes the torch threads, so the masks use a 1-thread copy of the mask model (`ort_ov_cpu` =
+    budget - torch - 1, at least 1). Then torch 6 + ORT 1, and later + the field thread 1, stays within the 8-core budget.
+    ORT gives identical masks at 1, 2 and 4 threads (0 differing pixels on 5 real_v2 frames).
+  - The heads never run beside the masks.
+- **Nothing outlives an update.** The early forward always ends inside the update that started it: either the count takes
+  it, or it is waited for and discarded when no stack is found. It runs under the update's compute lock, like everything
+  in an update. So a mask-model, device or source switch, Pause / Off (and the unload) or a recording start / stop never
+  finds one in flight, and there is no prefetched state to go stale. The forward is started early only while stacks are
+  being counted: after an update with no stack the next one runs sequentially, so an empty tray does not burn GPU forwards.
+- **Visible in:**
+  - the System tab: Overlap, Counts, Forward / masks, Update period, Result latency;
+  - the web Runtime card: overlap, period / latency;
+  - `/api/state` (`overlap`);
+  - each update line: `overlap` (parallel / sequential / off), `latency_ms` (frame capture to result) and `ov_fwd` (the
+    early forward's time; `cnt_colsr_fwd` is then the wait for it);
+  - the exit log line.
+
+**Why not the next frame's masks.** The first version computed the next frame's masks during this frame's forward. The
+masks left the critical path just the same, but the next frame had to be chosen during this update. That made the latency
+about one count longer (metal 6.0–6.4 s against 2.9–3.8 s sequential), and it needed stale-prefetch handling. The same-frame
+version hides the masks equally and makes the latency shorter, not longer.
+
+**Parity** (6-frame folder, 8 counts per config, with the tablet server running): every file's pool is identical with and
+without the overlap on both devices, and the same each time within a run. There were no mismatches and no unused early
+forwards.
+
+| device | 0492 | 0569 | 0704 | 1024 |
+|---|---|---|---|---|
+| metal | 5.923 | 8.464 | 12.968 | 13.108 |
+| cpu | 5.923 | 8.464 | – | 13.108 |
+
+`qq eval` is unaffected.
+
+**Timing on a quiet machine** (2026-10-23 18:07–18:17: no GUI, no camera ffmpeg, 1-minute load 6–10). Settings:
+
+- `heavy.sh` at `HEAVY_THREADS=6 HEAVY_NICE=0`, with `--threads 6`;
+- 10 counts per config (after one warm-up count), configs alternated;
+- the 60-frame folder;
+- CPU % is this process tree, from resmon's 1 s samples.
+
+Run 4 is from a rerun: the first job was stopped by its guard when an app instance appeared.
+
+| run | config | load (1 min) | update period, mean (median) | latency median (max) | CPU % mean / peak |
+|---|---|---|---|---|---|
+| 1 | metal, overlap | 6.2 | 2.12 (2.17) s | 2.22 (2.62) s | 272 / 345 |
+| 2 | metal, `--no-overlap` | 7.1 | 2.68 (2.72) s | 2.80 (3.20) s | 217 / 320 |
+| 3 | cpu, overlap | 7.8 | 5.40 (5.40) s | 5.58 (5.76) s | 338 / 403 |
+| 4 | cpu, `--no-overlap` | 6.9 | 5.87 (5.78) s | 6.05 (6.59) s | 312 / 363 |
+| 5 | metal, overlap | 8.6 | 2.15 (2.17) s | 2.38 (2.59) s | 272 / 340 |
+| 6 | metal, `--no-overlap` | 9.9 | 2.72 (2.82) s | 3.01 (3.28) s | 219 / 329 |
+
+- **metal:** −0.56 s per update (about −21 %, from 2.7 s to 2.1 s), and the latency is about 0.6 s shorter.
+- **cpu:** −0.47 s (about −8 %).
+- **Counts:** every count ran in parallel, with no mismatch and no unused early forward.
+- **CPU:** peaks stay at 403 % or less (the cap is 800 %).
+
+**Timing with the tablet server running** (`build/wt-tablet-live`, live cam102, about 1–2.5 cores), 2026-10-23
+17:57–18:02. Settings:
+
+- 10 counts per config (after one warm-up count), configs alternated within one job;
+- the 60-frame folder;
+- `--threads 6` passed explicitly (heavy.sh would give 2 threads while a GUI runs), at nice 20;
+- CPU % is this process tree, from resmon's 1 s samples.
+
+| config, in run order | update period, mean (median) | latency median (max) | masks | early forward / wait | heads | CPU % mean / peak |
+|---|---|---|---|---|---|---|
+| metal, overlap | 2.60 (2.65) s | 2.79 (3.23) s | 0.64 | 1.11 / 0.21 | 1.07 | 286 / 383 |
+| metal, `--no-overlap` | 2.92 (2.98) s | 3.22 (3.43) s | 0.45 | – / (fwd 1.00) | 1.04 | 212 / 313 |
+| cpu, overlap | 5.50 (5.44) s | 5.65 (6.13) s | 1.48 (1 thread) | 4.36 / 2.69 | 0.93 | 337 / 401 |
+| cpu, `--no-overlap` | 5.93 (6.05) s | 6.20 (6.50) s | 0.39 | – / (fwd 4.22) | 0.90 | 311 / 364 |
+| metal, overlap | 2.11 (2.17) s | 2.42 (2.80) s | 0.42 | 0.94 / 0.32 | 0.94 | 267 / 330 |
+| metal, `--no-overlap` | 2.83 (2.79) s | 3.11 (3.38) s | 0.43 | – / (fwd 0.99) | 0.97 | 216 / 313 |
+
+- **metal:** the update period drops from about 2.9 s to 2.1–2.6 s (−0.52 s, about −18 %), and the latency drops by the same,
+  from about 3.2 s to 2.4–2.8 s.
+- **cpu:** −0.43 s (about −7 %). Its masks are on 1 ORT thread beside the 6 torch threads, so they gain less.
+- **CPU:** peaks stay at 401 % or less (the cap is 800 %). The overlap raises the mean by 70–90 % on metal, because the masks
+  now run while the GPU works instead of after it.
+- **Counts:** every count ran in parallel, with no mismatch and no unused early forward. The per-file parity, the selftest
+  (on and `--no-overlap`) and an interaction run (mask-model, device and source switches, Pause / Run, Off / Run, recording
+  start / stop) all pass.
 
 ## Mask-model, counter and device selectors
 
@@ -322,6 +494,7 @@ Measured on 2026-10-22 with the Mac heavily loaded (load average 20 to 50, torch
 | counter switch | 0.18 to 0.38 s (web API, new reading already in `/api/state`); Qt click 0.19 to 0.25 s. Single heads read their own `e`; `quinn_x3` 13.292, `quentin_last_x3` 13.243 |
 | mask switch, model cached | 0.1 to 2 ms (the next update is the first with the new masks) |
 | mask switch, first load | `t1s_all` (864 px): session 0.3 to 0.6 s + warm-up run 5 to 10 s; K1 (1296 px): session 0.4 s + warm-up 41 s while loaded. The video ran at 11 to 13 fps through the load (13 before). (Measured when the old model still counted during the load; since 2026-10-23 the load and the updates take turns, see above) |
+| `t1s_all` + `quinn_x3` end to end (2026-10-23, 1080p file source, torch 2.8, `--threads 6`, quiet) | switch while recording: load 0.29 s + warm-up 2.3 s, active 9.3 s after the click (the update in flight finishes first), `mask_model` line in the sidecar, every later `update` from `t1s_all` with 13 `instrument` instances and their polys; 7.6-8.4 s per update (masks 2.4 s); `quinn_x3`: `counter_heads` line, `heads_used` = the three Quinn heads; Off -> Run reloads `t1s_all` (0.29 s) + the counter (1.7 s), first count 8.6 s; `render_labels.py` draws the outlines (523 of 800 rendered frames carry drawn pixels); app tree peaks 425-476 %, under the 80 % budget |
 | first update with the new masks | one dropped in-flight update + one full update (about 11 s each on this machine) |
 | mask inference (masks only part of an update) | `seg7_432` 0.6 to 0.9 s, `t1s_all` 3.6 to 5.2 s, K1 13 s (loaded machine) |
 
@@ -398,8 +571,13 @@ curl -s -X POST localhost:8765/api/record -H 'Content-Type: application/json' -d
   frame before the first keyframe is undecodable (the same two messages, up to 4 s of them); those are ignored until the
   process has output its first frame, and never shorten the stall limit. A frame that fails to decode *after* that is not
   output, while its packet is still copied into raw.mp4: each frame's ref, and so each label's `ref`, carries `errors` = the
-  decode errors so far in that ffmpeg. `errors: 0` (the normal case) means `index` is exactly the raw file's frame index;
-  otherwise the raw frame is up to `errors` frames later.
+  decode errors so far in that ffmpeg, and `pts_time`, the frame's timestamp in the stream's clock (from ffmpeg's `showinfo`
+  filter at the end of the decode chain; raw.mp4 keeps the same clock). `index` counts *decoded* frames, so it is also the
+  frame's position when the raw is decoded again with the same ffmpeg, which drops the same undecodable frames: measured
+  2026-10-23 on a 4K HEVC clip with damaged slice data looped as the camera (396 decode errors, 161 frames decoded out of
+  293 packets), the re-decode of raw.mp4 gave the same 161 frames, bit-identical by index and by `pts_time` (on the clean
+  clip 293 of 293). `render_labels.py` therefore matches by index; `pts_time` is the cross-reference for anything that
+  indexes packets (`ffprobe -show_packets`) or decodes with another decoder, which would see the dropped frames.
   **`-fflags nobuffer` is gone (2026-10-23):** it makes ffmpeg *discard* the packets it reads during stream analysis
   instead of replaying them, so a keyframe in that window is lost and the whole first GOP (up to 4 s) is undecodable. On a
   4K HEVC file loop (the camera's GOP and rate) the first frame came after 4.6 s and the record start / stop hitch was

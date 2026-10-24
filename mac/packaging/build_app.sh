@@ -26,6 +26,10 @@ PBS_PY=3.9.25
 PBS_FILE="cpython-$PBS_PY+$PBS_TAG-aarch64-apple-darwin-install_only_stripped.tar.gz"
 PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/$PBS_TAG/$PBS_FILE"
 PBS_SHA256=1dca0e37d56b7da3ec6a7d2f75cc72a2df3bd05751606300934b2dc6fd7026ea
+MTX_VER=1.21.2                                                     # mediamtx: the "Forward to clients" relay (MIT), mac/gui/relay.py
+MTX_FILE="mediamtx_v${MTX_VER}_darwin_arm64.tar.gz"
+MTX_URL="https://github.com/bluenviron/mediamtx/releases/download/v$MTX_VER/$MTX_FILE"
+MTX_SHA256=7d0d0c5c11527cbd10bde1c3d728864eb0334a9b653566cd73c0259750cbf093
 
 export PYTHONDONTWRITEBYTECODE=1        # build-time Python must not leave __pycache__ in the bundle
 T0=$(date +%s)
@@ -60,6 +64,20 @@ fi
 [ "$(shasum -a 256 "$CACHE/$PBS_FILE" | cut -d' ' -f1)" = "$PBS_SHA256" ] || die "$PBS_FILE: sha256 mismatch"
 tar -xzf "$CACHE/$PBS_FILE" -C "$RES"                              # -> $RES/python
 "$PY" -c 'import sys; assert sys.version_info[:2] == (3, 9), sys.version'
+
+# ---------------------------------------------------------------- 1b. mediamtx (the camera relay), pinned like Python
+if [ ! -f "$CACHE/$MTX_FILE" ] || [ "$(shasum -a 256 "$CACHE/$MTX_FILE" | cut -d' ' -f1)" != "$MTX_SHA256" ]; then
+    say "downloading $MTX_FILE"
+    curl -fL --retry 3 -o "$CACHE/$MTX_FILE.part" "$MTX_URL"
+    mv "$CACHE/$MTX_FILE.part" "$CACHE/$MTX_FILE"
+fi
+[ "$(shasum -a 256 "$CACHE/$MTX_FILE" | cut -d' ' -f1)" = "$MTX_SHA256" ] || die "$MTX_FILE: sha256 mismatch"
+mkdir -p "$RES/bin" "$RES/licenses" "$WORK/mtx"
+tar -xzf "$CACHE/$MTX_FILE" -C "$WORK/mtx"
+install -m 755 "$WORK/mtx/mediamtx" "$RES/bin/mediamtx"             # relay.py looks in Contents/Resources/bin
+install -m 644 "$WORK/mtx/LICENSE" "$RES/licenses/mediamtx-LICENSE"
+[ "$("$RES/bin/mediamtx" --version 2>/dev/null)" = "v$MTX_VER" ] || die "bundled mediamtx does not run or is not v$MTX_VER"
+rm -rf "$WORK/mtx"
 
 # ---------------------------------------------------------------- 2. packages (binary wheels, pinned like colsr-mac)
 say "pip install -r requirements-mac.txt -c constraints-mac.txt"

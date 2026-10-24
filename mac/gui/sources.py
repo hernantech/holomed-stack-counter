@@ -15,6 +15,7 @@ import collections
 import glob
 import json
 import os
+import re
 import socket
 import subprocess
 import threading
@@ -67,11 +68,25 @@ def _cam_auth():
 RTSP_PATH = _cam_auth() + '127.0.0.1:{port}/media/live/1/1'
 _ADDED = []      # (ip, port) forwards this process added -> cancelled at exit
 _TUN_LOCK = threading.Lock()
+URL_OVERRIDE = {}   # cam -> the url to read instead of the camera: the relay (pipeline.set_relay) or --camera-url
+
+
+def cam_rtsp_url(cam, stream='/media/live/1/1'):
+    """The camera itself through the GUI's forward, login included (never log it): the main stream, or the 704x576
+    sub-stream '/media/live/1/2'. What the relay pulls from."""
+    return 'rtsp://' + _cam_auth() + f'127.0.0.1:{CAMS[cam][1]}' + stream
 
 
 def rtsp_url(cam):
-    """The camera's RTSP url through the GUI's forward (carries the login: never log it)."""
-    return 'rtsp://' + RTSP_PATH.format(port=CAMS[cam][1])
+    """What this process reads for `cam`: URL_OVERRIDE[cam] (the relay, or --camera-url cam=rtsp://...), else
+    $HOLOMED_CAM_URL_<CAM> (another process reading through this app's relay), else the camera through the forward."""
+    url = URL_OVERRIDE.get(cam) or os.environ.get(f'HOLOMED_CAM_URL_{cam.upper()}', '').strip()
+    return url or cam_rtsp_url(cam)
+
+
+def reads_camera_directly(cam):
+    """False when `cam` is read through a relay or an override (the tunnel forward is then someone else's business)."""
+    return not (URL_OVERRIDE.get(cam) or os.environ.get(f'HOLOMED_CAM_URL_{cam.upper()}', '').strip())
 
 
 def probe_stream(url, timeout=20):
@@ -215,7 +230,12 @@ class _Base:
 
 # ---------------------------------------------------------------------- RTSP via ffmpeg
 _DECODE_ERR = ('Could not find ref', 'Error constructing the frame RPS', 'Error submitting packet', 'undecodable NALU', 'Invalid NAL',
-               'Error parsing', 'corrupt', 'missing reference', 'PPS id out of range', 'SPS id out of range')
+               'Error parsing', 'corrupt', 'missing reference', 'PPS id out of range', 'SPS id out of range',
+               'No frame decoded', 'Decoding error')               # the last two: VideoToolbox refusing damaged slice data
+# the showinfo filter at the end of the chain logs one line per output frame (n = output index, pts_time = its timestamp in the
+# input's clock, the same clock raw.mp4 keeps): each frame ref gets pts_time, a cross-reference into the raw file by time
+_SHOWINFO = re.compile(r'Parsed_showinfo.*?\bn:\s*(\d+)\s+pts:\s*-?\d+\s+pts_time:\s*(-?[\d.]+)')
+_INFO_NOISE = ('Input #', 'Output #', 'Stream mapping', 'Guessed', 'Press [q]', '[out#', '[in#')   # -loglevel info banners, not errors
 # an ffmpeg that has scale_vt but cannot run the GPU filter graph on this stream (software decode fallback, a VideoToolbox
 # format it cannot download): no frame comes out and one of these is on stderr -> this source falls back to the CPU scaler
 _HW_FAIL = ('Impossible to convert', 'scale_vt', 'hwdownload', 'videotoolbox_vld', 'Error reinitializing filters', 'Failed to inject frame',
@@ -234,7 +254,8 @@ class FfmpegSource(_Base):
     (it resyncs at the next keyframe, the cameras send one every 4 s), else after STALL_S. The errors of a join (an RTSP
     session starts mid-GOP: every frame before the first keyframe is undecodable) are not counted and do not shorten the
     stall limit. A frame that fails to decode after that is not output but its packet is in the raw file, so each frame's
-    ref carries the error count so far (`errors`): 0 means `index` is exactly the raw file's frame index."""
+    ref carries the error count so far (`errors`) and its `pts_time` (from ffmpeg's showinfo filter, the raw file's clock):
+    `index` is the frame's position among the decoded frames, `pts_time` finds it in the raw file by time."""
     STALL_S = 10.0
     ERR_STALL_S = 5.0
     LOG_S = 10.0
@@ -255,6 +276,15 @@ class FfmpegSource(_Base):
         self.hw_scale = hw_scale_available()
         self.decode_fps, self.decode_errors, self.decode_errors_total, self._err_t = None, 0, 0, 0.0  # health (see _run / _drain_err)
         self.restarts = 0                                 # ffmpeg restarts that were not asked for (stall, exit)
+        self._pts = {}                                    # proc_n -> {output frame index: pts_time} from showinfo (the last 3 processes)
+
+    def ref_of(self, seq):
+        r = super().ref_of(seq)
+        if r is not None:
+            t = (self._pts.get(r['proc']) or {}).get(r['index'])
+            if t is not None:
+                r['pts_time'] = t                         # in the stream's clock (shifted to start at 0 like raw.mp4's timestamps)
+        return r
 
     # ---------------------------------------------------------------- the raw copy
     def set_raw(self, out_dir):
@@ -295,7 +325,7 @@ class FfmpegSource(_Base):
     passthrough_codec = 'hevc'                            # both site cameras' main streams (ONVIF says H264; it is HEVC)
 
     def _cmd(self, pt_fd=None):
-        cmd = [FFMPEG, '-hide_banner', '-loglevel', 'warning', '-nostdin', '-rtsp_transport', 'tcp', '-hwaccel', 'videotoolbox']
+        cmd = [FFMPEG, '-hide_banner', '-loglevel', 'info', '-nostats', '-nostdin', '-rtsp_transport', 'tcp', '-hwaccel', 'videotoolbox']
         if self.hw_scale:
             cmd += ['-hwaccel_output_format', 'videotoolbox_vld']    # decoded frames stay on the GPU for scale_vt
         cmd += [*self.INPUT_FLAGS, '-i', rtsp_url(self.cam)]
@@ -310,7 +340,7 @@ class FfmpegSource(_Base):
             self.passthrough_codec = c
             cmd += ['-map', '0:v:0', '-an', '-sn', '-dn', '-c:v', 'copy', '-bsf:v', f'{c}_mp4toannexb,dump_extra=freq=keyframe,{c}_metadata=aud=insert',
                     '-f', c, f'pipe:{pt_fd}']
-        vf = f'scale_vt=w={W}:h={H},hwdownload,format=nv12' if self.hw_scale else f'scale={W}:{H}:flags=area'
+        vf = (f'scale_vt=w={W}:h={H},hwdownload,format=nv12' if self.hw_scale else f'scale={W}:{H}:flags=area') + ',showinfo'
         cmd += ['-map', '0:v:0', '-an', '-sn', '-vf', vf, '-pix_fmt', 'bgr24', '-fps_mode', 'passthrough',
                 '-filter_threads', '2', '-f', 'rawvideo', '-']
         return cmd
@@ -327,9 +357,17 @@ class FfmpegSource(_Base):
         except Exception as e:
             log(f'passthrough reader ended: {e!r}')
 
-    def _drain_err(self, proc):
+    def _drain_err(self, proc, pts):
         for line in iter(proc.stderr.readline, b''):
-            s = line.decode(errors='replace').strip()
+            s = line.decode(errors='replace').rstrip()
+            m = _SHOWINFO.search(s)
+            if m:
+                pts[int(m.group(1))] = float(m.group(2))
+                if len(pts) > 4096:
+                    del pts[next(iter(pts))]
+                continue
+            if not s or s[0].isspace() or s.startswith(_INFO_NOISE) or 'Parsed_showinfo' in s or s.startswith(('frame=', 'video:')) or 'Lsize=' in s:
+                continue                                              # showinfo's second line per frame, the end summary, banners
             if any(k in s for k in _DECODE_ERR):
                 if self.proc_seq == 0:
                     continue                                          # the join: undecodable until the first keyframe, expected
@@ -367,7 +405,8 @@ class FfmpegSource(_Base):
             restarting = self._restart_t0 is not None
             self.status, self.error = 'restarting' if restarting else 'connecting', None
             try:
-                ensure_tunnel(self.cam)
+                if reads_camera_directly(self.cam):               # through a relay: the relay (this app's or another's) owns the forward
+                    ensure_tunnel(self.cam)
             except Exception as e:
                 self.status, self.error = 'tunnel down', str(e)
                 log(f'{self.label}: {e}')
@@ -386,7 +425,10 @@ class FfmpegSource(_Base):
                 os.close(pt_w)
                 pt.restart(self.seq + 1)                       # this process's first frame gets seq + 1
                 threading.Thread(target=self._pump_passthrough, args=(pt, pt_r), daemon=True).start()
-            threading.Thread(target=self._drain_err, args=(proc,), daemon=True).start()
+            self._pts[self.proc_n] = pts = {}
+            for old in sorted(self._pts)[:-3]:
+                del self._pts[old]
+            threading.Thread(target=self._drain_err, args=(proc, pts), daemon=True).start()
             t_start, got = time.monotonic(), 0
             # watchdog: a stalled RTSP read blocks readinto forever, so end ffmpeg from the side. With decode errors (a broken
             # GOP) after the stream was live, a shorter stall is enough: a fresh process resyncs at the next keyframe.

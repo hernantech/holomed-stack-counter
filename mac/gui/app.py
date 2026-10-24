@@ -98,6 +98,17 @@ def make_app(pl):
             return jsonify(error=str(e)), 400
         return jsonify(ok=True, power=pl.state()['power'])
 
+    @app.post('/api/relay')
+    def relay():
+        """{on: bool, bind: 'localhost'|'tailscale'|'all', port: int}: the "Forward to clients" relay (mac/gui/relay.py). Returns
+        at once; `relay` in /api/state shows pending / on / error and the client URLs."""
+        j = request.get_json(force=True)
+        try:
+            pl.set_relay(j.get('on'), bind=j.get('bind'), port=j.get('port'))
+        except ValueError as e:
+            return jsonify(error=str(e)), 400
+        return jsonify(ok=True, relay=pl.relay.status())
+
     @app.post('/api/snapshot')
     def snapshot():
         try:
@@ -149,6 +160,15 @@ def main():
     signal.signal(signal.SIGTERM, bye)
 
     app = make_app(pl)
+    import socket
+    probe = socket.socket()
+    try:
+        probe.bind(('127.0.0.1', a.port))                # a busy port would only kill the server thread and leave a headless app behind
+    except OSError as e:
+        pl.shutdown()
+        raise SystemExit(f'port {a.port} is in use ({e.strerror}): another instance? use --port')
+    finally:
+        probe.close()
     srv = threading.Thread(target=lambda: app.run(host='127.0.0.1', port=a.port, threaded=True, use_reloader=False), daemon=True)
     srv.start()
     url = f'http://127.0.0.1:{a.port}/'

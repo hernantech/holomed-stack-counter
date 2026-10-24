@@ -17,6 +17,7 @@ import numpy as np
 
 import overlay_draw as OD
 import recorder as REC
+import relay as RELAY
 import sources as S
 import tablet_link as TL
 from overlay_draw import BG, BOX_HI, BOX_LO, BOX_T, HEAT_ALPHA, HEAT_LO, PALETTE, QUENTIN, QUINN, RING_T  # noqa: F401  (drawing constants)
@@ -109,6 +110,11 @@ def add_args(ap):
                     help="the counter's device (switchable at runtime): cpu, or metal = CoLSR's forward on the Apple GPU, the rest on "
                          "the CPU within --threads (falls back to cpu without a usable GPU). Default: $HOLOMED_DEVICE, else "
                          "macshim.APP_DEVICE (metal)")
+    ap.add_argument('--overlap', dest='overlap', action='store_true', default=True,
+                    help="run each frame's CoLSR forward on a thread while the same frame's masks are computed (default on): the masks "
+                         "leave the critical path and the latency stays one update. metal: beside the GPU forward, with the mask model's "
+                         "usual threads; cpu: beside the CPU forward, with a 1-thread copy of the mask model (the thread budget)")
+    ap.add_argument('--no-overlap', dest='overlap', action='store_false', help='masks, then the count, one after the other (to compare)')
     ap.add_argument('--registry', default=modelzoo.REGISTRY, help='mask-model registry json (see modelzoo.py)')
     ap.add_argument('--mask-cache', type=int, default=3, help='loaded mask models kept in memory (switching back to one is instant)')
     ap.add_argument('--min-rings', type=int, default=2)
@@ -132,6 +138,14 @@ def add_args(ap):
                     help='labelled-video encoder: ffmpeg (h264_videotoolbox, fragmented mp4) or cv2 (AVFoundation); auto = ffmpeg if found')
     ap.add_argument('--start-paused', action='store_true', help='models loaded but no inference until Run is pressed (the power switch)')
     ap.add_argument('--start-off', action='store_true', help='no model loaded until Run is pressed (the power switch)')
+    ap.add_argument('--relay', action='store_true',
+                    help='start with "Forward to clients" on: serve each camera once through the bundled relay (mac/gui/relay.py) and read it through it')
+    ap.add_argument('--relay-bind', default='localhost', choices=list(RELAY.BINDS),
+                    help='where the relay listens: localhost (default), the Tailscale address, or all interfaces (anyone with the password can read)')
+    ap.add_argument('--relay-port', type=int, default=None, help=f'the relay\'s RTSP port (default: the first free one from {RELAY.DEFAULT_PORT})')
+    ap.add_argument('--camera-url', action='append', default=[], metavar='CAM=URL',
+                    help='read CAM (cam102 | cam129) from this RTSP url instead of the camera, e.g. another app\'s relay: '
+                         'cam102=rtsp://user:pw@127.0.0.1:8560/cam102 (the environment form is $HOLOMED_CAM_URL_CAM102)')
     TL.add_args(ap)
     ap.set_defaults(clean_overlay=False)       # the Qt app sets it: outlines only on the video, labels drawn by Qt
 
@@ -155,7 +169,9 @@ def thread_budget(a, log=None):
     a shell) wins over DEFAULT_THREADS. Anything above BUDGET is clamped (the rule), above DEFAULT_THREADS warned about.
     KMP_BLOCKTIME (how long an idle OpenMP thread spins before it sleeps; libomp's default is 200 ms) defaults to 0: with
     CoLSR's thousands of small kernels per forward the spinning doubled the counter's CPU seconds for no speed (README).
-    Returns dict(torch, ort, cv2, budget, ncpu, note)."""
+    ort_ov_cpu: ORT threads for the overlap's masks on the cpu device, which run beside the torch threads of the CoLSR forward
+    (and then the orientation-field thread): what the budget leaves, at least 1 and at most ort.
+    Returns dict(torch, ort, ort_ov_cpu, cv2, budget, ncpu, note)."""
     n, note = a.threads, None
     if n is None:
         try:
@@ -174,7 +190,8 @@ def thread_budget(a, log=None):
         os.environ[k] = str(n)
     os.environ.setdefault('KMP_BLOCKTIME', '0')
     cv = a.cv_threads if a.cv_threads is not None else min(3, n)
-    return dict(torch=n, ort=min(4, n), cv2=max(1, cv), budget=BUDGET, ncpu=NCPU, note=note)
+    ort = min(4, n)
+    return dict(torch=n, ort=ort, ort_ov_cpu=max(1, min(ort, BUDGET - n - 1)), cv2=max(1, cv), budget=BUDGET, ncpu=NCPU, note=note)
 
 
 class Pipeline:
@@ -195,6 +212,13 @@ class Pipeline:
         self.dev_opts = [dict(d, available=None, reason='') for d in macshim.DEVICES]   # availability is known once torch loads
         self._dev_req = False                                        # set_device asked for a counter reload on device_sel
         self._trim_req = False                                       # Pause asked for the GPU cache to be emptied
+        # the overlap (--overlap): this frame's CoLSR forward runs on a thread while the worker computes the same frame's masks
+        self.overlap = bool(getattr(a, 'overlap', True))
+        self._spec = None                   # the forward started for the update in progress (consumed by the forward hook)
+        self._ov_masker = None              # cpu device: (mask_id, 1-thread masker) for the masks beside the CPU forward
+        self._last_comps = True             # start the forward early only while stacks are being counted (else it is wasted)
+        self.ov_stats = dict(parallel=0, sequential=0, wasted=0, mismatch=0, wait_s=[], fwd_s=[], masks_s=[])
+        self.res_t, self.lat_s = [], []     # result times (monotonic) and frame capture -> result seconds, last 30
         self.entries, reg_problem = modelzoo.load_registry(a.registry, self.classes)
         if reg_problem:
             self.rt['error'] = reg_problem
@@ -239,6 +263,19 @@ class Pipeline:
             self.link = TL.TabletLink(self, port=a.tablet, host=a.tablet_host, res=a.tablet_res, codec=a.tablet_codec,
                                       bitrate=a.tablet_bitrate, folder=os.path.join(macshim.OUT, 'tablet_link'), ffmpeg=S.FFMPEG,
                                       log=S.log, jsonable=clean, video=a.tablet_video).start()
+        self._fixed_urls = set()                                     # cameras read from --camera-url (another relay): never overridden here
+        for spec in a.camera_url:
+            cam, _, url = spec.partition('=')
+            if cam not in S.CAMS or not url.startswith('rtsp'):
+                raise SystemExit(f'--camera-url {spec!r}: expected cam102=rtsp://... or cam129=rtsp://...')
+            S.URL_OVERRIDE[cam] = url
+            self._fixed_urls.add(cam)
+        # "Forward to clients": the bundled relay (mac/gui/relay.py); while it runs, the app reads its own camera through it
+        self.relay = RELAY.Relay(S.CAMS, S.cam_rtsp_url, bind=a.relay_bind, port=a.relay_port, log=S.log, ensure_tunnel=S.ensure_tunnel,
+                                 on_down=self._relay_down)
+        self._relay_lock, self._relay_req = threading.Lock(), threading.Lock()
+        self._relay_want, self._relay_dirty, self._relay_busy = bool(a.relay), False, False   # the wanted state and its worker
+        self.relay_fallback = None                                   # set when the option was on but the app reads the camera directly
         self.n_pub, self.t_pub0, self.upd_ms = 0, None, []      # run totals for the exit summary: frames shown, update times
         self.marks = []                     # [t_start, t_end | None, counter?] of each update, in resmon time (s since monitor start)
         self.mon = None
@@ -249,6 +286,89 @@ class Pipeline:
             S.log(f'resource monitor unavailable: {e!r}')
         threading.Thread(target=self._publisher, daemon=True).start()
         threading.Thread(target=self._worker, daemon=True).start()
+        if a.relay:
+            self.set_relay(True)
+
+    # ------------------------------------------------------------------ the relay ("Forward to clients")
+    def set_relay(self, on=None, bind=None, port=None):
+        """Start / stop the relay in the background, or change its bind / port (a running relay restarts). While it runs the
+        app reads its own camera through it, so the current camera source is re-opened (a reconnect hitch, a recording
+        continues in a new folder). Returns at once; `relay` in state() shows pending / on / error. Raises ValueError."""
+        if bind is not None and bind not in RELAY.BINDS:
+            raise ValueError(f'relay bind {bind!r}: one of {", ".join(RELAY.BINDS)}')
+        set_port = port is not None
+        if set_port:
+            port = int(port) or None                                 # 0 = back to the default (the first free port from 8560)
+            if port is not None and not 1024 <= port <= 65535:
+                raise ValueError(f'relay port {port}: 1024-65535 (0 = default)')
+        # requests coalesce: the latest wanted state wins and one worker applies it (clicks during a start are not lost)
+        with self._relay_req:
+            if on is not None:
+                self._relay_want = bool(on)
+            if bind is not None:
+                self.relay.bind = bind
+            if set_port:
+                self.relay.port_wanted = port
+            self._relay_dirty = True
+            self.relay.pending = 'starting' if self._relay_want else 'stopping'
+            if not self._relay_busy:
+                self._relay_busy = True
+                threading.Thread(target=self._relay_worker, daemon=True).start()
+
+    def _relay_worker(self):
+        while True:
+            with self._relay_req:
+                if not self._relay_dirty:
+                    self._relay_busy, self.relay.pending = False, None
+                    return
+                self._relay_dirty = False
+                want, bind, port = self._relay_want, self.relay.bind, self.relay.port_wanted
+            try:
+                self._relay_apply(want, bind, port)
+            except Exception as e:
+                S.log(f'relay: {e!r}')
+
+    def _relay_apply(self, want, bind, port):
+        """Bring the relay to (want, bind, port): stop it when it is on but unwanted or started with another bind / port, start
+        it when wanted and off, then re-point the app's own camera (URL_OVERRIDE) and re-open the current camera source."""
+        with self._relay_lock:
+            before = dict(S.URL_OVERRIDE)
+            if self.relay.on and (not want or self.relay.started_with != (bind, port)):
+                self.relay.stop(keep_pending=True)
+                for cam in S.CAMS:
+                    if cam not in self._fixed_urls:
+                        S.URL_OVERRIDE.pop(cam, None)
+            if want and not self.relay.on:
+                st = self.relay.start(bind, port, keep_pending=True)   # "on" is shown only once the app itself reads through it
+                if st['on']:
+                    self.relay_fallback = None
+                    for cam in S.CAMS:
+                        if cam not in self._fixed_urls:
+                            S.URL_OVERRIDE[cam] = self.relay.local_url(cam)
+                else:
+                    self._fallback(st['error'])
+            elif not want:
+                self.relay_fallback = None
+            if S.URL_OVERRIDE != before and self.src_kind in S.CAMS:
+                S.log(f"relay: re-opening {self.src_kind} {'through the relay' if self.relay.on else 'from the camera'}")
+                self.set_source(self.src_kind)
+
+    def _fallback(self, error):
+        """The option is on but the relay is not: the app reads the camera directly (its own single session, as with the option
+        off) and says so loudly, so a silent second session can never happen. Cleared when the relay runs or is turned off."""
+        self.relay_fallback = f'relay failed, reading the camera directly: {error}'
+        S.log(f'RELAY FAILED: {error}. Reading the camera directly (one session, as with the option off); clients get nothing until it is turned on again')
+
+    def _relay_down(self, error):
+        """The poller saw mediamtx exit by itself: back to the camera, loudly (relay.on_down, its own thread)."""
+        with self._relay_lock:
+            before = dict(S.URL_OVERRIDE)
+            for cam in S.CAMS:
+                if cam not in self._fixed_urls:
+                    S.URL_OVERRIDE.pop(cam, None)
+            self._fallback(error)
+            if S.URL_OVERRIDE != before and self.src_kind in S.CAMS:
+                self.set_source(self.src_kind)
 
     # ------------------------------------------------------------------ control
     def bump(self):
@@ -344,6 +464,8 @@ class Pipeline:
         now = time.time()
         info = dict(state=state, since=now, previous=prev, pending=None, first_update_s=None, unload_s=self.power_info.get('unload_s'),
                     rss_before_gb=self.power_info.get('rss_before_gb'), rss_after_gb=self.power_info.get('rss_after_gb'), load_s=None)
+        if state == 'off':
+            info.update(unload_s=None, rss_before_gb=None, rss_after_gb=None)   # filled by _unload, which runs after the update in flight
         if state == 'running':
             self._power_t0 = time.monotonic()
             info['pending'] = 'reload' if prev == 'off' else 'resume'
@@ -380,6 +502,7 @@ class Pipeline:
             pass
         before, t0 = rss(), time.monotonic()
         had = self.mm.unload()
+        self._ov_masker = None                                      # the overlap's 1-thread mask model copy goes too
         lc, self.lc, self._raw = self.lc, None, None
         pool = getattr(lc, 'pool', None)                            # the counter's orientation-field thread
         if pool is not None:
@@ -508,6 +631,88 @@ class Pipeline:
         S.log(f'paused: GPU memory {before / 2 ** 30:.2f} -> {after / 2 ** 30:.2f} GB (cache emptied, counter kept)')
         self.rec.note(dict(type='gpu_trimmed', before_gb=round(before / 2 ** 30, 2), after_gb=round(after / 2 ** 30, 2)))
 
+    # ------------------------------------------------------------------ the overlap (--overlap)
+    def _hook_forward(self, lc):
+        """Wrap the counter's CoLSR forward: when this update's forward was started early (_spec_start), the counter's own call
+        waits for it and takes its result, after checking that the input tensor is the same; otherwise it runs as usual."""
+        import torch
+        ex = lc.ex
+        orig = ex.forward
+
+        def forward(t):
+            sp, self._spec = self._spec, None
+            if sp is not None:
+                t0 = time.perf_counter()
+                sp['th'].join()
+                self.ov_stats['wait_s'] = (self.ov_stats['wait_s'] + [time.perf_counter() - t0])[-30:]
+                if sp.get('out') is not None and sp['t'].shape == t.shape and torch.equal(sp['t'], t):
+                    ex.cap = sp['cap']
+                    return sp['out']
+                self.ov_stats['mismatch'] += 1               # (never seen) a failed or different early forward: run it again
+                S.log(f"overlap: early forward not used ({sp.get('err') or 'input differs'})")
+            return orig(t)
+        ex.forward = forward
+        lc._orig_forward = orig
+
+    def _spec_start(self, bgr):
+        """Start this frame's CoLSR forward on a thread (the input transform + the forward, exactly what LiveCounter.colsr runs).
+        The forward does not need the masks: only the crops and the heads after it do."""
+        import numpy as np_
+        from PIL import Image
+        lc = self.lc
+        ex, orig = lc.ex, lc._orig_forward
+        sp = dict(out=None, err=None)
+
+        def run():
+            try:
+                t0 = time.perf_counter()
+                t, _ = ex.transform(Image.fromarray(np_.ascontiguousarray(bgr[..., ::-1])), None)
+                sp['t'] = t
+                sp['out'] = orig(t)
+                sp['cap'] = ex.cap
+                sp['fwd_s'] = time.perf_counter() - t0
+                self.ov_stats['fwd_s'] = (self.ov_stats['fwd_s'] + [sp['fwd_s']])[-30:]
+            except Exception as e:                          # the counter then runs its forward itself
+                sp['err'] = repr(e)
+        sp['th'] = threading.Thread(target=run, name='colsr-forward', daemon=True)
+        sp['th'].start()
+        self._spec = sp
+        return sp
+
+    def _spec_drop(self, sp):
+        """The update counted nothing (no stack, or the counter is off now): wait for the early forward and throw it away."""
+        if sp is None:
+            return
+        if self._spec is sp:
+            self._spec = None
+        sp['th'].join()
+        self.ov_stats['wasted'] += 1
+
+    def _ov_cpu_masker(self, mask_id):
+        """cpu device: the masks run beside the CoLSR forward's torch threads, so they use their own copy of the mask model with
+        ort_ov_cpu threads (1 on a 10-core Mac): torch + this (+ the field thread after it) stays within the budget. ORT gives
+        the same masks at any thread count (checked on 5 real_v2 frames: 0 differing pixels). Built once per mask model."""
+        have = self._ov_masker
+        if have is None or have[0] != mask_id:
+            m = modelzoo.build_masker(self.mm.entries[mask_id], self.threads['ort_ov_cpu'])
+            self._ov_masker = have = (mask_id, m)
+            S.log(f"overlap: {mask_id} copy with {self.threads['ort_ov_cpu']} ORT thread(s) for the masks beside the CPU forward")
+        return have[1]
+
+    def overlap_state(self):
+        """For the UIs: on / off, how the last counts ran, the update period and the result latency (last 30 counts)."""
+        st, rt = self.ov_stats, self.res_t
+        per = float(np.median(np.diff(rt))) if len(rt) > 2 else None
+        lat = sorted(self.lat_s)
+        dev = self.lc.load_report.get('device') if self.lc is not None else self.device_sel
+        med = lambda v: round(float(np.median(v)), 2) if v else None  # noqa: E731
+        return dict(on=self.overlap, where=('the GPU forward' if dev == 'metal' else
+                                            f"the CPU forward ({self.threads['ort_ov_cpu']} ORT thread)") if self.overlap else None,
+                    parallel=st['parallel'], sequential=st['sequential'], wasted=st['wasted'], mismatch=st['mismatch'],
+                    forward_s=med(st['fwd_s']), masks_s=med(st['masks_s']), wait_s=med(st['wait_s']),
+                    period_s=round(per, 2) if per else None, latency_s=round(lat[len(lat) // 2], 2) if lat else None,
+                    latency_max_s=round(lat[-1], 2) if lat else None)
+
     def _drop_counter(self):
         """Worker thread, under the compute lock: release the counter (and its GPU memory) so the next update reloads it."""
         import gc
@@ -534,10 +739,19 @@ class Pipeline:
         self.rec.stop('app closed')
         if self.link is not None:
             self.link.stop()
+        try:
+            self.relay.stop()                                        # no relay outlives the app (a kill -9 leaves one: the next start stops it)
+        except Exception as e:
+            S.log(f'relay stop: {e!r}')
         if self.t_pub0 is not None and self.n_pub > 1:
             S.log(f'run: {self.n_pub} frames shown in {time.monotonic() - self.t_pub0:.0f} s = {self.n_pub / (time.monotonic() - self.t_pub0):.1f} fps; '
                   f'{len(self.upd_ms)} updates, mean {np.mean(self.upd_ms) if self.upd_ms else 0:.0f} ms'
                   + (f'; source {self.src.fps:.1f} fps at exit' if self.src else ''))
+        ov = self.overlap_state()
+        S.log(f"overlap {'on (masks beside ' + ov['where'] + ')' if ov['on'] else 'off'}: {ov['parallel']} counts in parallel, "
+              f"{ov['sequential']} sequential, {ov['wasted']} early forwards unused, {ov['mismatch']} mismatches; forward "
+              f"{ov['forward_s']} s, masks {ov['masks_s']} s, wait {ov['wait_s']} s; period {ov['period_s']} s, latency median "
+              f"{ov['latency_s']} s (max {ov['latency_max_s']} s)")
         return self.mon.stop() if self.mon else None
 
     # ------------------------------------------------------------------ models
@@ -563,6 +777,7 @@ class Pipeline:
         t0 = time.time()
         try:
             self.lc = macshim.load_counter(self.device_sel, warm_up=True)   # metal: the warm-up compiles the GPU kernels here
+            self._hook_forward(self.lc)
             rep = self.lc.load_report
             self.rt['counter'] = 'ready'
             self.rt['device'] = rep['device'] + (f" (CoLSR on the GPU, {rep.get('torch', '')})" if rep['device'] == 'metal' else '')
@@ -601,7 +816,7 @@ class Pipeline:
             src, gen = self.src, self.gen
             if src is None or not self.masks_on or self.mm.masker is None:
                 time.sleep(0.1); continue
-            frame, seq, _ = src.latest()
+            frame, seq, t_frame = src.latest()
             if frame is None or last == (id(src), seq):
                 time.sleep(0.02); continue
             last = (id(src), seq)
@@ -617,7 +832,7 @@ class Pipeline:
             t_upd = time.monotonic()
             try:
                 with self.compute:                                   # not while a mask model builds / warms up (the 80 % rule)
-                    self._update(src, gen, frame, seq)
+                    self._update(src, gen, frame, seq, t_frame)
                 mark[1] = round(time.time() - self.mon.t0, 2) if self.mon else 0.0
             except Exception as e:
                 import traceback
@@ -634,39 +849,57 @@ class Pipeline:
         self.tracks, self.track_gen, self.rate = [], (gen, ep), []   # camera switched / counter toggled / file looped / selector changed
         self.LF.Track.nid = 0
 
-    def _update(self, src, gen, bgr, seq):
+    def _update(self, src, gen, bgr, seq, t_frame=None):
+        """One update on frame `seq` (captured at t_frame, monotonic): its masks, then (if a stack is found) the count. With the
+        overlap the count's CoLSR forward for this same frame is started first, on a thread, and runs while the masks are
+        computed; the count then takes its result (_hook_forward). The early forward always ends inside this update."""
         LF, LM, a = self.LF, self.LM, self.a
         T0 = time.perf_counter()
         masker, mask_id = self.mm.masker, self.mm.active          # fixed for this update: a switch mid-update drops it (gen changes)
         counter = self.counter_on and self.lc is not None
         ep = getattr(src, 'epoch', 0)
+        sp = self._spec_start(bgr) if (self.overlap and counter and self._last_comps) else None
         tm = {}
-        inst, trf = masker(bgr)
-        tm.update(trf)
-        t = time.perf_counter()
-        comps = LM.stack_components(inst, tuple(self.mm.entries[mask_id]['group']), a.min_area)
-        tm['group'] = time.perf_counter() - t
-        res = trs = gates = None
-        if counter and comps:
+        try:
+            if sp is not None and self.lc.load_report.get('device') != 'metal':
+                masker = self._ov_cpu_masker(mask_id)       # beside the CPU forward: the 1-thread copy keeps the thread budget
+            tm0 = time.perf_counter()
+            inst, trf = masker(bgr)
+            tm.update(trf)
+            if sp is not None:
+                self.ov_stats['masks_s'] = (self.ov_stats['masks_s'] + [time.perf_counter() - tm0])[-30:]
             t = time.perf_counter()
-            with self._tl:
-                if (gen, ep) != self.track_gen:
-                    self._reset_tracks(gen, ep)
-                trs = LF.match(self.tracks, comps)
-                gates = [tr.gate(bgr, c) for tr, c in zip(trs, comps)]
-            tm['gate'] = time.perf_counter() - t
-            raw = self.lc.count(bgr, comps, a.min_rings)            # all six heads, always
-            tm.update({f'cnt_{k}': v for k, v in raw['t'].items()})
-            if gen != self.gen:
-                return                                       # source / toggle / selector changed while this update ran: drop it
-            res = self.lc.reselect(raw, macshim.COUNTER_BY_ID[self.counter_sel]['heads'])
-            tm_raw = dict(tm, total=time.perf_counter() - T0)
-            self._raw = dict(src=src, ep=ep, bgr=bgr, seq=seq, inst=inst, comps=comps, raw=raw, tm=tm_raw, T0=T0, mask_id=mask_id)
-        else:
-            with self._tl:
-                if (gen, ep) != self.track_gen:
-                    self._reset_tracks(gen, ep)
-        ctx = dict(src_label=src.label, seq=seq, bgr=bgr, inst=inst, comps=comps, tm=tm, T0=T0, mask_id=mask_id)
+            comps = LM.stack_components(inst, tuple(self.mm.entries[mask_id]['group']), a.min_area)
+            tm['group'] = time.perf_counter() - t
+            if counter:
+                self._last_comps = bool(comps)
+            res = trs = gates = None
+            if counter and comps:
+                t = time.perf_counter()
+                with self._tl:
+                    if (gen, ep) != self.track_gen:
+                        self._reset_tracks(gen, ep)
+                    trs = LF.match(self.tracks, comps)
+                    gates = [tr.gate(bgr, c) for tr, c in zip(trs, comps)]
+                tm['gate'] = time.perf_counter() - t
+                raw = self.lc.count(bgr, comps, a.min_rings)        # all six heads, always (takes the early forward, if any)
+                tm.update({f'cnt_{k}': v for k, v in raw['t'].items()})
+                if sp is not None:
+                    tm['ov_fwd'] = sp.get('fwd_s')                  # the early forward's own time (cnt_colsr_fwd = the wait for it)
+                if gen != self.gen:
+                    return                                   # source / toggle / selector changed while this update ran: drop it
+                res = self.lc.reselect(raw, macshim.COUNTER_BY_ID[self.counter_sel]['heads'])
+                tm_raw = dict(tm, total=time.perf_counter() - T0)
+                self._raw = dict(src=src, ep=ep, bgr=bgr, seq=seq, inst=inst, comps=comps, raw=raw, tm=tm_raw, T0=T0, mask_id=mask_id)
+            else:
+                with self._tl:
+                    if (gen, ep) != self.track_gen:
+                        self._reset_tracks(gen, ep)
+        finally:
+            if sp is not None and self._spec is sp:        # not consumed (no stack, an error): never leave it running
+                self._spec_drop(sp)
+        ctx = dict(src_label=src.label, seq=seq, bgr=bgr, inst=inst, comps=comps, tm=tm, T0=T0, mask_id=mask_id, t_frame=t_frame,
+                   overlap=('parallel' if sp is not None else 'sequential') if self.overlap else 'off')
         self._finish(ctx, gen, counter, res, trs, gates)
 
     def _rederive(self):
@@ -718,7 +951,9 @@ class Pipeline:
         hz = (len(self.rate) - 1) / (self.rate[-1] - self.rate[0]) if len(self.rate) > 1 else 0.0
         names = sorted({d['name'] for d in inst})
         tag = f'{src_label.split()[0]}#{seq}'
+        lat = time.monotonic() - ctx['t_frame'] if ctx.get('t_frame') else None   # frame capture -> this result
         line = dict(ts=round(now, 3), source=src_label, seq=seq, frame=tag, counter=counter, n_inst=len(inst),
+                    latency_ms=round(lat * 1000, 1) if lat is not None else None, overlap=ctx.get('overlap'),
                     mask_model=mask_id, counter_heads=self.counter_sel,
                     classes={c: sum(d['name'] == c for d in inst) for c in names}, stacks=[r for r, _ in recs],
                     t_ms={k: round(v * 1000, 1) for k, v in tm.items()}, rate_hz=round(hz, 3))
@@ -762,6 +997,12 @@ class Pipeline:
         if count_rate:
             self.n_updates += 1
             self.upd_ms.append(tm['total'] * 1000)
+            if counter:
+                self.res_t = (self.res_t + [time.monotonic()])[-30:]
+                if lat is not None:
+                    self.lat_s = (self.lat_s + [lat])[-30:]
+                if ctx.get('overlap') in ('parallel', 'sequential'):
+                    self.ov_stats[ctx['overlap']] += 1
             if self.n_updates <= 3 or self.n_updates % 10 == 0:
                 S.log(f"update {self.n_updates} {tag} {len(inst)} inst, " +
                       ' | '.join(f"#{x['track']} {x['pool']:.2f}->{x['shown']}{' OCC' if x['occluded'] else ''}"
@@ -909,13 +1150,14 @@ class Pipeline:
                               hw_scale=getattr(src, 'hw_scale', None)),
                   toggles=dict(counter=self.counter_on, masks=self.masks_on, overlay=self.overlay_on, instances=self.inst_on,
                                boxes=self.boxes_on, points=self.points_on, heat=self.heat_on, minp=self.minp),
-                  runtime=self.rt, stream_fps=round(sfps, 1), updates=self.n_updates, result=None,
+                  runtime=self.rt, stream_fps=round(sfps, 1), updates=self.n_updates, result=None, overlap=self.overlap_state(),
                   models=self.models_state(), last_snapshot=self.last_snapshot,
                   recording=dict(self.rec.status(), raw_possible=self.src_kind in S.CAMS,
                                  src_fps=(src.nominal_fps or src.fps) if src else None,
                                  restart_gap_s=getattr(src, 'restart_gap_s', None) if src else None),
                   power=dict(self.power_info, state=self.power, since_s=round(time.time() - self.power_info['since'], 1),
-                             loading=self.power == 'running' and self.power_info.get('pending') == 'reload'))
+                             loading=self.power == 'running' and self.power_info.get('pending') == 'reload'),
+                  relay=dict(self.relay.status(), via_relay={c: not S.reads_camera_directly(c) for c in S.CAMS}, fallback=self.relay_fallback))
         if r is not None and r.gen == self.gen:
             L = r.line
             st['result'] = dict(age_s=round(time.monotonic() - r.t, 1), frame=L['frame'], counter=L['counter'], n_inst=L['n_inst'],

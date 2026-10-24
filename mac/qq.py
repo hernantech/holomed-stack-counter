@@ -16,6 +16,10 @@ small stacks (README "Performance"). Outputs go to deployment/out/ unless --out 
 """
 import argparse, json, os, sys, time
 
+# idle OpenMP threads sleep instead of spinning 200 ms after each of CoLSR's thousands of small kernels: half the CPU seconds
+# per frame on the CPU, same speed, same numbers (parity re-checked: 4.506 / 4.565 / 4.624 for --limit 3 with and without,
+# torch 2.2.1 and 2.8; see mac/gui/README.md "Thread budget"); the environment wins
+os.environ.setdefault('KMP_BLOCKTIME', '0')
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import macshim  # noqa: E402  (sets CF_* env, sys.path; patches applied in install())
 
