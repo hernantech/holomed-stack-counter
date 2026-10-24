@@ -19,6 +19,7 @@ import overlay_draw as OD
 import recorder as REC
 import relay as RELAY
 import sources as S
+import tablet_link as TL
 from overlay_draw import BG, BOX_HI, BOX_LO, BOX_T, HEAT_ALPHA, HEAT_LO, PALETTE, QUENTIN, QUINN, RING_T  # noqa: F401  (drawing constants)
 
 # the modules this one calls into must be the matching versions (an app started while files were being edited once crashed at
@@ -27,6 +28,8 @@ if getattr(REC, 'API', 0) != 2 or not all(hasattr(REC.Recorder, m) for m in ('st
     raise ImportError(f'recorder.py does not match pipeline.py (API {getattr(REC, "API", None)}): restart from a consistent checkout')
 if not hasattr(S._Base, 'ref_of') or not all(hasattr(S.FfmpegSource, m) for m in ('set_raw', 'ensure_probed')):
     raise ImportError('sources.py does not match pipeline.py: restart from a consistent checkout')
+if getattr(TL, 'API', 0) != 1 or not all(hasattr(TL.TabletLink, m) for m in ('start', 'stop', 'push', 'on_result', 'status')):
+    raise ImportError(f'tablet_link.py does not match pipeline.py (API {getattr(TL, "API", None)}): restart from a consistent checkout')
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAC = os.path.dirname(HERE)
@@ -115,6 +118,13 @@ def add_args(ap):
     ap.add_argument('--registry', default=modelzoo.REGISTRY, help='mask-model registry json (see modelzoo.py)')
     ap.add_argument('--mask-cache', type=int, default=3, help='loaded mask models kept in memory (switching back to one is instant)')
     ap.add_argument('--min-rings', type=int, default=2)
+    ap.add_argument('--pile-rings', type=int, default=4,
+                    help='the pile gate: a group of touching instruments gets a count only once it shows this many CoLSR rings in 2 of its '
+                         'last 3 updates (a lone ring instrument has 2; the validated 5-13 stacks show 4-12); it then stays a pile while '
+                         'tracked. Others are drawn as single instruments, no count. 0 = off (every group with --min-rings rings is a stack)')
+    ap.add_argument('--pile-min', type=float, default=2.5,
+                    help="the pile gate's second test: the counter's own reading must also be at least this (a lone instrument with "
+                         "4 ring detections reads about 1.4)")
     ap.add_argument('--min-area', type=int, default=4000)
     ap.add_argument('--n', type=int, default=9, help='causal median over the last N unoccluded updates (pre-registered 9)')
     ap.add_argument('--mask-period', type=float, default=2.0, help='min seconds between RF-DETR-only updates (counter off); keeps CPU low')
@@ -143,6 +153,7 @@ def add_args(ap):
     ap.add_argument('--camera-url', action='append', default=[], metavar='CAM=URL',
                     help='read CAM (cam102 | cam129) from this RTSP url instead of the camera, e.g. another app\'s relay: '
                          'cam102=rtsp://user:pw@127.0.0.1:8560/cam102 (the environment form is $HOLOMED_CAM_URL_CAM102)')
+    TL.add_args(ap)
     ap.set_defaults(clean_overlay=False)       # the Qt app sets it: outlines only on the video, labels drawn by Qt
 
 
@@ -254,6 +265,12 @@ class Pipeline:
         os.makedirs(OUT, exist_ok=True)
         self.rec = REC.Recorder(os.path.join(macshim.OUT, 'recordings'), ffmpeg=S.FFMPEG, backend=a.record_backend, log=S.log, jsonable=clean)
         self.rec.configure(res=a.record_res, fps=a.record_fps, raw=a.record_raw, video=a.record_video)
+        self.link = None                    # the tablet server (--tablet): frames, labels, state, commands
+        if getattr(a, 'tablet', None):
+            self.link = TL.TabletLink(self, port=a.tablet, host=a.tablet_host, res=a.tablet_res, codec=a.tablet_codec,
+                                      bitrate=a.tablet_bitrate, folder=getattr(a, 'tablet_folder', None) or os.path.join(macshim.OUT, 'tablet_link'),
+                                      ffmpeg=S.FFMPEG,
+                                      log=S.log, jsonable=clean, video=a.tablet_video).start()
         self._fixed_urls = set()                                     # cameras read from --camera-url (another relay): never overridden here
         for spec in a.camera_url:
             cam, _, url = spec.partition('=')
@@ -382,7 +399,7 @@ class Pipeline:
             self.bump()
             try:
                 if kind in S.CAMS:
-                    new = S.FfmpegSource(kind)
+                    new = S.camera_source(kind)                # FfmpegSource; on Linux the GStreamer source
                 elif kind == 'file':
                     new = S.FileSource(path)
                 elif kind == 'none':
@@ -390,7 +407,9 @@ class Pipeline:
                     return
                 else:
                     raise ValueError(kind)
-                new.on_frame = self.rec.push                  # every decoded frame goes to the recorder (a queue append)
+                new.on_frame = self._on_frame                 # every decoded frame: the recorder and the tablet link (queue appends)
+                if self.link is not None:
+                    new.passthrough = self.link.relay_for(new)  # a camera's own 4K stream to the tablets (None: encode)
                 self.src = new.start()
             except Exception as e:
                 S.log(f'switch to {kind} {path or ""} failed: {e!r}')
@@ -405,6 +424,11 @@ class Pipeline:
                     self._rec_start()
                 except REC.RecordError as e:
                     S.log(f'recording not restarted on the new source: {e}')
+
+    def _on_frame(self, frame, t, src):
+        self.rec.push(frame, t, src)
+        if self.link is not None:
+            self.link.push(frame, t, src)
 
     # ------------------------------------------------------------------ recording
     def _current_result(self):
@@ -491,12 +515,15 @@ class Pipeline:
         pool = getattr(lc, 'pool', None)                            # the counter's orientation-field thread
         if pool is not None:
             pool.shutdown(wait=False)
-        on_gpu = lc is not None and lc.load_report.get('device') == 'metal'
+        on_gpu = lc.load_report.get('device') if lc is not None else None
         del lc
         gc.collect()
-        if on_gpu:                                                  # metal: hand the GPU's cached buffers back too
+        if on_gpu == 'metal':                                       # metal: hand the GPU's cached buffers back too
             import torch
             torch.mps.empty_cache()
+        elif on_gpu == 'cuda':                                      # the Jetson: the same for CUDA's caching allocator
+            import torch
+            torch.cuda.empty_cache()
         time.sleep(0.5)                                             # let the allocator return the pages before measuring
         after = rss()
         self.rt['counter'] = 'off' if not self.counter_on else 'unloaded'
@@ -606,12 +633,15 @@ class Pipeline:
         """Worker thread, Pause: hand the GPU allocator's cached buffers back to the system. The counter's weights stay loaded,
         so Run resumes at once; Off (_unload) releases everything."""
         self._trim_req = False
-        if self.lc is None or self.lc.load_report.get('device') != 'metal':
+        dev = self.lc.load_report.get('device') if self.lc is not None else None
+        if dev not in ('metal', 'cuda'):
             return
         import torch
-        before = torch.mps.driver_allocated_memory()
-        torch.mps.empty_cache()
-        after = torch.mps.driver_allocated_memory()
+        mem, empty = ((torch.cuda.memory_reserved, torch.cuda.empty_cache) if dev == 'cuda' else
+                      (torch.mps.driver_allocated_memory, torch.mps.empty_cache))
+        before = mem()
+        empty()
+        after = mem()
         S.log(f'paused: GPU memory {before / 2 ** 30:.2f} -> {after / 2 ** 30:.2f} GB (cache emptied, counter kept)')
         self.rec.note(dict(type='gpu_trimmed', before_gb=round(before / 2 ** 30, 2), after_gb=round(after / 2 ** 30, 2)))
 
@@ -690,7 +720,7 @@ class Pipeline:
         lat = sorted(self.lat_s)
         dev = self.lc.load_report.get('device') if self.lc is not None else self.device_sel
         med = lambda v: round(float(np.median(v)), 2) if v else None  # noqa: E731
-        return dict(on=self.overlap, where=('the GPU forward' if dev == 'metal' else
+        return dict(on=self.overlap, where=('the GPU forward' if dev in ('metal', 'cuda') else
                                             f"the CPU forward ({self.threads['ort_ov_cpu']} ORT thread)") if self.overlap else None,
                     parallel=st['parallel'], sequential=st['sequential'], wasted=st['wasted'], mismatch=st['mismatch'],
                     forward_s=med(st['fwd_s']), masks_s=med(st['masks_s']), wait_s=med(st['wait_s']),
@@ -711,6 +741,9 @@ class Pipeline:
         if was == 'metal':
             import torch
             torch.mps.empty_cache()
+        elif was == 'cuda':
+            import torch
+            torch.cuda.empty_cache()
         self.rt['counter'] = 'pending' if self.counter_on else 'off'
         self.rt['device'] = f'{self.device_sel} (counter not loaded yet)'
         S.log(f'counter dropped ({was}); next update loads it on {self.device_sel}')
@@ -721,6 +754,8 @@ class Pipeline:
         if self.src:
             self.src.close()
         self.rec.stop('app closed')
+        if self.link is not None:
+            self.link.stop()
         try:
             self.relay.stop()                                        # no relay outlives the app (a kill -9 leaves one: the next start stops it)
         except Exception as e:
@@ -843,7 +878,7 @@ class Pipeline:
         sp = self._spec_start(bgr) if (self.overlap and counter and self._last_comps) else None
         tm = {}
         try:
-            if sp is not None and self.lc.load_report.get('device') != 'metal':
+            if sp is not None and self.lc.load_report.get('device') not in ('metal', 'cuda'):
                 masker = self._ov_cpu_masker(mask_id)       # beside the CPU forward: the 1-thread copy keeps the thread budget
             tm0 = time.perf_counter()
             inst, trf = masker(bgr)
@@ -870,9 +905,12 @@ class Pipeline:
                     tm['ov_fwd'] = sp.get('fwd_s')                  # the early forward's own time (cnt_colsr_fwd = the wait for it)
                 if gen != self.gen:
                     return                                   # source / toggle / selector changed while this update ran: drop it
-                res = self.lc.reselect(raw, macshim.COUNTER_BY_ID[self.counter_sel]['heads'])
+                with self._tl:
+                    piles = self._pile_votes(trs, raw)
+                res = self._only_piles(self.lc.reselect(raw, macshim.COUNTER_BY_ID[self.counter_sel]['heads']), piles, comps)
                 tm_raw = dict(tm, total=time.perf_counter() - T0)
-                self._raw = dict(src=src, ep=ep, bgr=bgr, seq=seq, inst=inst, comps=comps, raw=raw, tm=tm_raw, T0=T0, mask_id=mask_id)
+                self._raw = dict(src=src, ep=ep, bgr=bgr, seq=seq, inst=inst, comps=comps, raw=raw, tm=tm_raw, T0=T0, mask_id=mask_id,
+                                 piles=piles)
             else:
                 with self._tl:
                     if (gen, ep) != self.track_gen:
@@ -897,10 +935,36 @@ class Pipeline:
             self._reset_tracks(gen, ep)
             trs = self.LF.match(self.tracks, r['comps'])
             gates = [tr.gate(r['bgr'], c) for tr, c in zip(trs, r['comps'])]
-            res = self.lc.reselect(r['raw'], macshim.COUNTER_BY_ID[self.counter_sel]['heads'])
+            piles = r.get('piles') or [True] * len(r['comps'])
+            for tr, p in zip(trs, piles):                            # the new tracks keep the last update's pile decisions
+                tr.pile, tr.pile_votes = p, [p, p]
+            res = self._only_piles(self.lc.reselect(r['raw'], macshim.COUNTER_BY_ID[self.counter_sel]['heads']), piles, r['comps'])
             ctx = dict(src_label=src.label, seq=r['seq'], bgr=r['bgr'], inst=r['inst'], comps=r['comps'], tm=dict(r['tm']), T0=r['T0'],
                        mask_id=r['mask_id'], total=r['tm'].get('total'))
             self._finish(ctx, gen, True, res, trs, gates, count_rate=False)
+
+    def _pile_votes(self, trs, raw):
+        """The pile gate (--pile-rings): one bool per component, True = a pile (counted). Caller holds self._tl."""
+        need = self.a.pile_rings
+        out = []
+        for tr, s in zip(trs, raw['stacks']):
+            if need <= 0:
+                out.append(True)
+                continue
+            s = s or {}
+            vote = (s.get('rings') or 0) >= need and not s.get('skipped') and (s.get('pool') or 0) >= self.a.pile_min
+            tr.pile_votes = (getattr(tr, 'pile_votes', []) + [vote])[-3:]
+            tr.pile = getattr(tr, 'pile', False) or sum(tr.pile_votes) >= 2
+            out.append(tr.pile)
+        return out
+
+    @staticmethod
+    def _only_piles(res, piles, comps):
+        """Counter output with the non-piles turned into skipped 'single instrument' records (their heads' readout is dropped)."""
+        st = [s if (p or not s or s.get('skipped')) else
+              dict(skipped=True, single=True, rings=s.get('rings'), ring_px=s.get('ring_px'), roi=s['roi'], area=int(c.sum()))
+              for s, p, c in zip(res['stacks'], piles, comps)]
+        return dict(res, stacks=st)
 
     def _finish(self, ctx, gen, counter, res, trs, gates, count_rate=True):
         """Tracks + occlusion gate + median -> the Result shown on the video and in the panels."""
@@ -912,7 +976,7 @@ class Pipeline:
             with self._tl:
                 for tr, c, (g, crop), s in zip(trs, comps, gates, res['stacks']):
                     if s and s.get('skipped'):
-                        recs.append((dict(track=tr.id, skipped=True, rings=s['rings'], roi=s['roi'], area=s['area'], pool=float('nan'),
+                        recs.append((dict(track=tr.id, skipped=True, single=bool(s.get('single')), rings=s['rings'], roi=s['roi'], area=s['area'], pool=float('nan'),
                                           shown=None, occluded=False), c))
                         continue
                     pool = s['pool'] if s else float('nan')
@@ -966,6 +1030,8 @@ class Pipeline:
         self.result = r
         if self.rec.on:
             self.rec.on_result(r)                        # one labels record per update (serialised on the recorder's thread)
+        if self.link is not None:
+            self.link.on_result(r)                       # the same record to the tablets (built on the link's thread)
         pend = self.power_info.get('pending')
         if pend and self._power_t0 is not None:          # the first result after Run: how long resume / reload took
             dt = round(time.monotonic() - self._power_t0, 2)
@@ -1144,6 +1210,7 @@ class Pipeline:
                                 classes=L['classes'], t_ms=L['t_ms'], rate_hz=L['rate_hz'], stacks=L['stacks'], viz=r.vsum,
                                 mask_model=L['mask_model'], counter_heads=L['counter_heads'])
         st['resources'] = self.resources()
+        st['tablet'] = self.link.status() if self.link is not None else None
         return clean(st)
 
     def models_state(self):

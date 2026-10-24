@@ -28,14 +28,28 @@ _IOREG = re.compile(r'"(Device Utilization %|Renderer Utilization %|Tiler Utiliz
 
 
 def _n_perf_cores():
+    if sys.platform.startswith('linux'):
+        return None                                   # no P / E split to read (and Linux's sysctl only prints an error)
     try:
         return int(subprocess.check_output(['sysctl', '-n', 'hw.perflevel0.logicalcpu'], text=True))
     except Exception:
         return None
 
 
+_JETSON_LOAD = ('/sys/devices/gpu.0/load', '/sys/devices/platform/gpu.0/load')   # NVIDIA Jetson: GPU load in per mille
+
+
 def gpu_stats():
-    """Apple GPU utilisation from the IOAccelerator PerformanceStatistics (no sudo). {} if unavailable."""
+    """Apple GPU utilisation from the IOAccelerator PerformanceStatistics (no sudo). {} if unavailable. On Linux (a Jetson) the
+    GPU load from sysfs (no sudo); its memory is the system RAM, so there is no separate GPU memory figure."""
+    if sys.platform.startswith('linux'):
+        for f in _JETSON_LOAD:
+            try:
+                with open(f) as fh:
+                    return dict(gpu_util_pct=round(int(fh.read().strip()) / 10, 1))
+            except (OSError, ValueError):
+                continue
+        return {}
     try:
         s = subprocess.run(['ioreg', '-r', '-d', '1', '-w', '0', '-c', 'IOAccelerator'], capture_output=True, text=True,
                            timeout=2).stdout

@@ -1,0 +1,82 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+// A drop-down list. C++ sets `currentIndex` and listens for `activated`. Rows come from a model with the roles optLabel,
+// optOk (can be picked), optTint (label colour), optNote and optNoteVisible (a small second line), optActive (the running one).
+ComboBox {
+    id: cb
+
+    textRole: "optLabel"
+    hoverEnabled: true
+    implicitHeight: 44
+    leftPadding: 12
+    rightPadding: 34
+
+    contentItem: Text {
+        text: cb.displayText
+        color: Theme.text
+        font.pixelSize: 16
+        verticalAlignment: Text.AlignVCenter
+        elide: Text.ElideRight
+    }
+    indicator: Text {
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.right: parent.right
+        anchors.rightMargin: 12
+        text: "▾"
+        color: Theme.muted
+        font.pixelSize: 13
+    }
+    background: Rectangle {
+        id: bg
+        radius: 8
+        color: Theme.surface
+        border.color: Theme.line
+        states: [
+            State { name: "open"; when: cb.popup.visible; PropertyChanges { target: bg; border.color: Theme.accent } },
+            State { name: "hover"; when: cb.hovered; PropertyChanges { target: bg; border.color: Theme.faint } }
+        ]
+        Rectangle { anchors.fill: parent; radius: 8; color: "transparent"; border.color: Theme.accent; border.width: 1; visible: cb.visualFocus }
+    }
+
+    delegate: ItemDelegate {
+        id: d
+        width: cb.width - 8
+        enabled: optOk
+        hoverEnabled: true
+        leftPadding: 10
+        rightPadding: 10
+        topPadding: 7
+        bottomPadding: 7
+        contentItem: RowLayout {
+            spacing: 10
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                Text { text: optLabel; color: optTint; font.pixelSize: 14; elide: Text.ElideRight; Layout.fillWidth: true }
+                Text { visible: optNoteVisible; text: optNote; color: Theme.faint; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            }
+            Rectangle { visible: optActive; Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4; color: Theme.accent; Layout.alignment: Qt.AlignVCenter }
+        }
+        background: Rectangle {
+            id: dbg
+            radius: 6
+            color: "transparent"
+            states: State { name: "hover"; when: d.hovered; PropertyChanges { target: dbg; color: Theme.raised } }
+        }
+    }
+
+    popup: Popup {
+        y: cb.height + 4
+        width: cb.width
+        padding: 4
+        contentItem: ListView {
+            clip: true
+            implicitHeight: contentHeight
+            model: cb.delegateModel
+            currentIndex: cb.highlightedIndex
+        }
+        background: Rectangle { radius: 10; color: Theme.surface; border.color: Theme.line }
+    }
+}

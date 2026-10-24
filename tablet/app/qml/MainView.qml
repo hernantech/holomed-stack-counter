@@ -1,0 +1,359 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import HoloTablet
+
+// Declarative only: no script. Texts, colours and rows come from C++ (backend.ui and the models); every control's
+// signal is connected on the C++ side by objectName (Backend::bind).
+Item {
+    id: view
+
+    Rectangle { anchors.fill: parent; color: Theme.bg }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // ------------------------------------------------------------------ header
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 68
+            color: Theme.bg
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.line }
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 20
+                anchors.rightMargin: 20
+                spacing: 14
+
+                Text { text: "Stack counter"; color: Theme.text; font.pixelSize: 19; font.weight: Font.DemiBold }
+                Pane {
+                    padding: 3
+                    background: Rectangle { color: Theme.surface; radius: 10; border.color: Theme.line }
+                    contentItem: RowLayout {
+                        spacing: 2
+                        Seg { objectName: "pwRun"; text: "Run" }
+                        Seg { objectName: "pwPause"; text: "Pause" }
+                        Seg { objectName: "pwOff"; text: "Off" }
+                    }
+                }
+                Text { visible: backend.ui.powerVisible; text: backend.ui.powerText; color: backend.ui.powerTint; font.pixelSize: 14; elide: Text.ElideRight; Layout.maximumWidth: 260 }
+                Item { Layout.fillWidth: true }
+                Rectangle { Layout.preferredWidth: 9; Layout.preferredHeight: 9; radius: 5; color: backend.ui.statusTint }
+                Text { text: backend.ui.statusText; color: Theme.muted; font.pixelSize: 14; elide: Text.ElideRight; Layout.maximumWidth: 300 }
+                Toggle { objectName: "tgCounter"; text: "Counter" }
+                Btn { objectName: "btnGlance"; text: "Glance" }
+                Rectangle { visible: backend.ui.recOn; Layout.preferredWidth: 9; Layout.preferredHeight: 9; radius: 5; color: backend.ui.recTint }
+                Text { visible: backend.ui.recOn; text: backend.ui.recStatus; color: Theme.muted; font.pixelSize: 14 }
+                Btn { objectName: "btnRec"; text: backend.ui.recText }
+            }
+        }
+
+        // ------------------------------------------------------------------ video + panel
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.margins: 14
+            spacing: 18
+
+            Rectangle {
+                id: viewport
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                color: "black"
+                radius: 8
+                clip: true
+                // video + labels zoom and pan together; C++ keeps the picture covering the viewport and redraws the labels
+                // at a constant on-screen size when a pinch ends
+                Item {
+                    id: zoomRoot
+                    objectName: "zoomRoot"
+                    width: viewport.width
+                    height: viewport.height
+                    VideoItem { objectName: "video"; anchors.fill: parent }
+                    Overlay { x: backend.ui.ovX; y: backend.ui.ovY; width: backend.ui.ovW; height: backend.ui.ovH }
+                }
+                PinchHandler {
+                    objectName: "pinch"
+                    target: zoomRoot
+                    rotationAxis.enabled: false
+                    scaleAxis.minimum: 1
+                    scaleAxis.maximum: 8
+                }
+                DragHandler { objectName: "pan"; target: zoomRoot; enabled: backend.ui.zoomed }
+                WheelHandler { target: zoomRoot; property: "scale" }
+                TapHandler { objectName: "zoomTap" }
+                Rectangle {                                     // the takeover: counts that are not fresh say so
+                    visible: backend.ui.bannerVisible
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    height: 56
+                    color: "#e618191b"
+                    border.color: backend.ui.bannerTint
+                    border.width: 2
+                    Text {
+                        anchors.centerIn: parent
+                        text: backend.ui.bannerText
+                        color: backend.ui.bannerTint
+                        font.pixelSize: 22
+                        font.weight: Font.DemiBold
+                    }
+                }
+                Text {
+                    visible: backend.ui.glance
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 14
+                    text: "Estimates · tap anywhere for the controls"
+                    color: Theme.muted
+                    font.pixelSize: 18
+                }
+                Chip {
+                    objectName: "btnZoomReset"
+                    visible: backend.ui.zoomed
+                    text: backend.ui.zoomText
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 12
+                }
+                Text {
+                    visible: backend.ui.noVideo
+                    anchors.centerIn: parent
+                    text: backend.ui.videoNote
+                    color: Theme.faint
+                    font.pixelSize: 16
+                }
+            }
+
+            ColumnLayout {
+                visible: backend.ui.notGlance
+                Layout.fillWidth: false
+                Layout.preferredWidth: 360
+                Layout.maximumWidth: 360
+                Layout.fillHeight: true
+                spacing: 0
+
+                TabBar {
+                    id: tabs
+                    objectName: "tabs"
+                    Layout.fillWidth: true
+                    background: Rectangle { color: "transparent"; Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.line } }
+                    TabBtn { objectName: "tabCount"; text: "Count" }
+                    TabBtn { objectName: "tabLayers"; text: "Layers" }
+                    TabBtn { objectName: "tabConnect"; text: "Connect" }
+                    TabBtn { objectName: "tabSystem"; text: "System" }
+                }
+
+                StackLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    currentIndex: tabs.currentIndex
+
+                    // ---------------------------------------------------------- Count
+                    ScrollView {
+                        id: countPage
+                        clip: true
+                        contentWidth: availableWidth
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        ColumnLayout {
+                            width: countPage.availableWidth
+                            spacing: 24
+                            Item { Layout.preferredHeight: 4 }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.maximumWidth: countPage.availableWidth
+                                Heading { text: "Estimated counts"; Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight }
+                                Chip { objectName: "btnDetails"; text: "Details" }
+                            }
+                            Text { text: "A decision aid: the two-person count is the record."; color: Theme.faint; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            Text { visible: backend.ui.emptyVisible; text: backend.ui.emptyNote; color: Theme.muted; font.pixelSize: 16; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                            Repeater {
+                                model: backend.stacksModel
+                                delegate: RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.maximumWidth: countPage.availableWidth
+                                    spacing: 16
+                                    Text {
+                                        text: number
+                                        color: numberTint
+                                        font.pixelSize: 88
+                                        font.weight: Font.Normal
+                                        font.strikeout: struck
+                                        SequentialAnimation on scale {
+                                            running: pulse
+                                            NumberAnimation { to: 1.18; duration: 150; easing.type: Easing.OutQuad }
+                                            NumberAnimation { to: 1.0; duration: 450; easing.type: Easing.InOutQuad }
+                                        }
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        Layout.alignment: Qt.AlignVCenter
+                                        spacing: 5
+                                        Text { text: title; color: Theme.text; font.pixelSize: 20; font.weight: Font.DemiBold }
+                                        Text { visible: backend.ui.showDetails; text: detail; color: Theme.muted; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                        Pane {
+                                            visible: noteVisible
+                                            padding: 0
+                                            leftPadding: 10
+                                            rightPadding: 10
+                                            topPadding: 4
+                                            bottomPadding: 4
+                                            background: Rectangle { radius: 12; color: noteBg }
+                                            contentItem: Text { text: note; color: noteTint; font.pixelSize: 14; wrapMode: Text.Wrap }
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                        }
+                                        Pane {
+                                            visible: rangeVisible
+                                            padding: 0
+                                            leftPadding: 10
+                                            rightPadding: 10
+                                            topPadding: 4
+                                            bottomPadding: 4
+                                            background: Rectangle { radius: 12; color: "#3a3123" }
+                                            contentItem: Text { text: rangeNote; color: "#e0a84a"; font.pixelSize: 14; wrapMode: Text.Wrap }
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                        }
+                                    }
+                                }
+                            }
+                            Divider {}
+                            Text { text: backend.ui.updateText; color: backend.ui.updateTint; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                        }
+                    }
+
+                    // ---------------------------------------------------------- Layers
+                    ScrollView {
+                        id: layersPage
+                        clip: true
+                        contentWidth: availableWidth
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        ColumnLayout {
+                            width: layersPage.availableWidth
+                            spacing: 18
+                            Item { Layout.preferredHeight: 4 }
+                            LayerRow { toggleName: "tgMasks"; title: "Segmentation"; subtitle: "Find the instruments and stacks. Off idles the server's models."; keyA: Theme.accent; keyB: "#e5736a" }
+                            LayerRow { toggleName: "tgOverlay"; title: "Overlay"; subtitle: "Stack outlines and counts on the video"; keyA: "#3fb6a8"; keyB: "#6a7076" }
+                            LayerRow { toggleName: "tgInstances"; title: "Instruments"; subtitle: "Each instrument's outline and name"; keyA: "#2896ff"; keyB: "#aa6ee6" }
+                            LayerRow { toggleName: "tgBoxes"; title: "Rings"; subtitle: "CoLSR boxes: cyan = a ring, grey = weak"; keyA: "#00ffff"; keyB: "#6e6e6e"; keyRadius: 1 }
+                            LayerRow { toggleName: "tgPoints"; title: "Points"; subtitle: "Where each head places an instrument"; keyA: "#ff8c00"; keyB: "#ff00ff" }
+                            LayerRow { toggleName: "tgHeat"; title: "Density"; subtitle: "The counter's density map"; keyA: "#fca50a"; keyB: "#56106e" }
+                            LayerRow { toggleName: "tgAutoGlance"; title: "Glance mode when idle"; subtitle: "After 20 s without a touch: big counts readable from across the room. A tap brings the controls back."; keyA: Theme.accent; keyB: "transparent" }
+                            Heading { text: "Points: minimum confidence" }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Chip { objectName: "pChip0"; text: "0.05" }
+                                Chip { objectName: "pChip1"; text: "0.1" }
+                                Chip { objectName: "pChip2"; text: "0.2" }
+                                Chip { objectName: "pChip3"; text: "0.3" }
+                                Chip { objectName: "pChip4"; text: "0.5" }
+                            }
+                            Heading { text: "Camera" }
+                            Pane {
+                                padding: 3
+                                background: Rectangle { color: Theme.surface; radius: 10; border.color: Theme.line }
+                                contentItem: RowLayout {
+                                    spacing: 2
+                                    Seg { objectName: "segCam102"; text: "Wide view" }
+                                    Seg { objectName: "segCam129"; text: "Zoom" }
+                                }
+                            }
+                            Btn { objectName: "btnSnap"; text: "Snapshot on the server" }
+                        }
+                    }
+
+                    // ---------------------------------------------------------- Connect
+                    ScrollView {
+                        id: connectPage
+                        clip: true
+                        contentWidth: availableWidth
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        ColumnLayout {
+                            width: connectPage.availableWidth
+                            spacing: 14
+                            Item { Layout.preferredHeight: 4 }
+                            Heading { text: "Recent servers" }
+                            Select { objectName: "serverSelect"; model: backend.serversModel; displayText: "Pick a server"; Layout.fillWidth: true }
+                            Heading { text: "Server" }
+                            Text { text: "The Mac app started with --tablet, or the Jetson: Wi-Fi, Tailscale, or USB (adb reverse / USB network)."; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            Field { objectName: "hostField"; placeholderText: "Address, e.g. 192.168.1.20"; Layout.fillWidth: true; inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText | Qt.ImhUrlCharactersOnly }
+                            Field { objectName: "portField"; placeholderText: "Port (8770)"; Layout.fillWidth: true; inputMethodHints: Qt.ImhDigitsOnly }
+                            Field { objectName: "codeField"; placeholderText: "Pairing code (first time only)"; Layout.fillWidth: true; inputMethodHints: Qt.ImhDigitsOnly }
+                            RowLayout {
+                                spacing: 10
+                                Btn { objectName: "btnConnect"; text: backend.ui.connectText }
+                                Btn { objectName: "btnForget"; text: "Forget pairing" }
+                            }
+                            LayerRow { toggleName: "tgBackground"; title: "Keep running in the background"; subtitle: "Stays connected when you switch apps: the video pauses, the counts keep coming. Close the app to stop. When reopened it reconnects to the last server."; keyA: Theme.accent; keyB: "transparent" }
+                            RowLayout {
+                                spacing: 8
+                                Rectangle { Layout.preferredWidth: 9; Layout.preferredHeight: 9; radius: 5; color: backend.ui.linkTint }
+                                Text { text: backend.ui.linkText; color: Theme.muted; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            }
+                            Text { text: backend.ui.pairedNote; visible: backend.ui.pairedNote; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            Text { text: backend.ui.fingerprint; visible: backend.ui.fingerprint; color: Theme.faint; font.pixelSize: 12; font.family: "Menlo"; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+                        }
+                    }
+
+                    // ---------------------------------------------------------- System
+                    ScrollView {
+                        id: systemPage
+                        clip: true
+                        contentWidth: availableWidth
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        ColumnLayout {
+                            width: systemPage.availableWidth
+                            spacing: 16
+                            Item { Layout.preferredHeight: 4 }
+                            ColumnLayout {
+                                visible: backend.ui.modelsVisible
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Heading { text: "Mask model" }
+                                Select { objectName: "selMask"; model: backend.maskOptions; Layout.fillWidth: true }
+                                Text { text: backend.ui.maskNote; color: backend.ui.maskNoteTint; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Item { Layout.preferredHeight: 6 }
+                                Heading { text: "Counter" }
+                                Select { objectName: "selCounter"; model: backend.counterOptions; Layout.fillWidth: true }
+                                Text { text: backend.ui.counterNote; visible: backend.ui.counterNote; color: Theme.faint; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Item { Layout.preferredHeight: 6 }
+                                Heading { text: "Counter device" }
+                                Select { objectName: "selDevice"; model: backend.deviceOptions; Layout.fillWidth: true }
+                                Text { text: backend.ui.deviceNote; color: backend.ui.deviceNoteTint; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Divider { Layout.topMargin: 6 }
+                            }
+                            Heading { text: "Link" }
+                            KV { model: backend.linkRows }
+                            Divider {}
+                            Heading { text: "Server" }
+                            KV { model: backend.serverRows }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------ footer
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 40
+            color: Theme.bg
+            Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.line }
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 20
+                anchors.rightMargin: 20
+                spacing: 10
+                Text { text: backend.ui.sourceName; color: Theme.text; font.pixelSize: 14 }
+                Text { text: backend.ui.sourceDetail; color: Theme.faint; font.pixelSize: 14 }
+                Item { Layout.fillWidth: true }
+                Text { text: backend.ui.toast; color: backend.ui.toastTint; font.pixelSize: 14; elide: Text.ElideMiddle; Layout.maximumWidth: 520 }
+                Text { text: backend.ui.updateText; color: backend.ui.updateTint; font.pixelSize: 14 }
+            }
+        }
+    }
+}

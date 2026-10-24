@@ -1,0 +1,45 @@
+{
+ "n": 204,
+ "pool_absdiff_max": 0.0412,
+ "pool_absdiff_median": 0.0,
+ "frac_pool_absdiff_le_0p05": 1.0,
+ "frac_pool_absdiff_le_0p01": 0.9951,
+ "head_absdiff_max": 0.236,
+ "frames_head_gt_0p01": 3,
+ "frames_head_gt_0p05": 1,
+ "rounded_identical": 0.9902,
+ "diff_frames": [
+  [
+   "0509",
+   4.5,
+   4.499
+  ],
+  [
+   "0517",
+   4.485,
+   4.527
+  ]
+ ],
+ "unocc_macro_mae_rounded": {
+  "cpu": 0.1003,
+  "coreml_gpu": 0.1003,
+  "cpu_per_stack": {
+   "5": 0.222,
+   "8": 0.0,
+   "13": 0.079
+  },
+  "coreml_per_stack": {
+   "5": 0.222,
+   "8": 0.0,
+   "13": 0.079
+  }
+ },
+ "bar_b": true,
+ "bar_c": true,
+ "repo_parity_compare_rules": {
+  "absdiff_frac_le_0p05_ge_0p99": true,
+  "rounded_ge_0p98": true,
+  "mae_within_0p05": true
+ },
+ "ref": "out/parity_cpu/rows.jsonl (qq eval: torch 2.2.1 CPU fp32, default threads); coreml: colsr_fp32.mlpackage CPU_AND_GPU + torch 2.8 CPU glue/heads at 4 threads"
+}

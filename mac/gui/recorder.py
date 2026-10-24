@@ -30,6 +30,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 
@@ -44,7 +45,8 @@ BITRATE = {'1080p': '8M', '720p': '4M', '540p': '2500k'}
 DEFAULT_RES = '1080p'
 FPS_MODES = ('source', '24', '30')
 DEFAULT_FPS = 'source'
-BACKENDS = ('auto', 'ffmpeg', 'cv2')
+LINUX = sys.platform.startswith('linux')   # the Jetson: the labelled video on NVENC through GStreamer (sources_linux.GstWriter)
+BACKENDS = ('auto', 'ffmpeg', 'cv2') + (('gst',) if LINUX else ())
 QUEUE = 3                   # frames waiting for the recorder thread; the oldest is dropped beyond that
 MAX_GAP_S = 5.0             # a longer stall is cut from the video (sidecar "gap" line) instead of frozen
 SLOT_TOL = 0.75             # slots: a frame within this of its expected slot keeps the sequence (no judder)
@@ -153,9 +155,30 @@ class _Cv2Writer:
         return None
 
 
+_GST_OK = []
+
+
+def gst_writer_available():
+    """Linux: GStreamer with NVENC H.264 and mp4mux (the 'gst' backend)? Checked once."""
+    if not _GST_OK:
+        try:
+            import sources_linux
+            _GST_OK.append(sources_linux.available('appsrc', 'nvvidconv', 'nvv4l2h264enc', 'h264parse', 'mp4mux', 'filesink'))
+        except Exception:
+            _GST_OK.append(False)
+    return _GST_OK[0]
+
+
 def open_writer(backend, ffmpeg, path, res, fps):
-    """A video writer for `res` (a RES key) at `fps`: 'ffmpeg' (needs the ffmpeg path) or 'cv2'. Also used by render_labels.py."""
+    """A video writer for `res` (a RES key) at `fps`: 'ffmpeg' (needs the ffmpeg path), 'cv2', or on Linux 'gst' (NVENC). Also
+    used by render_labels.py."""
     w, h = RES[res]
+    if backend == 'gst':
+        import sources_linux
+        try:
+            return sources_linux.GstWriter(path, w, h, fps, BITRATE[res])
+        except Exception as e:
+            raise RecordError(f'GStreamer NVENC writer: {e}'[:300])
     if backend == 'ffmpeg':
         return _FfmpegWriter(ffmpeg, path, w, h, fps, BITRATE[res])
     return _Cv2Writer(path, w, h, fps)
@@ -225,6 +248,8 @@ class Recorder:
 
     def backend_name(self):
         """Which encoder a labelled video would use now."""
+        if LINUX:                                     # no VideoToolbox / AVFoundation: NVENC through GStreamer, or nothing
+            return 'gst' if self.backend in ('auto', 'gst') and gst_writer_available() else None
         if self.backend in ('auto', 'ffmpeg') and self.ffmpeg and has_videotoolbox(self.ffmpeg):
             return 'ffmpeg'
         if self.backend == 'ffmpeg':
@@ -250,7 +275,8 @@ class Recorder:
             raw = self.want_raw and hasattr(src, 'set_raw')
             be = self.backend_name() if video else None
             if video and be is None:
-                raise RecordError('the labelled video needs ffmpeg with h264_videotoolbox (brew install ffmpeg)')
+                raise RecordError('the labelled video needs GStreamer with nvv4l2h264enc' if LINUX else
+                                  'the labelled video needs ffmpeg with h264_videotoolbox (brew install ffmpeg)')
             os.makedirs(self.dir, exist_ok=True)
             free = shutil.disk_usage(self.dir).free / 2 ** 20
             if free < MIN_FREE_START_MB:

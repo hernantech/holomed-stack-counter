@@ -1,0 +1,68 @@
+# Tablet UX: next features for scrub nurses / techs (review, 2026-10-23)
+
+This came from a UX review (Fable) of the app as it is today: the README, DESIGN.md, MainView.qml, the Mac app, and the counter's accuracy notes.
+
+**Facts behind it:**
+- Counts are validated only on 5 / 8 / 13 stacks with exact masks; above 13 and live masks are untested.
+- The Count digit is 88 px; staleness is 14 px footer text.
+- The labels already carry track, shown, count_raw, occluded / warmup / rebaseline, polygons and timestamps, so most items here are C++ wording plus QML `State`s.
+
+## Low-hanging fruit, by value for effort
+
+| # | feature | problem it solves | effort |
+|---|---|---|---|
+| 1 | **Staleness takes over the screen** | The link drops or the counter stalls and a confident number stays up. After 2 missed updates the digits go grey, with "as of 10:41:52" under each. A lost link adds dashed outlines and a banner across the video: "No new count for 38 s". | S |
+| 2 | **Near-tie and out-of-range wording** | The counter's known failure modes are x.5 roundings and stacks above 13. A raw reading within 0.15 of .5 shows "7 or 8" in amber. Above 13 or below 5 gets an "outside validated range" chip. The raw-reading detail moves behind a Details disclosure. | S |
+| 3 | **Speakable stack names** | The two-person count is verbal, and track ids can't be said aloud. Use Left / Middle / Right (or A / B / C) by tray position, the same on the overlay tag and the panel; re-letter only when a stack appears or disappears. | S |
+| 4 | **Glance mode** | Read from 2-3 m. After 20 s without a touch (or from a header button), the panel collapses and each stack's tag becomes a 240 px digit on the video, with one state word. A tap brings the panel back. | S-M |
+| 5 | **Change pulse** | A settled count changes after a hand-off and nobody notices. One 600 ms pulse of the digit and outline when `shown` changes while unoccluded; no other motion, ever. | S |
+| 6 | **Change log** | At pre-closure someone asks "when did Left go from 8 to 7?". A Log tab lists time, stack, 8 to 7, and the obstructed and link-lost spans, newest first, with a "since 10:15" filter. | M |
+| 7 | **Mark (count points)** | The initial, pre-closure and final counts are moments; the app only shows now. One Mark button saves the frame, the per-stack counts and the time (the server snapshot exists), and the live view then shows "vs Initial: Left 8 to 7". | M |
+| 8 | **Foot pedal / Bluetooth clicker** | Sterile hands. Any Bluetooth key maps to Mark, Run / Pause or Glance. | M |
+| 9 | **Clean-screen lock** | Wiping the iPad with disinfectant hits Off or Record. A padlock locks input until a 2 s long-press; it locks on its own when Glance mode starts. | S |
+| 10 | **Bright-light theme** | The graphite UI mirrors the room under surgical lights. A light, high-contrast palette (the Theme colours then come from C++). | M |
+
+## Not (yet)
+
+- **A "verified" checkbox, a digital count sheet or count-point reminders.** These would make the app part of the regulated count record and nudge staff to skip the audible count. AORN: adjunct technology supplements the manual count.
+- **A total across stacks as the headline.** Summing estimates compounds error; validation is per stack.
+- **Voice control.** Masks, suction and music cause false triggers. The pedal covers no-touch use.
+- **Tones for count changes, or continuous animation.** Alarm fatigue, and IEC 60601-1-8 territory. At most one sound for a lost link, off by default.
+- **Auto-recording of every case** until there is a PHI / consent policy.
+- **Raw pools, rings or heads shown by default.**
+
+## Glanceability
+
+- The iPad Pro 12.9" is 264 ppi. Reading at 2.5 m needs about a 150 px cap height. Count digits should be 220-260 px, with a 60 px state word, in Glance mode. Today's 88 px digit reads to about 1.5 m, and the 14 px footer to about 40 cm.
+- Use Regular or Medium weight digits; ExtraLight thins out under glare.
+- Never use colour alone:
+
+  | state | look |
+  |---|---|
+  | settled | teal, solid outline |
+  | settling | amber, hollow digits |
+  | held | coral, dashed outline, "Obstructed, holding 8" |
+  | stale | grey, a bar through the digit, "as of hh:mm:ss" |
+
+- Touch targets at least 60 px; Mark and Run / Pause 88 px. No swipe gestures; prefer automatic behaviours.
+
+## Safety and trust
+
+- Every screen says "Estimate" once. Tags do not say "count".
+- A number never appears without its state, and the state changes the glyph, not only a note.
+- Staleness is tiered by missed updates and always carries a clock time.
+- The validated range is shown in the UI.
+- Relevant norms:
+  - the AORN guideline on unretrieved surgical items;
+  - IEC 62366-1: use-related risk analysis, formative tests with scrub and circulating nurses, a summative test of the stale and obstructed states;
+  - ANSI/AAMI HE75;
+  - IEC 62304, if it ships as a medical device;
+  - FDA CDS guidance.
+
+## Build order
+
+1. Items 1 + 2 + 3: one to two days, all C++ wording and `State`s.
+2. Glance mode (4) with the change pulse (5).
+3. The Log (6).
+4. Mark plus the pedal (7 + 8), as one count-point feature.
+5. The clean lock (9) and the light theme (10), next to the pinch-zoom work.

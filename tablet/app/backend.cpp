@@ -1,0 +1,833 @@
+#include "backend.h"
+
+#include "linkclient.h"
+#include "overlay.h"
+#include "platform.h"
+#include "rowsmodel.h"
+#include "videodecoder.h"
+#include "videoitem.h"
+#include "viewmodel.h"
+
+#include <QDateTime>
+#include <QEvent>
+#include <QGuiApplication>
+#include <QJsonArray>
+#include <QQmlPropertyMap>
+#include <QQuickItem>
+#include <QTimer>
+#include <algorithm>
+#include <cmath>
+
+namespace {
+
+// Connects any QML signal (by its SIGNAL() signature) to a C++ function, without a line of script in the QML.
+class Relay : public QObject {
+    Q_OBJECT
+public:
+    Relay(std::function<void()> fn, QObject *parent) : QObject(parent), m_fn(std::move(fn)) {}
+public slots:
+    void fire() { m_fn(); }
+private:
+    std::function<void()> m_fn;
+};
+
+class IntRelay : public QObject {
+    Q_OBJECT
+public:
+    IntRelay(std::function<void(int)> fn, QObject *parent) : QObject(parent), m_fn(std::move(fn)) {}
+public slots:
+    void fire(int i) { m_fn(i); }
+private:
+    std::function<void(int)> m_fn;
+};
+
+const char *const kMinp[] = {"0.05", "0.1", "0.2", "0.3", "0.5"};
+
+class UiMap : public QQmlPropertyMap {          // the (non-deprecated) derived-type constructor
+public:
+    explicit UiMap(QObject *parent) : QQmlPropertyMap(this, parent) {}
+};
+
+QVariantMap kv(const QString &label, const QString &value, const char *tint = vm::TEXT)
+{
+    return {{QStringLiteral("label"), label}, {QStringLiteral("value"), value}, {QStringLiteral("tint"), QString::fromLatin1(tint)}};
+}
+
+} // namespace
+
+Backend::Backend(QObject *parent)
+    : QObject(parent),
+      m_ui(new UiMap(this)),
+      m_overlay(new Overlay(this)),
+      m_stacks(new RowsModel({"number", "numberTint", "struck", "title", "detail", "note", "noteTint", "noteBg", "noteVisible",
+                              "rangeNote", "rangeVisible", "pulse"}, this)),
+      m_linkRows(new RowsModel({"label", "value", "tint"}, this)),
+      m_serverRows(new RowsModel({"label", "value", "tint"}, this)),
+      m_servers(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
+      m_maskOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
+      m_counterOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
+      m_deviceOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
+      m_statsTimer(new QTimer(this))
+{
+    // defaults for every ui key the QML binds to
+    const QVariantMap c = vm::chrome({});
+    for (auto it = c.cbegin(); it != c.cend(); ++it)
+        m_ui->insert(it.key(), it.value());
+    m_ui->insert(QStringLiteral("statusText"), QStringLiteral("Not connected"));
+    m_ui->insert(QStringLiteral("emptyNote"), QStringLiteral("Connect to a server in the Connect tab."));
+    m_ui->insert(QStringLiteral("emptyVisible"), true);
+    for (const char *k : {"maskNote", "counterNote", "deviceNote"})
+        m_ui->insert(QString::fromLatin1(k), QString());
+    m_ui->insert(QStringLiteral("maskNoteTint"), QString::fromLatin1(vm::FAINT));
+    m_ui->insert(QStringLiteral("deviceNoteTint"), QString::fromLatin1(vm::FAINT));
+    m_ui->insert(QStringLiteral("modelsVisible"), false);
+    m_ui->insert(QStringLiteral("toast"), QString());
+    m_ui->insert(QStringLiteral("toastTint"), QString::fromLatin1(vm::MUTED));
+    m_ui->insert(QStringLiteral("linkText"), QStringLiteral("Not connected"));
+    m_ui->insert(QStringLiteral("linkTint"), QString::fromLatin1(vm::FAINT));
+    m_ui->insert(QStringLiteral("connectText"), QStringLiteral("Connect"));
+    m_ui->insert(QStringLiteral("online"), false);
+    m_ui->insert(QStringLiteral("hasVideo"), false);
+    m_ui->insert(QStringLiteral("noVideo"), true);
+    m_ui->insert(QStringLiteral("videoNote"), QStringLiteral("Not connected"));
+    m_ui->insert(QStringLiteral("fingerprint"), QString());
+    m_ui->insert(QStringLiteral("pairedNote"), QString());
+    m_ui->insert(QStringLiteral("serverName"), QString());
+    m_ui->insert(QStringLiteral("zoomed"), false);
+    m_ui->insert(QStringLiteral("bannerVisible"), false);
+    m_ui->insert(QStringLiteral("bannerText"), QString());
+    m_ui->insert(QStringLiteral("bannerTint"), QString::fromLatin1(vm::MUTED));
+    m_ui->insert(QStringLiteral("showDetails"), false);
+    m_ui->insert(QStringLiteral("glance"), false);
+    m_ui->insert(QStringLiteral("notGlance"), true);
+    m_ui->insert(QStringLiteral("zoomText"), QStringLiteral("1×"));
+    for (const char *k : {"ovX", "ovY", "ovW", "ovH"})
+        m_ui->insert(QLatin1String(k), 0.0);
+
+    m_dec = createVideoDecoder();
+    m_decoderName = m_dec->name();
+    m_dec->onFrame = [this](FramePtr f) {                   // the decoder's thread
+        m_slot.put(std::move(f));
+        if (!m_framePending.exchange(true))
+            QMetaObject::invokeMethod(this, &Backend::onFrame, Qt::QueuedConnection);
+    };
+
+    m_link = new LinkClient;
+    m_link->moveToThread(&m_linkThread);
+    connect(&m_linkThread, &QThread::finished, m_link, &QObject::deleteLater);
+    VideoDecoder *dec = m_dec.get();
+    m_link->onWelcome = [dec](const QJsonObject &w) {        // the link thread, before this connection's first video
+        dec->reset();
+        dec->open(w.value(QStringLiteral("video")).toObject().value(QStringLiteral("codec")).toString(QStringLiteral("h264")));
+    };
+    m_link->onVideo = [dec](const QByteArray &au, quint32 seq, qint64 pts, bool key) { dec->decode(au, seq, pts, key); };
+    connect(m_link, &LinkClient::status, this, &Backend::onLinkStatus);
+    connect(m_link, &LinkClient::certificate, this, &Backend::onCertificate);
+    connect(m_link, &LinkClient::paired, this, &Backend::onPaired);
+    connect(m_link, &LinkClient::message, this, &Backend::onMessage);
+    m_linkThread.setObjectName(QStringLiteral("link"));
+    m_linkThread.start();
+
+    connect(m_statsTimer, &QTimer::timeout, this, &Backend::onStats);
+    m_statsTimer->start(1000);
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, &Backend::onAppState);
+
+    m_host = m_settings.value(QStringLiteral("last/host")).toString();
+    m_port = m_settings.value(QStringLiteral("last/port"), 8770).toInt();
+    m_recent = m_settings.value(QStringLiteral("servers/recent")).toStringList();
+    m_background = m_settings.value(QStringLiteral("app/background"), true).toBool();
+    m_autoGlance = m_settings.value(QStringLiteral("ui/autoGlance"), true).toBool();
+    m_lastInputMs = QDateTime::currentMSecsSinceEpoch();
+    refreshServers();
+}
+
+Backend::~Backend()
+{
+    QMetaObject::invokeMethod(m_link, &LinkClient::close, Qt::BlockingQueuedConnection);
+    m_linkThread.quit();
+    m_linkThread.wait();
+    m_dec.reset();
+}
+
+QObject *Backend::ui() const { return m_ui; }
+QObject *Backend::stacksModel() const { return m_stacks; }
+QObject *Backend::linkRows() const { return m_linkRows; }
+QObject *Backend::serverRows() const { return m_serverRows; }
+QObject *Backend::shapesModel() const { return m_overlay->shapes(); }
+QObject *Backend::dotsModel() const { return m_overlay->dots(); }
+QObject *Backend::heatModel() const { return m_overlay->heat(); }
+QObject *Backend::tagsModel() const { return m_overlay->tags(); }
+QObject *Backend::serversModel() const { return m_servers; }
+QObject *Backend::maskOptions() const { return m_maskOpts; }
+QObject *Backend::counterOptions() const { return m_counterOpts; }
+QObject *Backend::deviceOptions() const { return m_deviceOpts; }
+QObject *Backend::glanceModel() const { return m_overlay->glance(); }
+QObject *Backend::pulseModel() const { return m_overlay->pulses(); }
+
+void Backend::setUi(const QString &k, const QVariant &v)
+{
+    if (m_ui->value(k) != v)
+        m_ui->insert(k, v);
+}
+
+void Backend::toast(const QString &text, const char *tint)
+{
+    setUi(QStringLiteral("toast"), text);
+    setUi(QStringLiteral("toastTint"), QString::fromLatin1(tint ? tint : vm::MUTED));
+    m_toastAt = QDateTime::currentMSecsSinceEpoch();
+}
+
+// ---------------------------------------------------------------------- controls
+void Backend::on(const char *name, const char *signal, std::function<void()> fn)
+{
+    QObject *o = m_controls.value(QLatin1String(name));
+    if (!o) {
+        qWarning("Backend: no control named %s", name);
+        return;
+    }
+    QObject::connect(o, signal, new Relay(std::move(fn), this), SLOT(fire()));
+}
+
+bool Backend::checked(const char *name) const
+{
+    QObject *o = m_controls.value(QLatin1String(name));
+    return o && o->property("checked").toBool();
+}
+
+QString Backend::text(const char *name) const
+{
+    QObject *o = m_controls.value(QLatin1String(name));
+    return o ? o->property("text").toString().trimmed() : QString();
+}
+
+void Backend::bind(QObject *root)
+{
+    m_controls.clear();
+    if (!root->objectName().isEmpty())
+        m_controls.insert(root->objectName(), root);
+    for (QObject *o : root->findChildren<QObject *>())
+        if (!o->objectName().isEmpty())
+            m_controls.insert(o->objectName(), o);
+
+    m_video = qobject_cast<VideoItem *>(m_controls.value(QStringLiteral("video")));
+    if (m_video) {
+        m_video->setSlot(&m_slot);
+        connect(m_video, &VideoItem::videoRectChanged, this, &Backend::onVideoRect);
+        onVideoRect();
+    }
+
+    m_zoomRoot = m_controls.value(QStringLiteral("zoomRoot"));
+    if (m_zoomRoot) {
+        for (const char *sig : {SIGNAL(scaleChanged()), SIGNAL(xChanged()), SIGNAL(yChanged())})
+            QObject::connect(m_zoomRoot, sig, new Relay([this] { clampZoom(); }, this), SLOT(fire()));
+    }
+    if (QObject *pinch = m_controls.value(QStringLiteral("pinch")))         // a pinch ended: crisp labels at the new zoom
+        QObject::connect(pinch, SIGNAL(activeChanged()), new Relay([this, pinch] {
+            if (!pinch->property("active").toBool() && m_zoomRoot)
+                m_overlay->setZoom(m_zoomRoot->property("scale").toDouble());
+        }, this), SLOT(fire()));
+    if (QObject *tap = m_controls.value(QStringLiteral("zoomTap")))
+        QObject::connect(tap, SIGNAL(doubleTapped(QEventPoint,Qt::MouseButton)), new Relay([this] { resetZoom(); }, this), SLOT(fire()));
+    on("btnZoomReset", SIGNAL(clicked()), [this] { resetZoom(); });
+    on("btnDetails", SIGNAL(clicked()), [this] {
+        m_showDetails = !m_showDetails;
+        setUi(QStringLiteral("showDetails"), m_showDetails);
+        if (QObject *o = m_controls.value(QStringLiteral("btnDetails")))
+            o->setProperty("active", m_showDetails);
+    });
+    on("btnGlance", SIGNAL(clicked()), [this] { setGlance(true); });
+    on("tgAutoGlance", SIGNAL(toggled()), [this] {
+        m_autoGlance = checked("tgAutoGlance");
+        m_settings.setValue(QStringLiteral("ui/autoGlance"), m_autoGlance);
+    });
+    if (QObject *o = m_controls.value(QStringLiteral("tgAutoGlance")))
+        o->setProperty("checked", m_autoGlance);
+    qGuiApp->installEventFilter(this);
+
+    on("pwRun", SIGNAL(clicked()), [this] { command(QStringLiteral("power"), {{QStringLiteral("state"), QStringLiteral("running")}}); });
+    on("pwPause", SIGNAL(clicked()), [this] { command(QStringLiteral("power"), {{QStringLiteral("state"), QStringLiteral("paused")}}); });
+    on("pwOff", SIGNAL(clicked()), [this] { command(QStringLiteral("power"), {{QStringLiteral("state"), QStringLiteral("off")}}); });
+    const std::pair<const char *, const char *> toggles[] = {{"tgCounter", "counter"}, {"tgMasks", "masks"}, {"tgOverlay", "overlay"},
+                                                             {"tgInstances", "instances"}, {"tgBoxes", "boxes"}, {"tgPoints", "points"},
+                                                             {"tgHeat", "heat"}};
+    for (const auto &[name, key] : toggles) {
+        const char *n = name, *k = key;
+        on(n, SIGNAL(toggled()), [this, n, k] { command(QStringLiteral("toggle"), {{QLatin1String(k), checked(n)}}); });
+    }
+    static QByteArray chipNames[5];
+    for (int i = 0; i < 5; ++i) {
+        chipNames[i] = QByteArray("pChip") + QByteArray::number(i);
+        const double v = QString::fromLatin1(kMinp[i]).toDouble();
+        on(chipNames[i].constData(), SIGNAL(clicked()), [this, v] { command(QStringLiteral("toggle"), {{QStringLiteral("minp"), v}}); });
+    }
+    on("btnRec", SIGNAL(clicked()), [this] {
+        command(QStringLiteral("record"), {{QStringLiteral("on"), !m_ui->value(QStringLiteral("recOn")).toBool()}});
+    });
+    on("btnSnap", SIGNAL(clicked()), [this] { command(QStringLiteral("snapshot")); });
+    on("segCam102", SIGNAL(clicked()), [this] { command(QStringLiteral("source"), {{QStringLiteral("kind"), QStringLiteral("cam102")}}); });
+    on("segCam129", SIGNAL(clicked()), [this] { command(QStringLiteral("source"), {{QStringLiteral("kind"), QStringLiteral("cam129")}}); });
+    on("btnConnect", SIGNAL(clicked()), [this] {
+        if (m_wantConnected)
+            disconnectServer();
+        else
+            connectServer(text("hostField"), text("portField").toInt(), text("codeField"));
+    });
+    on("btnForget", SIGNAL(clicked()), [this] {
+        if (m_host.isEmpty())
+            return;
+        m_settings.remove(serverKey());
+        toast(QStringLiteral("Forgot the pairing with %1. Enter a new code to pair again.").arg(m_host));
+        setUi(QStringLiteral("pairedNote"), QString());
+    });
+    on("tgBackground", SIGNAL(toggled()), [this] {
+        m_background = checked("tgBackground");
+        m_settings.setValue(QStringLiteral("app/background"), m_background);
+        updateKeepAlive();
+    });
+    if (QObject *o = m_controls.value(QStringLiteral("tgBackground")))
+        o->setProperty("checked", m_background);
+    if (QObject *o = m_controls.value(QStringLiteral("serverSelect")))
+        QObject::connect(o, SIGNAL(activated(int)), new IntRelay([this](int i) { pickServer(i); }, this), SLOT(fire(int)));
+    for (const auto &[name, kind] : {std::pair{"selMask", "mask"}, std::pair{"selCounter", "counter"}, std::pair{"selDevice", "device"}}) {
+        const QString k = QString::fromLatin1(kind);
+        if (QObject *o = m_controls.value(QString::fromLatin1(name)))
+            QObject::connect(o, SIGNAL(activated(int)), new IntRelay([this, k](int i) { pickModel(k, i); }, this), SLOT(fire(int)));
+    }
+    if (QObject *o = m_controls.value(QStringLiteral("tabs"))) {        // the tab shown last time
+        o->setProperty("currentIndex", m_settings.value(QStringLiteral("ui/tab"), 0).toInt());
+        QObject::connect(o, SIGNAL(currentIndexChanged()), new Relay([this, o] {
+            m_settings.setValue(QStringLiteral("ui/tab"), o->property("currentIndex").toInt());
+        }, this), SLOT(fire()));
+    }
+    if (QObject *o = m_controls.value(QStringLiteral("hostField")))
+        o->setProperty("text", m_host);
+    if (QObject *o = m_controls.value(QStringLiteral("portField")))
+        o->setProperty("text", QString::number(m_port));
+    if (!m_host.isEmpty() && m_settings.contains(serverKey() + QStringLiteral("/token")))
+        setUi(QStringLiteral("pairedNote"), QStringLiteral("Paired with %1 (%2)").arg(m_host,
+                                                         m_settings.value(serverKey() + QStringLiteral("/server")).toString()));
+}
+
+void Backend::start(const QString &host, int port, const QString &code)
+{
+    if (!host.isEmpty()) {
+        connectServer(host, port, code);
+        return;
+    }
+    // reopened: back to the server it was connected to when it was closed (unless Disconnect was pressed)
+    if (m_settings.value(QStringLiteral("last/autoConnect")).toBool() && !m_host.isEmpty()
+        && m_settings.contains(serverKey() + QStringLiteral("/token")))
+        connectServer(m_host, m_port, QString());
+}
+
+void Backend::command(const QString &op, const QVariantMap &args)
+{
+    if (m_linkState != QLatin1String("online")) {
+        toast(QStringLiteral("Not connected to a server"), vm::WARN);
+        return;
+    }
+    const QVariantMap msg{{QStringLiteral("t"), QStringLiteral("cmd")}, {QStringLiteral("id"), ++m_cmdId},
+                          {QStringLiteral("op"), op}, {QStringLiteral("args"), args}};
+    QMetaObject::invokeMethod(m_link, "send", Qt::QueuedConnection, Q_ARG(QVariantMap, msg));
+}
+
+// ---------------------------------------------------------------------- the link
+void Backend::connectServer(const QString &host, int port, const QString &code)
+{
+    if (host.isEmpty() || port <= 0) {
+        toast(QStringLiteral("Enter the server's address and port"), vm::WARN);
+        return;
+    }
+    m_host = host;
+    m_port = port;
+    if (QObject *o = m_controls.value(QStringLiteral("hostField")))      // show what we connect to (also when started with --connect)
+        o->setProperty("text", host);
+    if (QObject *o = m_controls.value(QStringLiteral("portField")))
+        o->setProperty("text", QString::number(port));
+    m_settings.setValue(QStringLiteral("last/host"), host);
+    m_settings.setValue(QStringLiteral("last/port"), port);
+    const QString token = m_settings.value(serverKey() + QStringLiteral("/token")).toString();
+    const QString pin = m_settings.value(serverKey() + QStringLiteral("/fingerprint")).toString();
+    const QString digits = QString(code).remove(QLatin1Char(' '));
+    if (token.isEmpty() && digits.size() != 6) {
+        toast(QStringLiteral("First time: enter the 6-digit pairing code the server shows"), vm::WARN);
+        return;
+    }
+    QVariantMap target{{QStringLiteral("host"), host}, {QStringLiteral("port"), port}, {QStringLiteral("device"), platform::deviceModel()},
+                       {QStringLiteral("name"), platform::deviceName()}};
+    if (!token.isEmpty()) {
+        target.insert(QStringLiteral("token"), token);
+        target.insert(QStringLiteral("fingerprint"), pin);
+    } else {
+        target.insert(QStringLiteral("code"), digits);
+    }
+    m_wantConnected = true;
+    m_settings.setValue(QStringLiteral("last/autoConnect"), true);
+    rememberServer();
+    setUi(QStringLiteral("connectText"), QStringLiteral("Disconnect"));
+    QMetaObject::invokeMethod(m_link, "open", Qt::QueuedConnection, Q_ARG(QVariantMap, target));
+}
+
+void Backend::disconnectServer(bool byUser)
+{
+    m_wantConnected = false;
+    if (byUser)
+        m_settings.setValue(QStringLiteral("last/autoConnect"), false);
+    updateKeepAlive();
+    setUi(QStringLiteral("connectText"), QStringLiteral("Connect"));
+    QMetaObject::invokeMethod(m_link, &LinkClient::close, Qt::QueuedConnection);
+}
+
+void Backend::onLinkStatus(const QString &state, const QString &detail)
+{
+    m_linkState = state;
+    const char *tint = state == QLatin1String("online") ? vm::ACCENT : state == QLatin1String("connecting") ? vm::WARN
+                       : state == QLatin1String("error") ? vm::BAD : vm::FAINT;
+    setUi(QStringLiteral("linkText"), detail);
+    setUi(QStringLiteral("linkTint"), QString::fromLatin1(tint));
+    setUi(QStringLiteral("online"), state == QLatin1String("online"));
+    setUi(QStringLiteral("videoNote"), state == QLatin1String("online") ? QStringLiteral("Waiting for video…") : detail);
+    if (state == QLatin1String("error")) {
+        m_wantConnected = false;
+        setUi(QStringLiteral("connectText"), QStringLiteral("Connect"));
+        toast(detail, vm::BAD);
+    }
+    updateKeepAlive();
+    refreshServers();
+    if (state != QLatin1String("online")) {
+        setUi(QStringLiteral("statusText"), detail);
+        setUi(QStringLiteral("statusTint"), QString::fromLatin1(tint));
+        platform::keepScreenOn(false);
+        if (!m_wantConnected) {                          // Disconnect: nothing left on screen
+            m_overlay->clear();
+            m_labelsRec = {};
+            m_labelsAt = {};
+            if (m_video)
+                m_video->clearVideo();
+            setUi(QStringLiteral("hasVideo"), false);
+            setUi(QStringLiteral("noVideo"), true);
+        }                                                // a lost link keeps the last counts, greyed, with the banner
+        refreshCounts();
+    } else {
+        platform::keepScreenOn(true);
+    }
+}
+
+void Backend::onCertificate(const QString &fp)
+{
+    setUi(QStringLiteral("fingerprint"), fp.left(23) + QStringLiteral("…"));
+}
+
+void Backend::onPaired(const QString &token, const QString &fp, const QString &server)
+{
+    m_settings.setValue(serverKey() + QStringLiteral("/token"), token);
+    m_settings.setValue(serverKey() + QStringLiteral("/fingerprint"), fp);
+    m_settings.setValue(serverKey() + QStringLiteral("/server"), server);
+    m_settings.sync();
+    if (QObject *o = m_controls.value(QStringLiteral("codeField")))
+        o->setProperty("text", QString());
+    setUi(QStringLiteral("pairedNote"), QStringLiteral("Paired with %1 (%2)").arg(m_host, server));
+    toast(QStringLiteral("Paired with %1. Check the fingerprint matches the one the server shows: %2…").arg(server, fp.left(23)), vm::ACCENT);
+}
+
+void Backend::onMessage(const QJsonObject &m)
+{
+    const QString t = m.value(QStringLiteral("t")).toString();
+    if (t == QLatin1String("welcome")) {
+        const QJsonObject v = m.value(QStringLiteral("video")).toObject(), fr = m.value(QStringLiteral("frame")).toObject();
+        m_codec = v.value(QStringLiteral("codec")).toString();
+        m_videoSize = QSize(v.value(QStringLiteral("w")).toInt(), v.value(QStringLiteral("h")).toInt());
+        m_frameSize = QSize(fr.value(QStringLiteral("w")).toInt(1920), fr.value(QStringLiteral("h")).toInt(1080));
+        setUi(QStringLiteral("serverName"), m.value(QStringLiteral("server")).toString());
+        if (m_video) {
+            m_video->setColor(v.value(QStringLiteral("matrix")).toString(), v.value(QStringLiteral("range")).toString());
+            m_video->setFrameSize(m_videoSize);
+        }
+        onVideoRect();
+        if (m_inBackground)                                   // reconnected while in the background: counts only
+            QTimer::singleShot(0, this, [this] { videoOn(false); });
+    } else if (t == QLatin1String("state")) {
+        applyState(m);
+    } else if (t == QLatin1String("labels")) {
+        ++m_labels;
+        onLabels(m);
+        emit labelsArrived();
+        QStringList counts;
+        for (const auto &v : m.value(QStringLiteral("stacks")).toArray()) {
+            const QJsonObject x = v.toObject();
+            if (!x.value(QStringLiteral("skipped")).toBool() && x.value(QStringLiteral("shown")).isDouble())
+                counts << QStringLiteral("stack %1: %2").arg(x.value(QStringLiteral("track")).toInt()).arg(x.value(QStringLiteral("shown")).toInt());
+        }
+        const QString text = m_ui->value(QStringLiteral("serverName")).toString()
+                             + (counts.isEmpty() ? QString() : QStringLiteral(" · ") + counts.join(QStringLiteral(", ")));
+        if (text != m_keepText) {
+            m_keepText = text;
+            platform::keepAliveText(text);
+        }
+    } else if (t == QLatin1String("reply")) {
+        if (!m.value(QStringLiteral("ok")).toBool())
+            toast(m.value(QStringLiteral("error")).toString(), vm::BAD);
+        else if (m.contains(QStringLiteral("snapshot")))
+            toast(QStringLiteral("Snapshot saved on the server"), vm::ACCENT);
+    } else if (t == QLatin1String("event") || t == QLatin1String("error")) {
+        toast(m.value(QStringLiteral("error")).toString(m.value(QStringLiteral("type")).toString()), t == QLatin1String("error") ? vm::BAD : vm::MUTED);
+    }
+}
+
+void Backend::applyState(const QJsonObject &st)
+{
+    m_state = st;
+    const QVariantMap c = vm::chrome(st);
+    for (auto it = c.cbegin(); it != c.cend(); ++it)
+        setUi(it.key(), it.value());
+    refreshCounts();
+    const QString empty = vm::emptyNote(st);
+    setUi(QStringLiteral("emptyNote"), empty);
+    setUi(QStringLiteral("emptyVisible"), !empty.isEmpty());
+    m_serverRows->setRows(vm::serverRows(st));
+    m_maskOpts->setRows(vm::modelOptions(st, QStringLiteral("mask")));
+    m_counterOpts->setRows(vm::modelOptions(st, QStringLiteral("counter")));
+    m_deviceOpts->setRows(vm::modelOptions(st, QStringLiteral("device")));
+    for (const auto &[name, kind] : {std::pair{"selMask", "mask"}, std::pair{"selCounter", "counter"}, std::pair{"selDevice", "device"}}) {
+        QObject *o = m_controls.value(QString::fromLatin1(name));
+        const int i = vm::modelSelected(st, QString::fromLatin1(kind));
+        if (o && o->property("currentIndex").toInt() != i)
+            o->setProperty("currentIndex", i);            // the selection (what runs may still be loading: see the note)
+    }
+    const QVariantMap mn = vm::modelNotes(st);
+    for (auto it = mn.cbegin(); it != mn.cend(); ++it)
+        setUi(it.key(), it.value());
+    setUi(QStringLiteral("modelsVisible"), m_maskOpts->count() > 0);
+    const QVariantMap w = vm::widgetState(st);
+    for (auto it = w.cbegin(); it != w.cend(); ++it) {
+        QObject *o = m_controls.value(it.key());
+        if (!o)
+            continue;
+        const char *prop = o->metaObject()->indexOfProperty("active") >= 0 ? "active" : "checked";
+        if (o->property(prop) != it.value())
+            o->setProperty(prop, it.value());
+    }
+    const QJsonObject tg = st.value(QStringLiteral("toggles")).toObject();
+    OverlayOptions o;
+    o.overlay = tg.value(QStringLiteral("overlay")).toBool(true) && tg.value(QStringLiteral("masks")).toBool(true);
+    o.instances = tg.value(QStringLiteral("instances")).toBool(true);
+    o.boxes = tg.value(QStringLiteral("boxes")).toBool(true);
+    o.points = tg.value(QStringLiteral("points")).toBool(true);
+    o.heat = tg.value(QStringLiteral("heat")).toBool(false);
+    o.minp = tg.value(QStringLiteral("minp")).toDouble(0.2);
+    m_overlay->setOptions(o);
+}
+
+// ---------------------------------------------------------------------- video
+void Backend::onFrame()
+{
+    m_framePending = false;
+    ++m_frames;
+    if (m_video)
+        m_video->frameArrived();
+    if (!m_ui->value(QStringLiteral("hasVideo")).toBool()) {
+        setUi(QStringLiteral("hasVideo"), true);
+        setUi(QStringLiteral("noVideo"), false);
+    }
+}
+
+void Backend::onVideoRect()
+{
+    if (!m_video)
+        return;
+    const QRectF r = m_video->videoRect();
+    m_overlay->setView(r, m_frameSize);
+    setUi(QStringLiteral("ovX"), r.x());
+    setUi(QStringLiteral("ovY"), r.y());
+    setUi(QStringLiteral("ovW"), r.width());
+    setUi(QStringLiteral("ovH"), r.height());
+}
+
+void Backend::onStats()
+{
+    const quint64 dec = m_dec->decoded, rx = m_link->rxBytes;
+    const double fps = double(dec - m_lastDecoded), kbps = double(rx - m_lastRx) * 8 / 1000.0;
+    const quint64 shown = m_frames - m_lastFrames;
+    m_lastDecoded = dec, m_lastRx = rx, m_lastFrames = m_frames;
+    QList<QVariantMap> rows;
+    rows << kv(QStringLiteral("Link"), m_ui->value(QStringLiteral("linkText")).toString(),
+               m_linkState == QLatin1String("online") ? vm::ACCENT : vm::MUTED);
+    if (m_linkState == QLatin1String("online")) {
+        rows << kv(QStringLiteral("Video"), QStringLiteral("%1 %2x%3 · %4").arg(m_codec.toUpper()).arg(m_videoSize.width())
+                                                .arg(m_videoSize.height()).arg(m_decoderName));
+        rows << kv(QStringLiteral("Frames"), QStringLiteral("%1 decoded, %2 drawn a second").arg(fps, 0, 'f', 0).arg(shown));
+        rows << kv(QStringLiteral("Data"), QStringLiteral("%1 Mbit/s").arg(kbps / 1000.0, 0, 'f', 1));
+        const quint64 errs = m_dec->errors, skipped = m_dec->skipped;
+        if (errs || skipped)
+            rows << kv(QStringLiteral("Decoder"), QStringLiteral("%1 errors, %2 waiting for a keyframe").arg(errs).arg(skipped), vm::WARN);
+        rows << kv(QStringLiteral("Labels"), QStringLiteral("%1 updates received").arg(m_labels));
+    }
+    const QString fp = m_ui->value(QStringLiteral("fingerprint")).toString();
+    if (!fp.isEmpty())
+        rows << kv(QStringLiteral("Certificate"), fp, vm::MUTED);
+    rows << kv(QStringLiteral("This tablet"), platform::deviceName(), vm::MUTED);
+    m_linkRows->setRows(rows);
+    refreshCounts();
+    if (m_autoGlance && !m_glance && m_linkState == QLatin1String("online") && !m_labelsRec.isEmpty()
+        && QDateTime::currentMSecsSinceEpoch() - m_lastInputMs > 20000)
+        setGlance(true);                                 // 20 s without a touch: big digits for reading across the room
+    if (m_toastAt && QDateTime::currentMSecsSinceEpoch() - m_toastAt > 8000) {
+        m_toastAt = 0;
+        setUi(QStringLiteral("toast"), QString());
+    }
+}
+
+void Backend::onAppState(Qt::ApplicationState s)
+{
+    if (s == Qt::ApplicationSuspended || s == Qt::ApplicationHidden) {
+        if (!m_wantConnected)
+            return;
+        if (m_background) {                    // stay connected (the keep-alive holds the process); video pauses, counts keep coming
+            if (!m_inBackground) {
+                m_inBackground = true;
+                videoOn(false);
+            }
+        } else {                               // no keep-alive: the OS would freeze the socket anyway, so close cleanly
+            m_resumeOnActive = true;
+            disconnectServer(false);
+        }
+    } else if (s == Qt::ApplicationActive) {
+        if (m_inBackground) {
+            m_inBackground = false;
+            videoOn(true);
+        }
+        if (m_resumeOnActive) {
+            m_resumeOnActive = false;
+            connectServer(m_host, m_port, QString());
+        }
+    }
+}
+
+QString Backend::tierNow() const
+{
+    if (!m_labelsAt.isValid())
+        return QStringLiteral("fresh");
+    if (m_linkState != QLatin1String("online"))
+        return QStringLiteral("lost");
+    const QString power = m_state.value(QStringLiteral("power")).toObject().value(QStringLiteral("state")).toString();
+    if (power == QLatin1String("paused") || power == QLatin1String("off"))
+        return QStringLiteral("paused");
+    // missed updates, not seconds: stale after two expected intervals without a count
+    const double per = m_state.value(QStringLiteral("result")).toObject().value(QStringLiteral("t_ms")).toObject()
+                           .value(QStringLiteral("total")).toDouble(3000) / 1000.0;
+    const double age = m_labelsAt.msecsTo(QDateTime::currentDateTime()) / 1000.0;
+    return age > 2 * std::max(1.5, per) + 2 ? QStringLiteral("stale") : QStringLiteral("fresh");
+}
+
+void Backend::onLabels(const QJsonObject &m)
+{
+    m_labelsRec = m;
+    m_labelsAt = QDateTime::currentDateTime();
+    const QJsonArray stacks = m.value(QStringLiteral("stacks")).toArray();
+    m_names = est::assignNames(stacks, m_names, m_frameSize.width());
+    m_overlay->setLabels(m);
+    const QString tier = tierNow();
+    const QList<StackEst> ests = est::build(m, m_names, tier, m_labelsAt.toString(QStringLiteral("HH:mm:ss")), &m_prevShown);
+    QList<int> changed;
+    for (const StackEst &e : ests)
+        if (e.changed)
+            changed.append(e.track);
+    refreshCounts(changed);
+    if (!changed.isEmpty()) {
+        m_overlay->pulse(changed);
+        QTimer::singleShot(700, this, [this] { refreshCounts(); });   // the panel digit's pulse ends
+    }
+}
+
+void Backend::refreshCounts(const QList<int> &pulse)
+{
+    m_tier = tierNow();
+    const QString asOf = m_labelsAt.isValid() ? m_labelsAt.toString(QStringLiteral("HH:mm:ss")) : QString();
+    const QList<StackEst> ests = m_labelsRec.isEmpty() ? QList<StackEst>()
+                                                       : est::build(m_labelsRec, m_names, m_tier, asOf, nullptr);
+    m_overlay->setEstimates(ests, m_tier);
+    QList<QVariantMap> rows;
+    for (const StackEst &e : ests) {
+        QString detail;
+        if (std::isfinite(e.pool))
+            detail = QStringLiteral("Raw reading %1").arg(e.pool, 0, 'f', 2) + (e.rings >= 0 ? QStringLiteral(", %1 rings found").arg(e.rings) : QString());
+        const bool held = e.held && !e.struck;
+        const QString tint = e.struck ? QString::fromLatin1(vm::FAINT) : held ? QString::fromLatin1(vm::BAD)
+                             : e.word == QLatin1String("Settled") ? QString::fromLatin1(vm::TEXT) : e.color.name();
+        rows.append({{QStringLiteral("number"), e.digits}, {QStringLiteral("numberTint"), tint}, {QStringLiteral("struck"), e.struck},
+                     {QStringLiteral("title"), e.name}, {QStringLiteral("detail"), detail},
+                     {QStringLiteral("note"), e.note}, {QStringLiteral("noteTint"), e.color.name()},
+                     {QStringLiteral("noteBg"), QString::fromLatin1(held ? vm::BAD_BG : vm::QUIET_BG)},
+                     {QStringLiteral("noteVisible"), !e.note.isEmpty()},
+                     {QStringLiteral("rangeNote"), e.rangeNote}, {QStringLiteral("rangeVisible"), !e.rangeNote.isEmpty()},
+                     {QStringLiteral("pulse"), pulse.contains(e.track)}});
+    }
+    m_stacks->setRows(rows);
+    // the takeover: when the counts are not fresh, say so across the video, with the clock time of the last count
+    QString banner;
+    const char *bt = vm::MUTED;
+    if (!ests.isEmpty() && m_tier != QLatin1String("fresh")) {
+        const int ago = int(m_labelsAt.secsTo(QDateTime::currentDateTime()));
+        if (m_tier == QLatin1String("lost"))
+            banner = QStringLiteral("Connection lost · showing the counts from %1 (%2 s ago)").arg(asOf).arg(ago), bt = vm::BAD;
+        else if (m_tier == QLatin1String("paused"))
+            banner = QStringLiteral("Counting paused · these counts are from %1").arg(asOf), bt = vm::WARN;
+        else
+            banner = QStringLiteral("No new count for %1 s · as of %2").arg(ago).arg(asOf), bt = vm::WARN;
+    }
+    // the footer's freshness line from the tablet's own clock (the server's state message goes quiet when the link drops)
+    if (m_labelsAt.isValid()) {
+        const int ago = int(m_labelsAt.secsTo(QDateTime::currentDateTime()));
+        const double per = m_state.value(QStringLiteral("result")).toObject().value(QStringLiteral("t_ms")).toObject()
+                               .value(QStringLiteral("total")).toDouble(0) / 1000.0;
+        QString ut;
+        const char *tint = vm::ACCENT;
+        if (m_tier == QLatin1String("fresh"))
+            ut = QStringLiteral("Count updated %1 s ago").arg(ago) + (per > 0 ? QStringLiteral(", %1 s per update").arg(per, 0, 'f', 1) : QString());
+        else if (m_tier == QLatin1String("lost"))
+            ut = QStringLiteral("No connection · last count %1").arg(asOf), tint = vm::BAD;
+        else if (m_tier == QLatin1String("paused"))
+            ut = QStringLiteral("Paused · last count %1").arg(asOf), tint = vm::WARN;
+        else
+            ut = QStringLiteral("No new count for %1 s · last %2").arg(ago).arg(asOf), tint = vm::WARN;
+        setUi(QStringLiteral("updateText"), ut);
+        setUi(QStringLiteral("updateTint"), QString::fromLatin1(tint));
+    }
+    setUi(QStringLiteral("bannerVisible"), !banner.isEmpty());
+    setUi(QStringLiteral("bannerText"), banner);
+    setUi(QStringLiteral("bannerTint"), QString::fromLatin1(bt));
+}
+
+void Backend::setGlance(bool on)
+{
+    if (on == m_glance)
+        return;
+    m_glance = on;
+    if (on)
+        resetZoom();                                     // Glance shows the whole tray
+    setUi(QStringLiteral("glance"), on);
+    setUi(QStringLiteral("notGlance"), !on);
+    m_overlay->setGlance(on);
+}
+
+bool Backend::eventFilter(QObject *obj, QEvent *ev)
+{
+    const QEvent::Type t = ev->type();
+    if (t == QEvent::TouchBegin || t == QEvent::MouseButtonPress || t == QEvent::KeyPress) {
+        m_lastInputMs = QDateTime::currentMSecsSinceEpoch();
+        if (m_glance) {                                  // the first touch only brings the controls back
+            setGlance(false);
+            return true;
+        }
+    }
+    return QObject::eventFilter(obj, ev);
+}
+
+void Backend::videoOn(bool on)
+{
+    if (on) {                                  // a decoder from before the background may be dead (iOS): start clean at the keyframe
+        VideoDecoder *dec = m_dec.get();
+        QMetaObject::invokeMethod(m_link, [dec] { dec->reset(); }, Qt::QueuedConnection);
+    }
+    if (m_linkState == QLatin1String("online"))
+        command(QStringLiteral("video"), {{QStringLiteral("on"), on}});
+}
+
+void Backend::updateKeepAlive()
+{
+    const bool want = m_background && m_wantConnected;
+    platform::backgroundKeepAlive(want, m_keepText.isEmpty() ? QStringLiteral("Connected to ") + m_host : m_keepText);
+}
+
+void Backend::clampZoom()
+{
+    auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data());
+    if (!z || !z->parentItem() || m_clamping)
+        return;
+    m_clamping = true;
+    const qreal s = z->scale();
+    if (s <= 1.001) {                                    // not zoomed: back in place
+        z->setPosition(QPointF(0, 0));
+    } else {                                             // zoomed: the picture always covers the viewport
+        const QRectF r = z->mapRectToItem(z->parentItem(), QRectF(0, 0, z->width(), z->height()));
+        const QSizeF vp = z->parentItem()->size();
+        qreal dx = 0, dy = 0;
+        if (r.left() > 0) dx = -r.left();
+        if (r.right() < vp.width()) dx = vp.width() - r.right();
+        if (r.top() > 0) dy = -r.top();
+        if (r.bottom() < vp.height()) dy = vp.height() - r.bottom();
+        if (dx || dy)
+            z->setPosition(z->position() + QPointF(dx, dy));
+    }
+    m_clamping = false;
+    setUi(QStringLiteral("zoomed"), s > 1.01);
+    setUi(QStringLiteral("zoomText"), QStringLiteral("%1× · reset").arg(s, 0, 'f', 1));
+}
+
+void Backend::resetZoom()
+{
+    if (auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data())) {
+        z->setScale(1.0);
+        z->setPosition(QPointF(0, 0));
+    }
+    m_overlay->setZoom(1.0);
+}
+
+void Backend::rememberServer()
+{
+    const QString key = QStringLiteral("%1:%2").arg(m_host).arg(m_port);
+    m_recent.removeAll(key);
+    m_recent.prepend(key);
+    while (m_recent.size() > 6)
+        m_recent.removeLast();
+    m_settings.setValue(QStringLiteral("servers/recent"), m_recent);
+    refreshServers();
+}
+
+void Backend::refreshServers()
+{
+    QList<QVariantMap> rows;
+    for (const QString &k : m_recent) {
+        const QString host = k.section(QLatin1Char(':'), 0, -2), port = k.section(QLatin1Char(':'), -1);
+        const QString sk = QStringLiteral("servers/%1_%2").arg(host, port);
+        const QString name = m_settings.value(sk + QStringLiteral("/server")).toString();
+        const bool paired = m_settings.contains(sk + QStringLiteral("/token"));
+        rows.append({{QStringLiteral("optLabel"), name.isEmpty() ? k : QStringLiteral("%1 (%2)").arg(name, k)},
+                     {QStringLiteral("optOk"), true},
+                     {QStringLiteral("optTint"), QString::fromLatin1(vm::TEXT)},
+                     {QStringLiteral("optNote"), paired ? QStringLiteral("paired") : QStringLiteral("not paired: needs a code")},
+                     {QStringLiteral("optNoteVisible"), true},
+                     {QStringLiteral("optActive"), host == m_host && port.toInt() == m_port && m_linkState == QLatin1String("online")}});
+    }
+    m_servers->setRows(rows);
+}
+
+void Backend::pickServer(int i)
+{
+    if (i < 0 || i >= m_recent.size())
+        return;
+    const QString k = m_recent.value(i);
+    const QString host = k.section(QLatin1Char(':'), 0, -2);
+    const int port = k.section(QLatin1Char(':'), -1).toInt();
+    if (QObject *o = m_controls.value(QStringLiteral("hostField")))
+        o->setProperty("text", host);
+    if (QObject *o = m_controls.value(QStringLiteral("portField")))
+        o->setProperty("text", QString::number(port));
+    if (m_settings.contains(QStringLiteral("servers/%1_%2/token").arg(host).arg(port)))
+        connectServer(host, port, QString());
+    else
+        toast(QStringLiteral("Enter the pairing code %1 shows, then Connect").arg(host), vm::WARN);
+}
+
+void Backend::pickModel(const QString &kind, int i)
+{
+    const QStringList ids = vm::modelIds(m_state, kind);
+    if (i < 0 || i >= ids.size())
+        return;
+    static const QHash<QString, QString> op{{QStringLiteral("mask"), QStringLiteral("mask_model")},
+                                            {QStringLiteral("counter"), QStringLiteral("counter")},
+                                            {QStringLiteral("device"), QStringLiteral("device")}};
+    command(op.value(kind), {{QStringLiteral("id"), ids.at(i)}});
+}
+
+#include "backend.moc"

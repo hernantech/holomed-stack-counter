@@ -137,16 +137,25 @@ def _install_run_qset(IR):
 # device selector (the GUI lists these; 'mps' is debug-only and not listed)
 DEVICES = [dict(id='cpu', label='CPU', note='the validated default (parity with the Mayo tables)'),
            dict(id='metal', label='Apple GPU (Metal)', note="CoLSR's forward on the GPU, fp32; heads, field and post-processing on the CPU")]
+# Linux = the Jetson AGX Orin (tablet/jetson/README.md): CUDA instead of Metal. 'cuda' is the Orin's validated path (pool v1
+# deployed 2026-10-14: CoLSR and the heads on the GPU, fp32, TF32 off; 204/204 rounded counts vs the Mayo tables). Nothing
+# changes on a Mac.
+LINUX = sys.platform.startswith('linux')
+if LINUX:
+    DEVICES = [dict(id='cpu', label='CPU', note='everything on the CPU: tens of seconds per update on the Orin, for comparison only'),
+               dict(id='cuda', label='NVIDIA GPU (CUDA)', note='the validated Orin path: CoLSR and the heads on the GPU, fp32, TF32 off')]
 _MPS_USED = []      # non-empty once a counter runs anything on MPS: the torch.cuda.* timing / memory shims then use MPS
 _WARNED = set()     # fallback notes already printed
 
 
 def gpu_available():
-    """-> (ok, reason): can the 'metal' device run here (a PyTorch build with MPS, and a Metal GPU it can use)?"""
+    """-> (ok, reason): can the 'metal' device run here (a PyTorch build with MPS, and a Metal GPU it can use)? On Linux: 'cuda'."""
     try:
         import torch
     except Exception as e:  # noqa: BLE001
         return False, f'torch import failed: {e!r}'
+    if LINUX:
+        return (True, '') if torch.cuda.is_available() else (False, f'torch {torch.__version__} sees no CUDA GPU')
     if not torch.backends.mps.is_built():
         return False, f'torch {torch.__version__} was built without MPS'
     if not torch.backends.mps.is_available():
@@ -160,7 +169,7 @@ def devices():
     return [dict(d, available=d['id'] == 'cpu' or ok, reason='' if d['id'] == 'cpu' else why) for d in DEVICES]
 
 
-APP_DEVICE = 'metal'  # the apps' device (falls back to cpu without a usable GPU); `qq` keeps auto = cpu, the parity reference
+APP_DEVICE = 'cuda' if LINUX else 'metal'  # the apps' device (falls back to cpu without a usable GPU); `qq` keeps auto = cpu
 
 
 def app_device_name():
@@ -182,11 +191,21 @@ def resolve_device(name='auto'):
              orientation field stay on the CPU (mac/metal.py; parity and timings in mac/README.md). Opt-in.
       mps    the whole counter on MPS with no fix. On torch 2.2.1 every head reads 0.2-0.7 low (an in-place masked_fill_
              on a non-contiguous tensor, see metal.py), and its post-processing is slow. Debug only.
-    metal / mps without a usable GPU fall back to cpu; `note` then says why (it is also printed to stderr)."""
+      cuda   (Linux, the Jetson) the whole counter on the GPU, fp32, TF32 off: the Orin's validated path.
+    metal / mps / cuda without a usable GPU fall back to cpu; `note` then says why (it is also printed to stderr)."""
     name = (name or 'auto').strip().lower()
     if name == 'auto':
         name = os.environ.get('HOLOMED_DEVICE', '').strip().lower() or 'cpu'
-    if name == 'metal' or name.startswith('mps'):
+    if name.startswith('cuda') and LINUX:
+        name = 'cuda'
+        ok, why = gpu_available()
+        if not ok:
+            note = f'device cuda is not available here, running on the cpu instead. {why}'
+            if note not in _WARNED:
+                _WARNED.add(note)
+                print(f'macshim: {note}', file=sys.stderr, flush=True)
+            return 'cpu', note
+    elif name == 'metal' or name.startswith('mps'):
         ok, why = gpu_available()
         if not ok:
             note = f'device {name!r} is not available here, running on the cpu instead. {why}'
@@ -195,7 +214,7 @@ def resolve_device(name='auto'):
                 print(f'macshim: {note}', file=sys.stderr, flush=True)
             return 'cpu', note
     elif name != 'cpu':
-        raise ValueError(f'unknown device {name!r}: use cpu, metal or auto')
+        raise ValueError(f"unknown device {name!r}: use cpu, {'cuda' if LINUX else 'metal'} or auto")
     return name, ''
 
 
@@ -234,10 +253,12 @@ def install(device='auto'):
     import colsr_infer as CI  # chdirs into the CoLSR repo (its config paths are repo-relative)
     if not getattr(CI.build_args, '_mac', False):
         orig = CI.build_args
+        cuda = torch.cuda.is_available()
 
         def build_args(*a, **k):
             args = orig(*a, **k)
-            args.device = 'cpu'
+            if not cuda:                    # with CUDA (the Jetson) the default stays, as on the validated Orin deploy
+                args.device = 'cpu'
             if SPLIT:                       # repo-relative checkpoints/bert-base-uncased would resolve inside the code root
                 args.text_encoder_type = BERT
             return args
@@ -265,9 +286,11 @@ def install(device='auto'):
                 raise SystemExit('Mac runner is fp32 only (the fp16 path is CUDA autocast; on the Orin it failed its rule anyway)')
             requested = device
             device, note = resolve_device(device)
-            if device != 'cpu':
+            if device not in ('cpu', 'cuda'):
                 _MPS_USED.append(device)
-            super().__init__(ckpt, papers, 'cpu' if device == 'metal' else device, precision, deploy, field_thread)
+            # cuda: 'cuda:0', live_count's own default (the Orin deploy); metal: built on the CPU, CoLSR's forward moved below
+            super().__init__(ckpt, papers, 'cpu' if device == 'metal' else 'cuda:0' if device == 'cuda' else device, precision, deploy,
+                             field_thread)
             if device == 'metal':           # built on the CPU as usual, then only CoLSR's forward moves to the GPU
                 import metal                # HOLOMED_HEADS_DEVICE=mps: heads on the GPU too (comparison only, not validated)
                 metal.to_gpu(self, heads_device=os.environ.get('HOLOMED_HEADS_DEVICE', 'cpu'))

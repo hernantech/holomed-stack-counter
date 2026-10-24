@@ -1,0 +1,160 @@
+// The app's logic. QML holds no JavaScript (the mac/gui rule): it binds to `backend.ui.*` (a QQmlPropertyMap) and to the
+// list models here, and every control is found by objectName in bind() and connected from C++.
+//
+// Threads: the link (TLS socket, framing) and the video decoder's input run on m_linkThread; decoded frames land in a
+// one-slot FrameSlot that the render thread reads; everything else is on the GUI thread.
+#pragma once
+
+#include "estimates.h"
+#include "frames.h"
+
+#include <QHash>
+#include <QDateTime>
+#include <QJsonObject>
+#include <QObject>
+#include <QPointer>
+#include <QSettings>
+#include <QSize>
+#include <QThread>
+#include <atomic>
+#include <memory>
+
+class LinkClient;
+class Overlay;
+class QQmlPropertyMap;
+class QTimer;
+class RowsModel;
+class VideoDecoder;
+class VideoItem;
+
+class Backend : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QObject *ui READ ui CONSTANT)
+    Q_PROPERTY(QObject *stacksModel READ stacksModel CONSTANT)
+    Q_PROPERTY(QObject *linkRows READ linkRows CONSTANT)
+    Q_PROPERTY(QObject *serverRows READ serverRows CONSTANT)
+    Q_PROPERTY(QObject *shapesModel READ shapesModel CONSTANT)
+    Q_PROPERTY(QObject *dotsModel READ dotsModel CONSTANT)
+    Q_PROPERTY(QObject *heatModel READ heatModel CONSTANT)
+    Q_PROPERTY(QObject *tagsModel READ tagsModel CONSTANT)
+    Q_PROPERTY(QObject *serversModel READ serversModel CONSTANT)
+    Q_PROPERTY(QObject *maskOptions READ maskOptions CONSTANT)
+    Q_PROPERTY(QObject *counterOptions READ counterOptions CONSTANT)
+    Q_PROPERTY(QObject *deviceOptions READ deviceOptions CONSTANT)
+    Q_PROPERTY(QObject *glanceModel READ glanceModel CONSTANT)
+    Q_PROPERTY(QObject *pulseModel READ pulseModel CONSTANT)
+
+public:
+    void loadState(const QJsonObject &st) { applyState(st); }   // tests: show a saved server state, no link
+    explicit Backend(QObject *parent = nullptr);
+    ~Backend() override;
+
+    QObject *ui() const;
+    QObject *stacksModel() const;
+    QObject *linkRows() const;
+    QObject *serverRows() const;
+    QObject *shapesModel() const;
+    QObject *dotsModel() const;
+    QObject *heatModel() const;
+    QObject *tagsModel() const;
+    QObject *serversModel() const;
+    QObject *maskOptions() const;
+    QObject *counterOptions() const;
+    QObject *deviceOptions() const;
+    QObject *glanceModel() const;
+    QObject *pulseModel() const;
+    Overlay *overlay() const { return m_overlay; }
+
+    // Find the controls (objectName) under root and connect them. Call once after the QML is loaded.
+    void bind(QObject *root);
+    // At start: connect to host:port if given, else back to the last server if the app was connected when it was closed.
+    void start(const QString &host, int port, const QString &code);
+    // Connect to a server: the token saved for host:port, else the pairing code.
+    void connectServer(const QString &host, int port, const QString &code);
+    // byUser: the Disconnect button (the app then stays disconnected at the next start); else a pause (background, no keep-alive)
+    void disconnectServer(bool byUser = true);
+    void setGlance(bool on);                                 // Glance mode (also the --glance test option)
+
+    quint64 framesShown() const { return m_frames; }
+    quint64 labelsSeen() const { return m_labels; }
+
+signals:
+    void labelsArrived();
+
+private slots:
+    void onLinkStatus(const QString &state, const QString &detail);
+    void onCertificate(const QString &fp);
+    void onPaired(const QString &token, const QString &fp, const QString &server);
+    void onMessage(const QJsonObject &m);
+    void onFrame();
+    void onVideoRect();
+    void onStats();
+    void onAppState(Qt::ApplicationState s);
+
+protected:
+    bool eventFilter(QObject *obj, QEvent *ev) override;     // any touch / key: the idle clock, and out of Glance mode
+
+private:
+    void command(const QString &op, const QVariantMap &args = {});
+    void onLabels(const QJsonObject &m);
+    void refreshCounts(const QList<int> &pulse = {});
+    QString tierNow() const;
+    void videoOn(bool on);
+    void updateKeepAlive();
+    void rememberServer();
+    void refreshServers();
+    void pickServer(int i);
+    void pickModel(const QString &kind, int i);   // kind: mask | counter | device -> the server's mask_model / counter / device
+    void clampZoom();
+    void resetZoom();
+    void applyState(const QJsonObject &st);
+    void setUi(const QString &k, const QVariant &v);
+    void toast(const QString &text, const char *tint = nullptr);
+    void on(const char *name, const char *signal, std::function<void()> fn);
+    bool checked(const char *name) const;
+    QString text(const char *name) const;
+    QString serverKey() const { return QStringLiteral("servers/%1_%2").arg(m_host).arg(m_port); }
+
+    QThread m_linkThread;
+    LinkClient *m_link = nullptr;
+    std::unique_ptr<VideoDecoder> m_dec;
+    FrameSlot m_slot;
+    QPointer<VideoItem> m_video;
+    QPointer<QObject> m_zoomRoot;
+    bool m_clamping = false;
+    QQmlPropertyMap *m_ui;
+    Overlay *m_overlay;
+    RowsModel *m_stacks, *m_linkRows, *m_serverRows, *m_servers, *m_maskOpts, *m_counterOpts, *m_deviceOpts;
+    QStringList m_recent;                                   // "host:port", most recent first (settings servers/recent)
+    bool m_background = true;                               // keep running in the background (settings app/background)
+    bool m_inBackground = false;
+    QString m_keepText;
+    // the estimates (tablet/UX.md): the latest labels record, when it came, the stacks' names, the freshness tier
+    QJsonObject m_labelsRec;
+    QDateTime m_labelsAt;
+    QHash<int, QString> m_names;
+    QHash<int, int> m_prevShown;
+    QString m_tier = QStringLiteral("fresh");
+    bool m_showDetails = false;
+    bool m_glance = false;
+    bool m_autoGlance = true;
+    qint64 m_lastInputMs = 0;
+    QHash<QString, QPointer<QObject>> m_controls;
+    QJsonObject m_state;
+    QSettings m_settings;
+    QTimer *m_statsTimer;
+
+    QString m_host;
+    int m_port = 8770;
+    QString m_linkState = QStringLiteral("offline");
+    QString m_codec;
+    QString m_decoderName;
+    QSize m_videoSize, m_frameSize{1920, 1080};
+    bool m_wantConnected = false;
+    bool m_resumeOnActive = false;
+    std::atomic<bool> m_framePending{false};
+    quint64 m_frames = 0, m_labels = 0;
+    quint64 m_lastDecoded = 0, m_lastRx = 0, m_lastFrames = 0;
+    int m_cmdId = 0;
+    qint64 m_toastAt = 0;
+};

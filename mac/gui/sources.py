@@ -18,6 +18,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import threading
 import shutil
 import time
@@ -27,8 +28,13 @@ import numpy as np
 
 W, H = 1920, 1080
 CAM_FPS = 20.0   # the PTZ cameras' stream rate (what "source" means for a recording of a camera; ffprobe refines it)
+# Linux (the Jetson AGX Orin): GStreamer with NVDEC / NVENC instead of ffmpeg (sources_linux.py), and the cameras are on the
+# local LAN, so there is no SSH tunnel. Nothing below changes on a Mac.
+LINUX = sys.platform.startswith('linux')
 FFMPEG = os.environ.get('GUI_FFMPEG') or shutil.which('ffmpeg') or os.path.expanduser('~/anaconda3/bin/ffmpeg')
-FFPROBE = next((p for p in (os.path.join(os.path.dirname(FFMPEG), 'ffprobe'), shutil.which('ffprobe') or '') if p and os.path.isfile(p)), None)
+if LINUX and not os.path.isfile(FFMPEG):
+    FFMPEG = None                                          # the Jetson has none: the recorder and the tablet link use GStreamer
+FFPROBE = next((p for p in (os.path.join(os.path.dirname(FFMPEG or '/'), 'ffprobe'), shutil.which('ffprobe') or '') if p and os.path.isfile(p)), None)
 FRAG_MP4 = '+frag_keyframe+empty_moov+default_base_moof'   # fragmented MP4: playable up to the last fragment even after kill -9
 _HW_SCALE = {}
 
@@ -73,7 +79,9 @@ URL_OVERRIDE = {}   # cam -> the url to read instead of the camera: the relay (p
 
 def cam_rtsp_url(cam, stream='/media/live/1/1'):
     """The camera itself through the GUI's forward, login included (never log it): the main stream, or the 704x576
-    sub-stream '/media/live/1/2'. What the relay pulls from."""
+    sub-stream '/media/live/1/2'. What the relay pulls from. On Linux (the Jetson, on the camera LAN) the camera directly."""
+    if LINUX:
+        return 'rtsp://' + _cam_auth() + f'{CAMS[cam][0]}:554' + stream
     return 'rtsp://' + _cam_auth() + f'127.0.0.1:{CAMS[cam][1]}' + stream
 
 
@@ -82,6 +90,14 @@ def rtsp_url(cam):
     $HOLOMED_CAM_URL_<CAM> (another process reading through this app's relay), else the camera through the forward."""
     url = URL_OVERRIDE.get(cam) or os.environ.get(f'HOLOMED_CAM_URL_{cam.upper()}', '').strip()
     return url or cam_rtsp_url(cam)
+
+
+def camera_source(cam):
+    """The source for a camera: FfmpegSource on a Mac, sources_linux.GstCamSource (GStreamer, NVDEC) on Linux."""
+    if LINUX:
+        import sources_linux
+        return sources_linux.GstCamSource(cam)
+    return FfmpegSource(cam)
 
 
 def reads_camera_directly(cam):
@@ -136,7 +152,10 @@ def master_ok():
 
 
 def ensure_tunnel(cam):
-    """Make sure the ssh control master is up and the GUI's forward to this camera's RTSP port exists. Raises on failure."""
+    """Make sure the ssh control master is up and the GUI's forward to this camera's RTSP port exists. Raises on failure.
+    Linux (the Jetson): the cameras are on its LAN, nothing to do."""
+    if LINUX:
+        return
     ip, port, _ = CAMS[cam]
     with _TUN_LOCK:
         if not master_ok():
@@ -318,7 +337,13 @@ class FfmpegSource(_Base):
                 self.nominal_fps = info['fps']
             log(f"{self.label}: {info.get('codec_name')} {info.get('width')}x{info.get('height')} {info.get('fps')} fps")
 
-    def _cmd(self):
+    # passthrough: an object with restart(seq0) and chunk(bytes) (tablet_link.Relay) that gets the camera's own compressed
+    # stream (-c copy, Annex-B with access-unit delimiters and parameter sets on keyframes) from the same ffmpeg, so the
+    # tablet can show the full 4K without a second camera session. AU k of a process decodes to the frame with seq seq0 + k.
+    passthrough = None
+    passthrough_codec = 'hevc'                            # both site cameras' main streams (ONVIF says H264; it is HEVC)
+
+    def _cmd(self, pt_fd=None):
         cmd = [FFMPEG, '-hide_banner', '-loglevel', 'info', '-nostats', '-nostdin', '-rtsp_transport', 'tcp', '-hwaccel', 'videotoolbox']
         if self.hw_scale:
             cmd += ['-hwaccel_output_format', 'videotoolbox_vld']    # decoded frames stay on the GPU for scale_vt
@@ -329,10 +354,27 @@ class FfmpegSource(_Base):
             self.raw_parts.append(dict(part=part, file=path, wall=round(time.time(), 3), seq0=self.seq, proc=self.proc_n))
             tag = ['-tag:v', 'hvc1'] if self.stream.get('codec_name') == 'hevc' else []      # so QuickTime plays it
             cmd += ['-map', '0:v:0', '-an', '-sn', '-dn', '-c:v', 'copy', *tag, '-f', 'mp4', '-movflags', FRAG_MP4, '-y', path]
+        if pt_fd is not None:
+            c = self.stream.get('codec_name') or self.passthrough_codec
+            self.passthrough_codec = c
+            cmd += ['-map', '0:v:0', '-an', '-sn', '-dn', '-c:v', 'copy', '-bsf:v', f'{c}_mp4toannexb,dump_extra=freq=keyframe,{c}_metadata=aud=insert',
+                    '-f', c, f'pipe:{pt_fd}']
         vf = (f'scale_vt=w={W}:h={H},hwdownload,format=nv12' if self.hw_scale else f'scale={W}:{H}:flags=area') + ',showinfo'
         cmd += ['-map', '0:v:0', '-an', '-sn', '-vf', vf, '-pix_fmt', 'bgr24', '-fps_mode', 'passthrough',
                 '-filter_threads', '2', '-f', 'rawvideo', '-']
         return cmd
+
+    @staticmethod
+    def _pump_passthrough(pt, fd):
+        try:
+            with os.fdopen(fd, 'rb', buffering=0) as f:
+                while True:
+                    b = f.read(1 << 16)
+                    if not b:
+                        break
+                    pt.chunk(b)
+        except Exception as e:
+            log(f'passthrough reader ended: {e!r}')
 
     def _drain_err(self, proc, pts):
         for line in iter(proc.stderr.readline, b''):
@@ -393,7 +435,15 @@ class FfmpegSource(_Base):
             self.proc_seq, self.decode_errors = 0, 0
             if self.proc_n > 1 and self._restart_t0 is None:
                 self.restarts += 1
-            self.proc = proc = subprocess.Popen(self._cmd(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+            pt, pt_r, pt_w = self.passthrough, None, None
+            if pt is not None:
+                pt_r, pt_w = os.pipe()
+            self.proc = proc = subprocess.Popen(self._cmd(pt_w), stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+                                                pass_fds=(pt_w,) if pt_w is not None else ())
+            if pt_w is not None:
+                os.close(pt_w)
+                pt.restart(self.seq + 1)                       # this process's first frame gets seq + 1
+                threading.Thread(target=self._pump_passthrough, args=(pt, pt_r), daemon=True).start()
             self._pts[self.proc_n] = pts = {}
             for old in sorted(self._pts)[:-3]:
                 del self._pts[old]

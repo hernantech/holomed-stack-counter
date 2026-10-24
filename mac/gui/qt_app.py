@@ -214,12 +214,13 @@ class Backend(QObject):
         opt = ('optLabel', 'optOk', 'optTint', 'optNote', 'optNoteVisible', 'optActive')
         self._models = dict(update=RowsModel(kv, self), evidence=RowsModel(kv, self), resources=RowsModel(kv, self),
                             runtime=RowsModel(kv, self), stacks=RowsModel(stk, self), mask=RowsModel(opt, self),
-                            counter=RowsModel(opt, self), device=RowsModel(opt, self), rec=RowsModel(kv, self))
+                            counter=RowsModel(opt, self), device=RowsModel(opt, self), rec=RowsModel(kv, self),
+                            tablet=RowsModel(kv, self))
         self._c = dict(statusText='', statusTint=V.FAINT, sourceName='', sourceDetail='', updateText='', updateTint=V.FAINT,
                        emptyNote='', classesNote='', maskNote='', maskNoteTint=V.FAINT, counterNote='', deviceNote='',
                        deviceNoteTint=V.FAINT, modelText='', modelTint=V.MUTED,
                        recText='Record', recOn=False, recStatus='', recTint=V.FAINT, recNote='', recNoteTint=V.MUTED, recFiles='',
-                       recSourceFps='Source', powerText='', powerTint=V.FAINT, relayStatus='', relayTint=V.FAINT, relayOn=False,
+                       recSourceFps='Source', powerText='', powerTint=V.FAINT, relayStatus='', relayTint=V.FAINT, relayOn=False, tabletVisible=False,
                        **{f'relayUrl{i}': '' for i in range(V.RELAY_ROWS)}, **{f'relayNote{i}': '' for i in range(V.RELAY_ROWS)})
         self._ids = dict(selMask=[], selCounter=[], selDevice=[])    # drop-down index -> id, from the last state
         self.frameReady.connect(self._deliver)                       # emitted from the publisher thread -> queued to this one
@@ -258,6 +259,9 @@ class Backend(QObject):
     def resourcesModel(self): return self._models['resources']
 
     @Property(QObject, constant=True)
+    def tabletModel(self): return self._models['tablet']
+
+    @Property(QObject, constant=True)
     def runtimeModel(self): return self._models['runtime']
 
     @Property(QObject, constant=True)
@@ -286,6 +290,7 @@ class Backend(QObject):
     recSourceFps = Property(str, lambda s: s._c['recSourceFps'], notify=chromeChanged)
     powerText = Property(str, lambda s: s._c['powerText'], notify=chromeChanged)
     powerTint = Property(str, lambda s: s._c['powerTint'], notify=chromeChanged)
+    tabletVisible = Property(bool, lambda s: bool(s._c['tabletVisible']), notify=chromeChanged)
     powerVisible = Property(bool, lambda s: bool(s._c['powerText']), notify=chromeChanged)
     relayStatus = Property(str, lambda s: s._c['relayStatus'], notify=chromeChanged)
     relayTint = Property(str, lambda s: s._c['relayTint'], notify=chromeChanged)
@@ -355,6 +360,7 @@ class Backend(QObject):
             self._models['counter'].setRows(V.counter_options(st))
             self._models['device'].setRows(V.device_options(st))
             self._models['rec'].setRows(V.rec_rows(st))
+            self._models['tablet'].setRows(V.tablet_rows(st))
             M = st.get('models') or {}
             self._ids = dict(selMask=[o['id'] for o in (M.get('mask') or {}).get('options', [])],
                              selCounter=[o['id'] for o in (M.get('counter') or {}).get('options', [])],
