@@ -327,7 +327,30 @@ forwards.
 
 `qq eval` is unaffected.
 
-**Timing.** Taken with the tablet server running (`build/wt-tablet-live`, live cam102, about 1–2.5 cores), 2026-10-23
+**Timing on a quiet machine** (2026-10-23 18:07–18:17: no GUI, no camera ffmpeg, 1-minute load 6–10). Settings:
+
+- `heavy.sh` at `HEAVY_THREADS=6 HEAVY_NICE=0`, with `--threads 6`;
+- 10 counts per config (after one warm-up count), configs alternated;
+- the 60-frame folder;
+- CPU % is this process tree, from resmon's 1 s samples.
+
+Run 4 is from a rerun: the first job was stopped by its guard when an app instance appeared.
+
+| run | config | load (1 min) | update period, mean (median) | latency median (max) | CPU % mean / peak |
+|---|---|---|---|---|---|
+| 1 | metal, overlap | 6.2 | 2.12 (2.17) s | 2.22 (2.62) s | 272 / 345 |
+| 2 | metal, `--no-overlap` | 7.1 | 2.68 (2.72) s | 2.80 (3.20) s | 217 / 320 |
+| 3 | cpu, overlap | 7.8 | 5.40 (5.40) s | 5.58 (5.76) s | 338 / 403 |
+| 4 | cpu, `--no-overlap` | 6.9 | 5.87 (5.78) s | 6.05 (6.59) s | 312 / 363 |
+| 5 | metal, overlap | 8.6 | 2.15 (2.17) s | 2.38 (2.59) s | 272 / 340 |
+| 6 | metal, `--no-overlap` | 9.9 | 2.72 (2.82) s | 3.01 (3.28) s | 219 / 329 |
+
+- **metal:** −0.56 s per update (about −21 %, from 2.7 s to 2.1 s), and the latency is about 0.6 s shorter.
+- **cpu:** −0.47 s (about −8 %).
+- **Counts:** every count ran in parallel, with no mismatch and no unused early forward.
+- **CPU:** peaks stay at 403 % or less (the cap is 800 %).
+
+**Timing with the tablet server running** (`build/wt-tablet-live`, live cam102, about 1–2.5 cores), 2026-10-23
 17:57–18:02. Settings:
 
 - 10 counts per config (after one warm-up count), configs alternated within one job;
