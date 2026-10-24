@@ -606,8 +606,8 @@ class TabletLink:
 
     # ---- lifecycle
     def start(self):
-        if not self.ffmpeg:
-            raise RuntimeError('tablet link: ffmpeg not found')
+        if not self.ffmpeg and self.video_mode != 'passthrough':
+            raise RuntimeError('tablet link: ffmpeg not found (needed to encode; a camera host can use passthrough)')
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind((self.host, self.port))
@@ -660,10 +660,14 @@ class TabletLink:
 
     # ---- clients
     def video_info(self):
-        if self._relaying():                         # the camera's stream: its own size and colours (BT.709 video range)
+        if self._relaying():                         # the camera's stream: its own size and colours
             st = getattr(self.relay_src, 'stream', None) or {}
-            return dict(codec=self.relay.codec, w=st.get('width') or 3840, h=st.get('height') or 2160, matrix='bt709',
-                        range='limited', passthrough=True)
+            # the site cameras tag their range (tv) but not their matrix: untagged means BT.601 to ffmpeg, so to the Mac app's
+            # view and to the counter's input; the tablet matches that
+            matrix = 'bt709' if 'bt709' in str(st.get('color_space') or '') else 'bt601'
+            rng = 'full' if str(st.get('color_range') or '') in ('pc', 'jpeg') else 'limited'
+            return dict(codec=self.relay.codec, w=st.get('width') or 3840, h=st.get('height') or 2160, matrix=matrix,
+                        range=rng, passthrough=True)
         return dict(codec=self.codec, w=self.w, h=self.h, matrix=COLOR['matrix'], range=COLOR['range'], passthrough=False)
 
     def on_auth(self, c):
@@ -725,6 +729,8 @@ class TabletLink:
                 c.offer_video(*item)
 
     def _encoder_need(self):
+        if not self.ffmpeg:                              # a passthrough-only host (the Jetson): video comes from the relay
+            return
         want = any(c.want_video for c in self._authed()) and not self.stop_ev.is_set() and not self._relaying()
         if want and (self.enc is None or not self.enc.alive()):
             self._start_encoder()
