@@ -5,9 +5,11 @@
 // one-slot FrameSlot that the render thread reads; everything else is on the GUI thread.
 #pragma once
 
+#include "estimates.h"
 #include "frames.h"
 
 #include <QHash>
+#include <QDateTime>
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
@@ -36,6 +38,8 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *heatModel READ heatModel CONSTANT)
     Q_PROPERTY(QObject *tagsModel READ tagsModel CONSTANT)
     Q_PROPERTY(QObject *serversModel READ serversModel CONSTANT)
+    Q_PROPERTY(QObject *glanceModel READ glanceModel CONSTANT)
+    Q_PROPERTY(QObject *pulseModel READ pulseModel CONSTANT)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -50,6 +54,8 @@ public:
     QObject *heatModel() const;
     QObject *tagsModel() const;
     QObject *serversModel() const;
+    QObject *glanceModel() const;
+    QObject *pulseModel() const;
     Overlay *overlay() const { return m_overlay; }
 
     // Find the controls (objectName) under root and connect them. Call once after the QML is loaded.
@@ -77,8 +83,15 @@ private slots:
     void onStats();
     void onAppState(Qt::ApplicationState s);
 
+protected:
+    bool eventFilter(QObject *obj, QEvent *ev) override;     // any touch / key: the idle clock, and out of Glance mode
+
 private:
     void command(const QString &op, const QVariantMap &args = {});
+    void onLabels(const QJsonObject &m);
+    void refreshCounts(const QList<int> &pulse = {});
+    QString tierNow() const;
+    void setGlance(bool on);
     void videoOn(bool on);
     void updateKeepAlive();
     void rememberServer();
@@ -108,6 +121,16 @@ private:
     bool m_background = true;                               // keep running in the background (settings app/background)
     bool m_inBackground = false;
     QString m_keepText;
+    // the estimates (tablet/UX.md): the latest labels record, when it came, the stacks' names, the freshness tier
+    QJsonObject m_labelsRec;
+    QDateTime m_labelsAt;
+    QHash<int, QString> m_names;
+    QHash<int, int> m_prevShown;
+    QString m_tier = QStringLiteral("fresh");
+    bool m_showDetails = false;
+    bool m_glance = false;
+    bool m_autoGlance = true;
+    qint64 m_lastInputMs = 0;
     QHash<QString, QPointer<QObject>> m_controls;
     QJsonObject m_state;
     QSettings m_settings;

@@ -26,6 +26,7 @@ qt_add_executable(HoloTablet
     app/videoitem.cpp app/videoitem.h
     app/nv12node.cpp app/nv12node.h
     app/overlay.cpp app/overlay.h
+    app/estimates.cpp app/estimates.h
     app/viewmodel.cpp app/viewmodel.h
     app/snapshot.cpp app/snapshot.h
     app/platform.h

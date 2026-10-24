@@ -42,6 +42,7 @@ Item {
                 Rectangle { Layout.preferredWidth: 9; Layout.preferredHeight: 9; radius: 5; color: backend.ui.statusTint }
                 Text { text: backend.ui.statusText; color: Theme.muted; font.pixelSize: 14; elide: Text.ElideRight; Layout.maximumWidth: 300 }
                 Toggle { objectName: "tgCounter"; text: "Counter" }
+                Btn { objectName: "btnGlance"; text: "Glance" }
                 Rectangle { visible: backend.ui.recOn; Layout.preferredWidth: 9; Layout.preferredHeight: 9; radius: 5; color: backend.ui.recTint }
                 Text { visible: backend.ui.recOn; text: backend.ui.recStatus; color: Theme.muted; font.pixelSize: 14 }
                 Btn { objectName: "btnRec"; text: backend.ui.recText }
@@ -82,6 +83,32 @@ Item {
                 DragHandler { objectName: "pan"; target: zoomRoot; enabled: backend.ui.zoomed }
                 WheelHandler { target: zoomRoot; property: "scale" }
                 TapHandler { objectName: "zoomTap" }
+                Rectangle {                                     // the takeover: counts that are not fresh say so
+                    visible: backend.ui.bannerVisible
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    height: 56
+                    color: "#e618191b"
+                    border.color: backend.ui.bannerTint
+                    border.width: 2
+                    Text {
+                        anchors.centerIn: parent
+                        text: backend.ui.bannerText
+                        color: backend.ui.bannerTint
+                        font.pixelSize: 22
+                        font.weight: Font.DemiBold
+                    }
+                }
+                Text {
+                    visible: backend.ui.glance
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 14
+                    text: "Estimates · tap anywhere for the controls"
+                    color: Theme.muted
+                    font.pixelSize: 18
+                }
                 Chip {
                     objectName: "btnZoomReset"
                     visible: backend.ui.zoomed
@@ -100,6 +127,7 @@ Item {
             }
 
             ColumnLayout {
+                visible: backend.ui.notGlance
                 Layout.fillWidth: false
                 Layout.preferredWidth: 360
                 Layout.maximumWidth: 360
@@ -132,19 +160,39 @@ Item {
                             width: countPage.availableWidth
                             spacing: 24
                             Item { Layout.preferredHeight: 4 }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.maximumWidth: countPage.availableWidth
+                                Heading { text: "Estimated counts"; Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight }
+                                Chip { objectName: "btnDetails"; text: "Details" }
+                            }
+                            Text { text: "A decision aid: the two-person count is the record."; color: Theme.faint; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
                             Text { visible: backend.ui.emptyVisible; text: backend.ui.emptyNote; color: Theme.muted; font.pixelSize: 16; Layout.fillWidth: true; wrapMode: Text.Wrap }
                             Repeater {
                                 model: backend.stacksModel
                                 delegate: RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 20
-                                    Text { text: number; color: numberTint; font.pixelSize: 88; font.weight: Font.ExtraLight }
+                                    Layout.maximumWidth: countPage.availableWidth
+                                    spacing: 16
+                                    Text {
+                                        text: number
+                                        color: numberTint
+                                        font.pixelSize: 88
+                                        font.weight: Font.Normal
+                                        font.strikeout: struck
+                                        SequentialAnimation on scale {
+                                            running: pulse
+                                            NumberAnimation { to: 1.18; duration: 150; easing.type: Easing.OutQuad }
+                                            NumberAnimation { to: 1.0; duration: 450; easing.type: Easing.InOutQuad }
+                                        }
+                                    }
                                     ColumnLayout {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         Layout.alignment: Qt.AlignVCenter
                                         spacing: 5
-                                        Text { text: title; color: Theme.text; font.pixelSize: 17; font.weight: Font.DemiBold }
-                                        Text { text: detail; color: Theme.muted; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                        Text { text: title; color: Theme.text; font.pixelSize: 20; font.weight: Font.DemiBold }
+                                        Text { visible: backend.ui.showDetails; text: detail; color: Theme.muted; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
                                         Pane {
                                             visible: noteVisible
                                             padding: 0
@@ -153,7 +201,21 @@ Item {
                                             topPadding: 4
                                             bottomPadding: 4
                                             background: Rectangle { radius: 12; color: noteBg }
-                                            contentItem: Text { text: note; color: noteTint; font.pixelSize: 13 }
+                                            contentItem: Text { text: note; color: noteTint; font.pixelSize: 14; wrapMode: Text.Wrap }
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                        }
+                                        Pane {
+                                            visible: rangeVisible
+                                            padding: 0
+                                            leftPadding: 10
+                                            rightPadding: 10
+                                            topPadding: 4
+                                            bottomPadding: 4
+                                            background: Rectangle { radius: 12; color: "#3a3123" }
+                                            contentItem: Text { text: rangeNote; color: "#e0a84a"; font.pixelSize: 14; wrapMode: Text.Wrap }
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                         }
                                     }
                                 }
@@ -179,6 +241,7 @@ Item {
                             LayerRow { toggleName: "tgBoxes"; title: "Rings"; subtitle: "CoLSR boxes: cyan = a ring, grey = weak"; keyA: "#00ffff"; keyB: "#6e6e6e"; keyRadius: 1 }
                             LayerRow { toggleName: "tgPoints"; title: "Points"; subtitle: "Where each head places an instrument"; keyA: "#ff8c00"; keyB: "#ff00ff" }
                             LayerRow { toggleName: "tgHeat"; title: "Density"; subtitle: "The counter's density map"; keyA: "#fca50a"; keyB: "#56106e" }
+                            LayerRow { toggleName: "tgAutoGlance"; title: "Glance mode when idle"; subtitle: "After 20 s without a touch: big counts readable from across the room. A tap brings the controls back."; keyA: Theme.accent; keyB: "transparent" }
                             Heading { text: "Points: minimum confidence" }
                             Flow {
                                 Layout.fillWidth: true

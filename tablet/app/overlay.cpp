@@ -8,6 +8,7 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QPolygonF>
+#include <QTimer>
 #include <algorithm>
 #include <cmath>
 
@@ -28,17 +29,18 @@ constexpr int kHeatUp = 4;                 // density grid upsampling before the
 struct Group {
     QColor color;
     double width;
+    int style;                                           // Qt::PenStyle: 1 solid, 2 dashed (obstructed / link lost)
     QList<QPolygonF> polys;
 };
 
 class Groups {
 public:
-    QList<QPolygonF> &at(const QColor &c, double w)
+    QList<QPolygonF> &at(const QColor &c, double w, int style = 1)
     {
         for (Group &g : m_g)
-            if (g.color == c && g.width == w)
+            if (g.color == c && g.width == w && g.style == style)
                 return g.polys;
-        m_g.append(Group{c, w, {}});
+        m_g.append(Group{c, w, style, {}});
         return m_g.last().polys;
     }
     QList<QVariantMap> rows() const
@@ -47,7 +49,7 @@ public:
         for (const Group &g : m_g)
             if (!g.polys.isEmpty())
                 out.append({{QStringLiteral("paths"), QVariant::fromValue(g.polys)}, {QStringLiteral("color"), g.color},
-                            {QStringLiteral("width"), g.width}});
+                            {QStringLiteral("width"), g.width}, {QStringLiteral("style"), g.style}});
         return out;
     }
 
@@ -135,10 +137,12 @@ void HeatProvider::replace(const QHash<QString, QImage> &images)
 
 Overlay::Overlay(QObject *parent)
     : QObject(parent),
-      m_shapes(new RowsModel({"paths", "color", "width"}, this)),
+      m_shapes(new RowsModel({"paths", "color", "width", "style"}, this)),
       m_dots(new RowsModel({"x", "y", "d", "r", "fill", "border", "borderWidth"}, this)),
       m_heat(new RowsModel({"x", "y", "w", "h", "src"}, this)),
-      m_tags(new RowsModel({"x", "y", "w", "h", "text", "big", "color", "textColor", "bg", "fontSize", "padX", "radius", "bw", "weight"}, this)),
+      m_tags(new RowsModel({"x", "y", "w", "h", "text", "big", "color", "textColor", "bg", "fontSize", "padX", "radius", "bw", "weight", "struck"}, this)),
+      m_glance(new RowsModel({"x", "y", "w", "h", "digits", "line", "color", "textColor", "struck", "digitPx", "linePx"}, this)),
+      m_pulses(new RowsModel({"paths", "color", "width", "x", "y", "w", "h", "radius"}, this)),
       m_provider(new HeatProvider)
 {
 }
@@ -177,6 +181,53 @@ void Overlay::setZoom(double z)
     rebuild();
 }
 
+void Overlay::setEstimates(const QList<StackEst> &e, const QString &tier)
+{
+    m_est = e;
+    m_tier = tier;
+    rebuild();
+}
+
+void Overlay::setGlance(bool on)
+{
+    if (on == m_glanceOn)
+        return;
+    m_glanceOn = on;
+    rebuild();
+}
+
+void Overlay::pulse(const QList<int> &tracks)
+{
+    // one fade per changed stack: its outline and its tag, drawn once over the rest (the delegates animate on creation)
+    if (tracks.isEmpty() || m_view.isEmpty())
+        return;
+    const double s = m_view.width() / m_frame.width(), sy = m_view.height() / m_frame.height(), iz = 1.0 / m_zoom;
+    QList<QVariantMap> rows;
+    for (const auto &v : m_rec.value(QStringLiteral("stacks")).toArray()) {
+        const QJsonObject x = v.toObject();
+        const int t = x.value(QStringLiteral("track")).toInt();
+        if (!tracks.contains(t))
+            continue;
+        QList<QPolygonF> paths;
+        for (const auto &p : x.value(QStringLiteral("polys")).toArray()) {
+            QPolygonF poly;
+            for (const auto &pt : p.toArray())
+                poly << QPointF(pt.toArray().at(0).toDouble() * s, pt.toArray().at(1).toDouble() * sy);
+            if (poly.size() >= 2) {
+                poly << poly.first();
+                paths.append(poly);
+            }
+        }
+        const QRectF tag = m_tagRect.value(t, QRectF(-100, -100, 0, 0));
+        rows.append({{QStringLiteral("paths"), QVariant::fromValue(paths)}, {QStringLiteral("color"), QColor(0xEC, 0xEC, 0xE9)},
+                     {QStringLiteral("width"), std::max(3.0, 6 * s) * iz}, {QStringLiteral("x"), tag.x()}, {QStringLiteral("y"), tag.y()},
+                     {QStringLiteral("w"), tag.width()}, {QStringLiteral("h"), tag.height()}, {QStringLiteral("radius"), tag.height() / 2}});
+    }
+    m_pulses->setRows({});                               // new delegates: the fade starts again
+    m_pulses->setRows(rows);
+    QTimer::singleShot(1200, m_pulses, [p = m_pulses] { p->setRows({}); });
+}
+
 void Overlay::clear()
 {
     m_rec = {};
@@ -191,6 +242,7 @@ void Overlay::rebuild()
         m_dots->setRows({});
         m_heat->setRows({});
         m_tags->setRows({});
+        m_glance->setRows({});
         m_provider->replace({});
         return;
     }
@@ -236,12 +288,20 @@ void Overlay::rebuild()
                 shapes.at(hi ? kBoxHi : kBoxLo, (hi ? std::max(1.0, 2 * s) : std::max(0.75, s)) * iz).append(poly);
             }
         }
+    QHash<int, const StackEst *> estOf;
+    for (const StackEst &e : m_est)
+        estOf.insert(e.track, &e);
+    const bool lost = m_tier == QLatin1String("lost");
     for (const auto &v : stacks) {                         // the stack outlines, on top of the other shapes
         const QJsonObject x = v.toObject();
         const bool skipped = x.value(QStringLiteral("skipped")).toBool();
+        const StackEst *e = estOf.value(x.value(QStringLiteral("track")).toInt());
         const bool occ = x.value(QStringLiteral("occluded")).toBool();
-        const QColor c = skipped ? kStackSkip : occ ? kStackOcc : kStackOk;
-        shapes.at(c, (skipped ? std::max(1.0, s) : std::max(1.5, 3 * s)) * iz) += polys(x.value(QStringLiteral("polys")).toArray());
+        QColor c = skipped ? kStackSkip : e ? e->color : occ ? kStackOcc : kStackOk;
+        if (!skipped && e && e->color == QColor(0xE0, 0xA8, 0x4A) && !occ)
+            c = kStackOk;                                  // settling / near-tie: the outline stays teal, the tag says it
+        const int style = (!skipped && (occ || lost)) ? 2 : 1;
+        shapes.at(c, (skipped ? std::max(1.0, s) : std::max(1.5, 3 * s)) * iz, style) += polys(x.value(QStringLiteral("polys")).toArray());
     }
     m_shapes->setRows(shapes.rows());
 
@@ -311,26 +371,42 @@ void Overlay::rebuild()
     small.setPixelSize(11);
     const double bigPx = 17 * iz, smallPx = 11 * iz;
     const QFontMetricsF fmBig(big), fmSmall(small);
+    QList<QVariantMap> glance;
+    m_tagRect.clear();
     if (counter)
-        for (const auto &v : stacks) {
-            const QJsonObject x = v.toObject();
-            if (x.value(QStringLiteral("skipped")).toBool())
-                continue;
-            const QRectF bb = bboxOf(x.value(QStringLiteral("polys")).toArray());
+        for (const StackEst &e : m_est) {                  // "Left 8": the name staff can say, and the estimate
+            const QRectF bb = e.bbox;
             if (bb.isNull())
                 continue;
-            const QJsonValue shown = x.value(QStringLiteral("shown"));
-            const QString text = shown.isDouble() ? QString::number(shown.toInt()) : QStringLiteral("?");
+            const QString text = e.name + QLatin1Char(' ') + e.digits;
             const double padX = 11 * iz, h = (fmBig.height() + 8) * iz, w = fmBig.horizontalAdvance(text) * iz + 2 * padX;
             const QPointF at = place(bb.x() / W, bb.y() / H, w, h, 6);
             countAt.append(QPointF(bb.x() / W, bb.y() / H));
+            m_tagRect.insert(e.track, QRectF(at, QSizeF(w, h)));
             tags.append({{QStringLiteral("x"), at.x()}, {QStringLiteral("y"), at.y()}, {QStringLiteral("w"), w}, {QStringLiteral("h"), h},
-                         {QStringLiteral("text"), text}, {QStringLiteral("big"), true},
-                         {QStringLiteral("color"), x.value(QStringLiteral("occluded")).toBool() ? kTagOcc : kTagOk},
-                         {QStringLiteral("textColor"), kTagText}, {QStringLiteral("bg"), kTagBg}, {QStringLiteral("fontSize"), bigPx},
-                         {QStringLiteral("padX"), padX}, {QStringLiteral("radius"), h / 2}, {QStringLiteral("bw"), 2.0 * iz},
-                         {QStringLiteral("weight"), int(QFont::DemiBold)}});
+                         {QStringLiteral("text"), text}, {QStringLiteral("big"), true}, {QStringLiteral("color"), e.color},
+                         {QStringLiteral("textColor"), e.struck ? QColor(0x9A, 0x9D, 0xA3) : kTagText}, {QStringLiteral("bg"), kTagBg},
+                         {QStringLiteral("fontSize"), bigPx}, {QStringLiteral("padX"), padX}, {QStringLiteral("radius"), h / 2},
+                         {QStringLiteral("bw"), 2.0 * iz}, {QStringLiteral("weight"), int(QFont::DemiBold)},
+                         {QStringLiteral("struck"), e.struck}, {QStringLiteral("track"), e.track}});
+            if (m_glanceOn) {                              // Glance: a 120 pt digit over the stack, its name and state below
+                QFont gd = QGuiApplication::font(), gl = QGuiApplication::font();
+                gd.setPixelSize(120);
+                gd.setWeight(QFont::Medium);
+                gl.setPixelSize(28);
+                gl.setWeight(QFont::DemiBold);
+                const QString line = e.name + QStringLiteral(" · ") + e.word;
+                const double gw = std::max(QFontMetricsF(gd).horizontalAdvance(e.digits), QFontMetricsF(gl).horizontalAdvance(line)) + 48;
+                const double gh = QFontMetricsF(gd).height() + QFontMetricsF(gl).height() + 28;
+                const double cx = (bb.center().x() / W) * vw, ty = (bb.y() / H) * vh;
+                const double gx = std::clamp(cx - gw / 2, 8.0, std::max(8.0, vw - gw - 8)), gy = std::clamp(ty - gh - 8, 8.0, std::max(8.0, vh - gh - 8));
+                glance.append({{QStringLiteral("x"), gx}, {QStringLiteral("y"), gy}, {QStringLiteral("w"), gw}, {QStringLiteral("h"), gh},
+                               {QStringLiteral("digits"), e.digits}, {QStringLiteral("line"), line}, {QStringLiteral("color"), e.color},
+                               {QStringLiteral("textColor"), e.struck ? QColor(0x9A, 0x9D, 0xA3) : kTagText},
+                               {QStringLiteral("struck"), e.struck}, {QStringLiteral("digitPx"), 120}, {QStringLiteral("linePx"), 28}});
+            }
         }
+    m_glance->setRows(glance);
     if (m_opt.instances) {
         QList<QVariantMap> names;
         for (const auto &v : inst) {
@@ -353,7 +429,7 @@ void Overlay::rebuild()
                           {QStringLiteral("text"), text}, {QStringLiteral("big"), false}, {QStringLiteral("color"), QColor(Qt::transparent)},
                           {QStringLiteral("textColor"), kTagInst}, {QStringLiteral("bg"), bg}, {QStringLiteral("fontSize"), smallPx},
                           {QStringLiteral("padX"), padX}, {QStringLiteral("radius"), 3.0 * iz}, {QStringLiteral("bw"), 0.0},
-                          {QStringLiteral("weight"), int(QFont::Normal)}});
+                          {QStringLiteral("weight"), int(QFont::Normal)}, {QStringLiteral("struck"), false}, {QStringLiteral("track"), -1}});
         }
         tags = names + tags;                                 // names under the count pills
     }

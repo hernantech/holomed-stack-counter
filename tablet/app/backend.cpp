@@ -9,11 +9,14 @@
 #include "viewmodel.h"
 
 #include <QDateTime>
+#include <QEvent>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QQmlPropertyMap>
 #include <QQuickItem>
 #include <QTimer>
+#include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -56,7 +59,8 @@ Backend::Backend(QObject *parent)
     : QObject(parent),
       m_ui(new UiMap(this)),
       m_overlay(new Overlay(this)),
-      m_stacks(new RowsModel({"number", "numberTint", "title", "detail", "note", "noteTint", "noteBg", "noteVisible"}, this)),
+      m_stacks(new RowsModel({"number", "numberTint", "struck", "title", "detail", "note", "noteTint", "noteBg", "noteVisible",
+                              "rangeNote", "rangeVisible", "pulse"}, this)),
       m_linkRows(new RowsModel({"label", "value", "tint"}, this)),
       m_serverRows(new RowsModel({"label", "value", "tint"}, this)),
       m_servers(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
@@ -82,6 +86,12 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("pairedNote"), QString());
     m_ui->insert(QStringLiteral("serverName"), QString());
     m_ui->insert(QStringLiteral("zoomed"), false);
+    m_ui->insert(QStringLiteral("bannerVisible"), false);
+    m_ui->insert(QStringLiteral("bannerText"), QString());
+    m_ui->insert(QStringLiteral("bannerTint"), QString::fromLatin1(vm::MUTED));
+    m_ui->insert(QStringLiteral("showDetails"), false);
+    m_ui->insert(QStringLiteral("glance"), false);
+    m_ui->insert(QStringLiteral("notGlance"), true);
     m_ui->insert(QStringLiteral("zoomText"), QStringLiteral("1×"));
     for (const char *k : {"ovX", "ovY", "ovW", "ovH"})
         m_ui->insert(QLatin1String(k), 0.0);
@@ -118,6 +128,8 @@ Backend::Backend(QObject *parent)
     m_port = m_settings.value(QStringLiteral("last/port"), 8770).toInt();
     m_recent = m_settings.value(QStringLiteral("servers/recent")).toStringList();
     m_background = m_settings.value(QStringLiteral("app/background"), true).toBool();
+    m_autoGlance = m_settings.value(QStringLiteral("ui/autoGlance"), true).toBool();
+    m_lastInputMs = QDateTime::currentMSecsSinceEpoch();
     refreshServers();
 }
 
@@ -138,6 +150,8 @@ QObject *Backend::dotsModel() const { return m_overlay->dots(); }
 QObject *Backend::heatModel() const { return m_overlay->heat(); }
 QObject *Backend::tagsModel() const { return m_overlay->tags(); }
 QObject *Backend::serversModel() const { return m_servers; }
+QObject *Backend::glanceModel() const { return m_overlay->glance(); }
+QObject *Backend::pulseModel() const { return m_overlay->pulses(); }
 
 void Backend::setUi(const QString &k, const QVariant &v)
 {
@@ -204,6 +218,20 @@ void Backend::bind(QObject *root)
     if (QObject *tap = m_controls.value(QStringLiteral("zoomTap")))
         QObject::connect(tap, SIGNAL(doubleTapped(QEventPoint,Qt::MouseButton)), new Relay([this] { resetZoom(); }, this), SLOT(fire()));
     on("btnZoomReset", SIGNAL(clicked()), [this] { resetZoom(); });
+    on("btnDetails", SIGNAL(clicked()), [this] {
+        m_showDetails = !m_showDetails;
+        setUi(QStringLiteral("showDetails"), m_showDetails);
+        if (QObject *o = m_controls.value(QStringLiteral("btnDetails")))
+            o->setProperty("active", m_showDetails);
+    });
+    on("btnGlance", SIGNAL(clicked()), [this] { setGlance(true); });
+    on("tgAutoGlance", SIGNAL(toggled()), [this] {
+        m_autoGlance = checked("tgAutoGlance");
+        m_settings.setValue(QStringLiteral("ui/autoGlance"), m_autoGlance);
+    });
+    if (QObject *o = m_controls.value(QStringLiteral("tgAutoGlance")))
+        o->setProperty("checked", m_autoGlance);
+    qGuiApp->installEventFilter(this);
 
     on("pwRun", SIGNAL(clicked()), [this] { command(QStringLiteral("power"), {{QStringLiteral("state"), QStringLiteral("running")}}); });
     on("pwPause", SIGNAL(clicked()), [this] { command(QStringLiteral("power"), {{QStringLiteral("state"), QStringLiteral("paused")}}); });
@@ -354,13 +382,16 @@ void Backend::onLinkStatus(const QString &state, const QString &detail)
         setUi(QStringLiteral("statusText"), detail);
         setUi(QStringLiteral("statusTint"), QString::fromLatin1(tint));
         platform::keepScreenOn(false);
-        if (state != QLatin1String("connecting")) {
+        if (!m_wantConnected) {                          // Disconnect: nothing left on screen
             m_overlay->clear();
+            m_labelsRec = {};
+            m_labelsAt = {};
             if (m_video)
                 m_video->clearVideo();
             setUi(QStringLiteral("hasVideo"), false);
             setUi(QStringLiteral("noVideo"), true);
-        }
+        }                                                // a lost link keeps the last counts, greyed, with the banner
+        refreshCounts();
     } else {
         platform::keepScreenOn(true);
     }
@@ -403,7 +434,7 @@ void Backend::onMessage(const QJsonObject &m)
         applyState(m);
     } else if (t == QLatin1String("labels")) {
         ++m_labels;
-        m_overlay->setLabels(m);
+        onLabels(m);
         emit labelsArrived();
         QStringList counts;
         for (const auto &v : m.value(QStringLiteral("stacks")).toArray()) {
@@ -433,7 +464,7 @@ void Backend::applyState(const QJsonObject &st)
     const QVariantMap c = vm::chrome(st);
     for (auto it = c.cbegin(); it != c.cend(); ++it)
         setUi(it.key(), it.value());
-    m_stacks->setRows(vm::stackRows(st));
+    refreshCounts();
     const QString empty = vm::emptyNote(st);
     setUi(QStringLiteral("emptyNote"), empty);
     setUi(QStringLiteral("emptyVisible"), !empty.isEmpty());
@@ -507,6 +538,10 @@ void Backend::onStats()
         rows << kv(QStringLiteral("Certificate"), fp, vm::MUTED);
     rows << kv(QStringLiteral("This tablet"), platform::deviceName(), vm::MUTED);
     m_linkRows->setRows(rows);
+    refreshCounts();
+    if (m_autoGlance && !m_glance && m_linkState == QLatin1String("online") && !m_labelsRec.isEmpty()
+        && QDateTime::currentMSecsSinceEpoch() - m_lastInputMs > 20000)
+        setGlance(true);                                 // 20 s without a touch: big digits for reading across the room
     if (m_toastAt && QDateTime::currentMSecsSinceEpoch() - m_toastAt > 8000) {
         m_toastAt = 0;
         setUi(QStringLiteral("toast"), QString());
@@ -537,6 +572,108 @@ void Backend::onAppState(Qt::ApplicationState s)
             connectServer(m_host, m_port, QString());
         }
     }
+}
+
+QString Backend::tierNow() const
+{
+    if (!m_labelsAt.isValid())
+        return QStringLiteral("fresh");
+    if (m_linkState != QLatin1String("online"))
+        return QStringLiteral("lost");
+    const QString power = m_state.value(QStringLiteral("power")).toObject().value(QStringLiteral("state")).toString();
+    if (power == QLatin1String("paused") || power == QLatin1String("off"))
+        return QStringLiteral("paused");
+    // missed updates, not seconds: stale after two expected intervals without a count
+    const double per = m_state.value(QStringLiteral("result")).toObject().value(QStringLiteral("t_ms")).toObject()
+                           .value(QStringLiteral("total")).toDouble(3000) / 1000.0;
+    const double age = m_labelsAt.msecsTo(QDateTime::currentDateTime()) / 1000.0;
+    return age > 2 * std::max(1.5, per) + 2 ? QStringLiteral("stale") : QStringLiteral("fresh");
+}
+
+void Backend::onLabels(const QJsonObject &m)
+{
+    m_labelsRec = m;
+    m_labelsAt = QDateTime::currentDateTime();
+    const QJsonArray stacks = m.value(QStringLiteral("stacks")).toArray();
+    m_names = est::assignNames(stacks, m_names, m_frameSize.width());
+    m_overlay->setLabels(m);
+    const QString tier = tierNow();
+    const QList<StackEst> ests = est::build(m, m_names, tier, m_labelsAt.toString(QStringLiteral("HH:mm:ss")), &m_prevShown);
+    QList<int> changed;
+    for (const StackEst &e : ests)
+        if (e.changed)
+            changed.append(e.track);
+    refreshCounts(changed);
+    if (!changed.isEmpty()) {
+        m_overlay->pulse(changed);
+        QTimer::singleShot(700, this, [this] { refreshCounts(); });   // the panel digit's pulse ends
+    }
+}
+
+void Backend::refreshCounts(const QList<int> &pulse)
+{
+    m_tier = tierNow();
+    const QString asOf = m_labelsAt.isValid() ? m_labelsAt.toString(QStringLiteral("HH:mm:ss")) : QString();
+    const QList<StackEst> ests = m_labelsRec.isEmpty() ? QList<StackEst>()
+                                                       : est::build(m_labelsRec, m_names, m_tier, asOf, nullptr);
+    m_overlay->setEstimates(ests, m_tier);
+    QList<QVariantMap> rows;
+    for (const StackEst &e : ests) {
+        QString detail;
+        if (std::isfinite(e.pool))
+            detail = QStringLiteral("Raw reading %1").arg(e.pool, 0, 'f', 2) + (e.rings >= 0 ? QStringLiteral(", %1 rings found").arg(e.rings) : QString());
+        const bool held = e.held && !e.struck;
+        const QString tint = e.struck ? QString::fromLatin1(vm::FAINT) : held ? QString::fromLatin1(vm::BAD)
+                             : e.word == QLatin1String("Settled") ? QString::fromLatin1(vm::TEXT) : e.color.name();
+        rows.append({{QStringLiteral("number"), e.digits}, {QStringLiteral("numberTint"), tint}, {QStringLiteral("struck"), e.struck},
+                     {QStringLiteral("title"), e.name}, {QStringLiteral("detail"), detail},
+                     {QStringLiteral("note"), e.note}, {QStringLiteral("noteTint"), e.color.name()},
+                     {QStringLiteral("noteBg"), QString::fromLatin1(held ? vm::BAD_BG : vm::QUIET_BG)},
+                     {QStringLiteral("noteVisible"), !e.note.isEmpty()},
+                     {QStringLiteral("rangeNote"), e.rangeNote}, {QStringLiteral("rangeVisible"), !e.rangeNote.isEmpty()},
+                     {QStringLiteral("pulse"), pulse.contains(e.track)}});
+    }
+    m_stacks->setRows(rows);
+    // the takeover: when the counts are not fresh, say so across the video, with the clock time of the last count
+    QString banner;
+    const char *bt = vm::MUTED;
+    if (!ests.isEmpty() && m_tier != QLatin1String("fresh")) {
+        const int ago = int(m_labelsAt.secsTo(QDateTime::currentDateTime()));
+        if (m_tier == QLatin1String("lost"))
+            banner = QStringLiteral("Connection lost · showing the counts from %1 (%2 s ago)").arg(asOf).arg(ago), bt = vm::BAD;
+        else if (m_tier == QLatin1String("paused"))
+            banner = QStringLiteral("Counting paused · these counts are from %1").arg(asOf), bt = vm::WARN;
+        else
+            banner = QStringLiteral("No new count for %1 s · as of %2").arg(ago).arg(asOf), bt = vm::WARN;
+    }
+    setUi(QStringLiteral("bannerVisible"), !banner.isEmpty());
+    setUi(QStringLiteral("bannerText"), banner);
+    setUi(QStringLiteral("bannerTint"), QString::fromLatin1(bt));
+}
+
+void Backend::setGlance(bool on)
+{
+    if (on == m_glance)
+        return;
+    m_glance = on;
+    if (on)
+        resetZoom();                                     // Glance shows the whole tray
+    setUi(QStringLiteral("glance"), on);
+    setUi(QStringLiteral("notGlance"), !on);
+    m_overlay->setGlance(on);
+}
+
+bool Backend::eventFilter(QObject *obj, QEvent *ev)
+{
+    const QEvent::Type t = ev->type();
+    if (t == QEvent::TouchBegin || t == QEvent::MouseButtonPress || t == QEvent::KeyPress) {
+        m_lastInputMs = QDateTime::currentMSecsSinceEpoch();
+        if (m_glance) {                                  // the first touch only brings the controls back
+            setGlance(false);
+            return true;
+        }
+    }
+    return QObject::eventFilter(obj, ev);
 }
 
 void Backend::videoOn(bool on)

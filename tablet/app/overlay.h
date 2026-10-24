@@ -4,6 +4,7 @@
 // count / instrument tags. Drawn by Qt Quick on the GPU (Shapes, Rectangles, Text, Images).
 #pragma once
 
+#include "estimates.h"
 #include "rowsmodel.h"
 
 #include <QHash>
@@ -48,20 +49,30 @@ public:
     RowsModel *shapes() const { return m_shapes; }   // paths (list of QPolygonF), color, width
     RowsModel *dots() const { return m_dots; }       // x, y (top-left), d, r, fill, border, borderWidth
     RowsModel *heat() const { return m_heat; }       // x, y, w, h, src
-    RowsModel *tags() const { return m_tags; }       // x, y, w, h, text, big, color, textColor, bg, fontSize, padX, radius, bw, weight
+    RowsModel *tags() const { return m_tags; }       // x, y, w, h, text, big, color, textColor, bg, fontSize, padX, radius, bw, weight, struck
+    RowsModel *glance() const { return m_glance; }   // x, y, w, h, digits, line, color, struck, digitPx, linePx (Glance mode)
+    RowsModel *pulses() const { return m_pulses; }   // paths, color, width, x, y, w, h, radius (one fade when a count changes)
     HeatProvider *provider() const { return m_provider; }   // owned by the QML engine once added
 
     void setLabels(const QJsonObject &rec);
     void setOptions(const OverlayOptions &o);
     void setView(const QRectF &videoRect, QSize frame);
     void setZoom(double z);                              // labels keep their on-screen size when the view is zoomed
+    // the per-stack estimates (names, states, freshness) the tags, the outlines and Glance mode show
+    void setEstimates(const QList<StackEst> &e, const QString &tier);
+    void setGlance(bool on);
+    void pulse(const QList<int> &tracks);
     void clear();
     quint32 labelsSeq() const { return m_seq; }
 
 private:
     void rebuild();
 
-    RowsModel *m_shapes, *m_dots, *m_heat, *m_tags;
+    RowsModel *m_shapes, *m_dots, *m_heat, *m_tags, *m_glance, *m_pulses;
+    QList<StackEst> m_est;
+    QString m_tier = QStringLiteral("fresh");
+    bool m_glanceOn = false;
+    QHash<int, QRectF> m_tagRect;                        // track -> its count tag (for the pulse)
     HeatProvider *m_provider;
     QJsonObject m_rec;
     OverlayOptions m_opt;
