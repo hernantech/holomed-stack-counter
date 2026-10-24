@@ -281,6 +281,57 @@ Pacing: `--mask-period 2` (min seconds between RF-DETR-only updates when the cou
 about 4 cores) and `--count-period 0` (min seconds between counter updates; 0 = back to back, freshest overlay; set e.g. 3
 to leave idle gaps and cut CPU). Turning "RF-DETR masks" off stops all model work (feed only, about 0.7 core).
 
+### Overlap: the next frame's masks during the CoLSR forward (`--overlap`, on by default)
+
+Sequentially, each update computes its masks (RF-DETR, ORT CPU) and then the count (CoLSR forward, post-processing, heads).
+With the overlap, the masks for the next frame are computed while this update's CoLSR forward runs, so the next update
+starts with its masks ready. `--no-overlap` restores the sequential order, to compare.
+
+- **Where the masks run.** A wrapper around the counter's CoLSR forward starts a `mask-prefetch` thread when the forward
+  begins. It waits for that thread before the forward returns, so the masks never run beside the post-processing or the
+  heads.
+  - **metal:** the forward is on the GPU and the torch threads are idle, so the prefetch uses the mask model as loaded,
+    with ORT at min(4, threads).
+  - **cpu:** the forward is CPU work, so the prefetch uses a 1-thread copy of the mask model (`ort_pf_cpu` =
+    budget - torch - 1, at least 1). Then torch 6 + the field thread 1 + ORT 1 stays within the 8-core budget. ORT gives
+    identical masks at 1, 2 and 4 threads (0 differing pixels on 5 real_v2 frames).
+- **Just in time.** The thread waits about (expected forward - expected masks - 0.1 s), from running averages, before it
+  takes the newest frame. That keeps the frame fresh while the masks still end with the forward, and if the forward ends
+  sooner, the masks start at once.
+- **Consistency.** The prefetched frame becomes the next update's frame, with its own seq, capture time, epoch and
+  `src_ref` (`pts_time` included). A folder loop or camera reconnect is not a switch: the frame keeps the epoch it was
+  taken in, so the tracks reset at the first frame of the new one. The count and the masks always come from the same frame.
+- **Dropped prefetches.** A prefetch is dropped, and the update computes its own masks, when any of these changed or the
+  frame is too old:
+  - the source object;
+  - the generation (any selector switch, a counter or mask toggle, a device switch);
+  - the active mask model;
+  - the selected device;
+  - power (Pause / Off) or recording start / stop;
+  - its age: older than `--overlap-max-age` s, which by default is 1.5 x the median recent update time, at least 3 s.
+
+  Off also releases the 1-thread copy. The prefetch thread takes no lock. It runs inside the update, which holds the
+  compute lock, so a model load or an unload can never run beside it.
+- **Visible in:** the System tab (Overlap, Masks ready, Update period, Result latency), the web Runtime card
+  (overlap, period / latency), `/api/state` (`overlap`), each update line (`overlap`: prefetched / sequential / off,
+  `latency_ms` from frame capture to result) and the exit log line.
+
+**The trade-off.** The update period drops by the masks' time, which leaves the critical path. The latency from frame
+capture to result grows by about the post-processing plus the heads, because the next frame is chosen during this
+update's forward.
+
+**Parity** (6-frame folder, 8 counts per config, with the tablet server running): every file's pool is identical with
+and without the overlap on both devices, and the same each time within a run.
+
+| device | 0492 | 0569 | 0704 | 0864 | 1024 | 1184 |
+|---|---|---|---|---|---|---|
+| metal | 5.923 | 8.464 | 12.968 | – | 13.108 | – |
+| cpu | – | 8.464 | – | 13.218 | 13.108 | 13.428 |
+
+`qq eval` is unaffected.
+
+**Timing:** OVERLAP-TIMING-TBD
+
 ## Mask-model, counter and device selectors
 
 Three selectors, in the web header (**Mask model**, **Counter heads**, **Device**, an amber "loading ..." note next to them, plus a

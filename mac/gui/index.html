@@ -295,6 +295,9 @@ async function poll() {
     kv($('#s_rt'), [['device', rt.device || '-'], ['rf-detr', rt.masker, rt.masker.startsWith('ready') ? 'ok' : (rt.masker === 'failed' ? 'bad' : 'warn')],
       ['counter', rt.counter, rt.counter === 'ready' ? 'ok' : (rt.counter === 'failed' ? 'bad' : 'warn')], ['updates', s.updates],
       ['threads', rt.threads || '-'],
+      ...(s.overlap ? [['overlap', s.overlap.on ? `on: next frame's masks during ${s.overlap.where}; ${s.overlap.prefetched} prefetched, ${s.overlap.sequential} sequential`
+          + (Object.keys(s.overlap.dropped).length ? `, dropped ${esc(JSON.stringify(s.overlap.dropped))}` : '') : 'off (masks then count)'],
+        ['period / latency', `${s.overlap.period_s ?? '-'} s / ${s.overlap.latency_s ?? '-'} s (max ${s.overlap.latency_max_s ?? '-'} s)`]] : []),
       ['decoder', s.source.hw_scale == null ? '-' : `${s.source.decode_fps == null ? 'measuring' : s.source.decode_fps + ' fps'}, ${s.source.hw_scale ? 'GPU' : 'CPU'} scale, ${s.source.decode_errors || 0} errors, ${s.source.restarts || 0} restarts`],
       ...(rt.error ? [['error', rt.error.slice(0,200), 'bad']] : [])]);
   } catch (e) { /* server restarting */ }

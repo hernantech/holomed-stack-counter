@@ -105,7 +105,25 @@ def resource_rows(st):
             row('Machine memory', f"{f(used, 1)} of {f(tot)} GB, swap {f(L.get('swap_used_gb'), 1)} GB"),
             row('Graphics', f"{f(L.get('gpu_util_pct'))} %, {f(L.get('gpu_mem_gb'), 2)} GB"),
             row('Load average', f(load, 1), WARN if load is not None and load > 10 else TEXT)]
+    rows += overlap_rows(st)
     rows += decoder_rows(st)
+    return rows
+
+
+def overlap_rows(st):
+    """System tab: the overlap (next frame's masks during the CoLSR forward), the update period and the result latency."""
+    o = st.get('overlap')
+    if not o:
+        return []
+    if not o['on']:
+        rows = [row('Overlap', 'off: masks, then the count, one frame at a time', MUTED)]
+    else:
+        drop = sum(o['dropped'].values())
+        rows = [row('Overlap', f"on: the next frame's masks run during {o['where']}"),
+                row('Masks ready', f"{o['prefetched']} counts prefetched, {o['sequential']} computed first"
+                    + (f", {drop} dropped ({', '.join(o['dropped'])})" if drop else ''), WARN if drop else TEXT)]
+    rows += [row('Update period', f"{f(o['period_s'], 2)} s" if o['period_s'] else '–'),
+             row('Result latency', f"{f(o['latency_s'], 2)} s from frame capture (max {f(o['latency_max_s'], 2)} s)" if o['latency_s'] else '–')]
     return rows
 
 
