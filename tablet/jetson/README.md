@@ -98,3 +98,41 @@ All in new files or behind `sys.platform == 'linux'`. The Mac paths are unchange
   - cam102 → cam129 → cam102 (live in about 1 s each, 4K HEVC passthrough to the probe).
 - **Timing** on replay frames, contended (the old service and the parity run used the GPU at the same time): 2.4-3.6 s per
   update. The overlap ran 38 counts in parallel (forward 2.05 s, masks 1.02 s); the tree averaged 194 % CPU.
+
+**Live on cam102, from 19:11.** `holomed_gui` replaced `colsr_tablet`: the old one stopped in 3 s, then one cam102 session
+opened. The GPU is not shared any more.
+
+- **Updates:** 1.41-1.43 s each (0.67 Hz). The frozen wrapper did 1.33 s. Masks 0.06 s, the CoLSR forward 0.98 s on the
+  overlap thread, 0.67 s of waiting for it.
+- **Latency:** frame to result, median 1.44 s.
+- **Decoder:** 19.9-20.5 fps.
+- **Counts:** the scene had 6 single instruments, all skipped by the pile gate (no count), as the old service did.
+- **`link_check.py` against orin.example:8770: PASSED.** The probe paired as device "link_check", token
+  `~/holomed/link_check_token`, 0600.
+  - 4K HEVC passthrough, 142 access units in 6 s.
+  - Pause: no update; first update 2.2 s after Run.
+  - Off: first update 12.2 s after Run (reload).
+  - Every toggle, the counter selector, mask t1s_all (14.9 s to load and warm up) and back.
+  - Record: raw.mp4 177 frames written = decoded, the 5 labels' refs inside it with `errors: 0`.
+  - Snapshot.
+
+| state (cam102 live, measured with the app's monitor) | app CPU | GPU | system RAM used |
+|---|---|---|---|
+| Running | 214 % | 99.7 % | 24.4 GB |
+| Paused | 106 % | 0 % | 24.4 GB (GPU cache 2.23 -> 1.34 GB emptied) |
+| Off | 106 % | 0 % | 17.9 GB: 6.5 GB freed, t1s_all and seg7 and the counter |
+
+The Orin's GPU memory is the system RAM, outside the process RSS: the RSS moves only 0.2 GB on Off, so "system RAM used" is
+the figure to watch. The Pause / Off floor of about 1 core is the 4K decode and convert at 20 fps (about 10 ms a frame) plus
+the web UI's MJPEG publisher, which encodes 15 fps even with nobody watching.
+
+## Not done / open
+
+- **cam129 on the real camera:** switching was checked with clips only. Opening cam129 from the AGX waits for the deployment
+  lead's go-ahead (camera sessions are coordinated).
+- **The iPad itself on the new server:** not seen yet. It was not connected at the switch. The probe gets the same welcome,
+  certificate and pairing store.
+- **No auto-restart:** a long-running process once lost NVDEC ("Error getting capabilities for device /dev/nvhost-nvdec",
+  Oct 19, the old service). The source then keeps reconnecting and logs the error; restart the tmux session.
+- **The MJPEG publisher runs without a viewer** (about half a core). It could idle until `/stream.mjpg` is opened (pipeline.py).
+- **Overlap on / off** is not compared on CUDA (`--no-overlap` exists).
