@@ -799,8 +799,11 @@ class TabletLink:
                 self._encoder_need()
 
     def _labels(self, r):
-        import recorder as REC
-        d = self.jsonable(REC.label_record(r)) if hasattr(r, 'recs') else dict(r)
+        if hasattr(r, 'recs'):                           # a Mac pipeline Result: the recording's labels record
+            import recorder as REC
+            d = self.jsonable(REC.label_record(r))
+        else:                                            # already a record (the Jetson wrapper, tests)
+            d = dict(r)
         d = dict(d)
         d['t'] = 'labels'
         return d

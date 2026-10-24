@@ -111,9 +111,15 @@ def labels_of(recs, head, n):
 def install_tee(link, feed, log=print):
     """Rewrite rtsp_cam's GStreamer pipeline at parse time: a tee after the parser, the decode branch unchanged, a leaky branch
     with the camera's own access units for the tablets."""
-    import gi
-    gi.require_version('Gst', '1.0')
-    from gi.repository import Gst
+    if '/usr/lib/python3/dist-packages' not in sys.path:
+        sys.path.append('/usr/lib/python3/dist-packages')   # the system gi, appended like rtsp_cam does (the venv's numpy / cv2 win)
+    try:
+        import gi
+        gi.require_version('Gst', '1.0')
+        from gi.repository import Gst
+    except Exception as e:
+        log(f'[tablet] no GStreamer ({e!r}): counts only, no video for the tablets')
+        return None
     Gst.init(None)
     orig = Gst.parse_launch
     gen = [0]
