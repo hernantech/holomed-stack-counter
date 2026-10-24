@@ -760,6 +760,8 @@ class TabletLink:
             elif op == 'video':
                 c.want_video = bool(a.get('on', True))
                 c.need_key = True
+                self.log(f"tablet link: {(c.device or {}).get('name', 'tablet')} video {'on' if c.want_video else 'off'} "
+                         f"at {time.strftime('%H:%M:%S')}")          # the tablet went to the background / came back
                 self._encoder_need()
             elif op == 'state':
                 return dict(t='reply', id=cid, ok=True, state=self._state())
