@@ -18,6 +18,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import threading
 import shutil
 import time
@@ -27,8 +28,13 @@ import numpy as np
 
 W, H = 1920, 1080
 CAM_FPS = 20.0   # the PTZ cameras' stream rate (what "source" means for a recording of a camera; ffprobe refines it)
+# Linux (the Jetson AGX Orin): GStreamer with NVDEC / NVENC instead of ffmpeg (sources_linux.py), and the cameras are on the
+# local LAN, so there is no SSH tunnel. Nothing below changes on a Mac.
+LINUX = sys.platform.startswith('linux')
 FFMPEG = os.environ.get('GUI_FFMPEG') or shutil.which('ffmpeg') or os.path.expanduser('~/anaconda3/bin/ffmpeg')
-FFPROBE = next((p for p in (os.path.join(os.path.dirname(FFMPEG), 'ffprobe'), shutil.which('ffprobe') or '') if p and os.path.isfile(p)), None)
+if LINUX and not os.path.isfile(FFMPEG):
+    FFMPEG = None                                          # the Jetson has none: the recorder and the tablet link use GStreamer
+FFPROBE = next((p for p in (os.path.join(os.path.dirname(FFMPEG or '/'), 'ffprobe'), shutil.which('ffprobe') or '') if p and os.path.isfile(p)), None)
 FRAG_MP4 = '+frag_keyframe+empty_moov+default_base_moof'   # fragmented MP4: playable up to the last fragment even after kill -9
 _HW_SCALE = {}
 
@@ -73,7 +79,9 @@ URL_OVERRIDE = {}   # cam -> the url to read instead of the camera: the relay (p
 
 def cam_rtsp_url(cam, stream='/media/live/1/1'):
     """The camera itself through the GUI's forward, login included (never log it): the main stream, or the 704x576
-    sub-stream '/media/live/1/2'. What the relay pulls from."""
+    sub-stream '/media/live/1/2'. What the relay pulls from. On Linux (the Jetson, on the camera LAN) the camera directly."""
+    if LINUX:
+        return 'rtsp://' + _cam_auth() + f'{CAMS[cam][0]}:554' + stream
     return 'rtsp://' + _cam_auth() + f'127.0.0.1:{CAMS[cam][1]}' + stream
 
 
@@ -82,6 +90,14 @@ def rtsp_url(cam):
     $HOLOMED_CAM_URL_<CAM> (another process reading through this app's relay), else the camera through the forward."""
     url = URL_OVERRIDE.get(cam) or os.environ.get(f'HOLOMED_CAM_URL_{cam.upper()}', '').strip()
     return url or cam_rtsp_url(cam)
+
+
+def camera_source(cam):
+    """The source for a camera: FfmpegSource on a Mac, sources_linux.GstCamSource (GStreamer, NVDEC) on Linux."""
+    if LINUX:
+        import sources_linux
+        return sources_linux.GstCamSource(cam)
+    return FfmpegSource(cam)
 
 
 def reads_camera_directly(cam):
@@ -136,7 +152,10 @@ def master_ok():
 
 
 def ensure_tunnel(cam):
-    """Make sure the ssh control master is up and the GUI's forward to this camera's RTSP port exists. Raises on failure."""
+    """Make sure the ssh control master is up and the GUI's forward to this camera's RTSP port exists. Raises on failure.
+    Linux (the Jetson): the cameras are on its LAN, nothing to do."""
+    if LINUX:
+        return
     ip, port, _ = CAMS[cam]
     with _TUN_LOCK:
         if not master_ok():

@@ -305,6 +305,12 @@ class Relay:
     def chunk(self, b):
         self.split.feed(b)
 
+    def au(self, seq, au):
+        """One access unit that is already split (GStreamer alignment=au: sources_linux on the Jetson), with the seq of the frame
+        it decodes to."""
+        self.seq0, self.k = seq, 0
+        self._au(au)
+
     def _au(self, au):
         key = has_key(self.codec, au)
         seq = self.seq0 + self.k
@@ -593,7 +599,9 @@ class TabletLink:
         self.w, self.h = RES[res]
         self.codec, self.bitrate = codec, bitrate
         self.ffmpeg = ffmpeg or shutil.which('ffmpeg')
-        self.server_name = server_name or socket.gethostname().split('.')[0]
+        # Linux without ffmpeg (the Jetson): the encode mode (file sources) runs on NVENC through GStreamer (sources_linux)
+        self.gst_encode = not self.ffmpeg and sys.platform.startswith('linux') and _gst_encoder_ok(codec)
+        self.server_name = server_name or os.environ.get('HOLOMED_SERVER_NAME', '').strip() or socket.gethostname().split('.')[0]
         self.trust = Trust(folder, log=log)
         self.clients, self.lock = [], threading.Lock()
         self.enc, self.enc_fps, self.enc_error = None, None, None
@@ -606,7 +614,7 @@ class TabletLink:
 
     # ---- lifecycle
     def start(self):
-        if not self.ffmpeg and self.video_mode != 'passthrough':
+        if not self.ffmpeg and not self.gst_encode and self.video_mode != 'passthrough':
             raise RuntimeError('tablet link: ffmpeg not found (needed to encode; a camera host can use passthrough)')
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -729,7 +737,7 @@ class TabletLink:
                 c.offer_video(*item)
 
     def _encoder_need(self):
-        if not self.ffmpeg:                              # a passthrough-only host (the Jetson): video comes from the relay
+        if not self.ffmpeg and not self.gst_encode:      # a passthrough-only host: video comes from the relay
             return
         want = any(c.want_video for c in self._authed()) and not self.stop_ev.is_set() and not self._relaying()
         if want and (self.enc is None or not self.enc.alive()):
@@ -743,7 +751,11 @@ class TabletLink:
         if self.enc is not None:
             self.enc.close()
         try:
-            self.enc = Encoder(self.ffmpeg, self.w, self.h, fps, self.codec, self.bitrate, self._on_au, log=self.log)
+            if self.ffmpeg:
+                self.enc = Encoder(self.ffmpeg, self.w, self.h, fps, self.codec, self.bitrate, self._on_au, log=self.log)
+            else:                                        # Linux: NVENC through GStreamer, the same interface
+                import sources_linux
+                self.enc = sources_linux.GstEncoder(self.w, self.h, fps, self.codec, self.bitrate, self._on_au, log=self.log)
             self.enc_fps, self.enc_error = fps, None
             self.log(f'tablet link: encoder on ({self.enc.encoder} {self.w}x{self.h} @ {fps:g} fps)')
         except Exception as e:
@@ -920,8 +932,19 @@ class Probe:
             pass
 
 
+def _gst_encoder_ok(codec):
+    try:
+        import sources_linux
+        return sources_linux.available('appsrc', 'nvvidconv', 'nvv4l2h264enc' if codec == 'h264' else 'nvv4l2h265enc', 'appsink')
+    except Exception:
+        return False
+
+
 def _decode_check(ffmpeg, codec, path):
-    """Frames ffmpeg decodes from a saved Annex-B stream (and its stderr)."""
+    """Frames ffmpeg decodes from a saved Annex-B stream (and its stderr). Without ffmpeg (the Jetson): GStreamer NVDEC."""
+    if not ffmpeg:
+        import sources_linux
+        return sources_linux.decode_check(codec, path)
     r = subprocess.run([ffmpeg, '-hide_banner', '-v', 'error', '-f', CODECS[codec]['fmt'], '-i', path, '-f', 'null', '-'],
                        capture_output=True, text=True, timeout=120)
     r2 = subprocess.run([shutil.which('ffprobe') or 'ffprobe', '-v', 'error', '-count_frames', '-select_streams', 'v:0',
@@ -969,15 +992,23 @@ def selftest_passthrough(clip, seconds=4.0):
     kind, m = p.recv()
     check(m.get('t') == 'welcome' and m['video']['codec'] == 'hevc' and m['video']['w'] == 3840, f"welcome {m.get('video')}")
     ff = link.ffmpeg
-    src = subprocess.Popen([ff, '-hide_banner', '-loglevel', 'error', '-re', '-i', clip, '-map', '0:v:0', '-an', '-c:v', 'copy',
-                            '-bsf:v', 'hevc_mp4toannexb,dump_extra=freq=keyframe,hevc_metadata=aud=insert', '-f', 'hevc', 'pipe:1'],
-                           stdout=subprocess.PIPE, bufsize=0)
     relay.restart(1)
+    if ff:
+        src = subprocess.Popen([ff, '-hide_banner', '-loglevel', 'error', '-re', '-i', clip, '-map', '0:v:0', '-an', '-c:v', 'copy',
+                                '-bsf:v', 'hevc_mp4toannexb,dump_extra=freq=keyframe,hevc_metadata=aud=insert', '-f', 'hevc', 'pipe:1'],
+                               stdout=subprocess.PIPE, bufsize=0)
 
-    def pump():
-        for b in iter(lambda: src.stdout.read(65536), b''):
-            relay.chunk(b)
-        relay.split.flush()
+        def pump():
+            for b in iter(lambda: src.stdout.read(65536), b''):
+                relay.chunk(b)
+            relay.split.flush()
+    else:                                                # the Jetson: the clip's access units from GStreamer, as GstCamSource sends them
+        import sources_linux
+        src = sources_linux.ClipAUs(clip, 'hevc')
+
+        def pump():
+            for k, au in enumerate(src):
+                relay.au(1 + k, au)
 
     th = threading.Thread(target=pump, daemon=True)
     th.start()
