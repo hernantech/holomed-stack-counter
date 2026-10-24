@@ -108,6 +108,25 @@ def labels_of(recs, head, n):
     return dict(type='update', seq=n, counter=True, stacks=stacks, instances=[], source='jetson'), rows, ms
 
 
+TEE_RE = re.compile(r'rtph26([45])depay ! (h26[45]parse) ! nvv4l2decoder')
+
+
+def teed_desc(desc):
+    """rtsp_cam's launch string -> (the same with a tee after the parser and a raw branch, codec), or (None, None)."""
+    m = TEE_RE.search(desc)
+    if not m or 'appsink name=sink' not in desc:
+        return None, None
+    codec = 'hevc' if m.group(1) == '5' else 'h264'
+    caps = 'video/x-h265' if codec == 'hevc' else 'video/x-h264'
+    parse = m.group(2)
+    teed = desc.replace(f'{parse} ! nvv4l2decoder',
+                        f'{parse} config-interval=-1 ! {caps},stream-format=byte-stream,alignment=au ! tee name=tl ! '
+                        f'queue ! nvv4l2decoder', 1)
+    teed += (' tl. ! queue leaky=downstream max-size-buffers=120 max-size-bytes=0 max-size-time=0 ! '
+             'appsink name=raw drop=true max-buffers=120 sync=false')
+    return teed, codec
+
+
 def install_tee(link, feed, log=print):
     """Rewrite rtsp_cam's GStreamer pipeline at parse time: a tee after the parser, the decode branch unchanged, a leaky branch
     with the camera's own access units for the tablets."""
@@ -125,17 +144,10 @@ def install_tee(link, feed, log=print):
     gen = [0]
 
     def parse_launch(desc):
-        m = re.search(r'rtph26([45])depay ! (h26[45]parse) ! nvv4l2decoder', desc)
-        if 'rtspsrc' not in desc or 'appsink name=sink' not in desc or not m:
+        teed, codec = teed_desc(desc) if 'rtspsrc' in desc else (None, None)
+        if teed is None:
             return orig(desc)
-        codec = 'hevc' if m.group(1) == '5' else 'h264'
-        caps = 'video/x-h265' if codec == 'hevc' else 'video/x-h264'
-        parse = m.group(2)
-        teed = desc.replace(f'{parse} ! nvv4l2decoder',
-                            f'{parse} config-interval=-1 ! {caps},stream-format=byte-stream,alignment=au ! tee name=tl ! '
-                            f'queue ! nvv4l2decoder', 1)
-        teed += (' tl. ! queue leaky=downstream max-size-buffers=120 max-size-bytes=0 max-size-time=0 ! '
-                 'appsink name=raw drop=true max-buffers=120 sync=false')
+        log(f'[tablet] video tee in the camera pipeline ({codec})')
         pipe = orig(teed)
         gen[0] += 1
         start_puller(pipe, codec, gen[0])
@@ -150,13 +162,18 @@ def install_tee(link, feed, log=print):
         sink = pipe.get_by_name('raw')
 
         def run():
-            got = 0
+            got, played, t0 = 0, False, time.monotonic()
             while gen[0] == my_gen and not link.stop_ev.is_set():
                 s = sink.emit('try-pull-sample', int(0.5e9))
                 if s is None:
-                    if pipe.get_state(0)[1] == Gst.State.NULL:
-                        break                                    # rtsp_cam released this pipeline (a reconnect)
+                    state = pipe.get_state(0)[1]
+                    played = played or state == Gst.State.PLAYING
+                    # NULL before the first PLAYING is the pipeline being built (rtsp_cam starts it after parse_launch);
+                    # NULL after it is rtsp_cam releasing it (a reconnect): this branch ends with it
+                    if state == Gst.State.NULL and (played or time.monotonic() - t0 > 120):
+                        break
                     continue
+                played = True
                 buf = s.get_buffer()
                 ok, mi = buf.map(Gst.MapFlags.READ)
                 if not ok:
@@ -187,6 +204,7 @@ def main():
                     help='TLS certificate and paired devices (0700)')
     a, rest = ap.parse_known_args()
     import live_feed as LF
+    say = lambda s: print(s, flush=True)
     source = LF.DEF_RTSP
     for i, x in enumerate(rest):
         if x == '--source' and i + 1 < len(rest):
@@ -196,7 +214,7 @@ def main():
     feed = Feed(source)
     link = TL.TabletLink(feed, port=a.tablet, host=a.tablet_host, folder=a.tablet_folder, ffmpeg=None, video='passthrough',
                          log=lambda s: print(f'[tablet] {s}', flush=True), server_name='Jetson AGX Orin').start()
-    install_tee(link, feed)
+    install_tee(link, feed, log=say)
     orig_overlay = LF.overlay
     n = [0]
 
