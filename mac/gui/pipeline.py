@@ -118,6 +118,13 @@ def add_args(ap):
     ap.add_argument('--registry', default=modelzoo.REGISTRY, help='mask-model registry json (see modelzoo.py)')
     ap.add_argument('--mask-cache', type=int, default=3, help='loaded mask models kept in memory (switching back to one is instant)')
     ap.add_argument('--min-rings', type=int, default=2)
+    ap.add_argument('--pile-rings', type=int, default=4,
+                    help='the pile gate: a group of touching instruments gets a count only once it shows this many CoLSR rings in 2 of its '
+                         'last 3 updates (a lone ring instrument has 2; the validated 5-13 stacks show 4-12); it then stays a pile while '
+                         'tracked. Others are drawn as single instruments, no count. 0 = off (every group with --min-rings rings is a stack)')
+    ap.add_argument('--pile-min', type=float, default=2.5,
+                    help="the pile gate's second test: the counter's own reading must also be at least this (a lone instrument with "
+                         "4 ring detections reads about 1.4)")
     ap.add_argument('--min-area', type=int, default=4000)
     ap.add_argument('--n', type=int, default=9, help='causal median over the last N unoccluded updates (pre-registered 9)')
     ap.add_argument('--mask-period', type=float, default=2.0, help='min seconds between RF-DETR-only updates (counter off); keeps CPU low')
@@ -888,9 +895,12 @@ class Pipeline:
                     tm['ov_fwd'] = sp.get('fwd_s')                  # the early forward's own time (cnt_colsr_fwd = the wait for it)
                 if gen != self.gen:
                     return                                   # source / toggle / selector changed while this update ran: drop it
-                res = self.lc.reselect(raw, macshim.COUNTER_BY_ID[self.counter_sel]['heads'])
+                with self._tl:
+                    piles = self._pile_votes(trs, raw)
+                res = self._only_piles(self.lc.reselect(raw, macshim.COUNTER_BY_ID[self.counter_sel]['heads']), piles, comps)
                 tm_raw = dict(tm, total=time.perf_counter() - T0)
-                self._raw = dict(src=src, ep=ep, bgr=bgr, seq=seq, inst=inst, comps=comps, raw=raw, tm=tm_raw, T0=T0, mask_id=mask_id)
+                self._raw = dict(src=src, ep=ep, bgr=bgr, seq=seq, inst=inst, comps=comps, raw=raw, tm=tm_raw, T0=T0, mask_id=mask_id,
+                                 piles=piles)
             else:
                 with self._tl:
                     if (gen, ep) != self.track_gen:
@@ -915,10 +925,36 @@ class Pipeline:
             self._reset_tracks(gen, ep)
             trs = self.LF.match(self.tracks, r['comps'])
             gates = [tr.gate(r['bgr'], c) for tr, c in zip(trs, r['comps'])]
-            res = self.lc.reselect(r['raw'], macshim.COUNTER_BY_ID[self.counter_sel]['heads'])
+            piles = r.get('piles') or [True] * len(r['comps'])
+            for tr, p in zip(trs, piles):                            # the new tracks keep the last update's pile decisions
+                tr.pile, tr.pile_votes = p, [p, p]
+            res = self._only_piles(self.lc.reselect(r['raw'], macshim.COUNTER_BY_ID[self.counter_sel]['heads']), piles, r['comps'])
             ctx = dict(src_label=src.label, seq=r['seq'], bgr=r['bgr'], inst=r['inst'], comps=r['comps'], tm=dict(r['tm']), T0=r['T0'],
                        mask_id=r['mask_id'], total=r['tm'].get('total'))
             self._finish(ctx, gen, True, res, trs, gates, count_rate=False)
+
+    def _pile_votes(self, trs, raw):
+        """The pile gate (--pile-rings): one bool per component, True = a pile (counted). Caller holds self._tl."""
+        need = self.a.pile_rings
+        out = []
+        for tr, s in zip(trs, raw['stacks']):
+            if need <= 0:
+                out.append(True)
+                continue
+            s = s or {}
+            vote = (s.get('rings') or 0) >= need and not s.get('skipped') and (s.get('pool') or 0) >= self.a.pile_min
+            tr.pile_votes = (getattr(tr, 'pile_votes', []) + [vote])[-3:]
+            tr.pile = getattr(tr, 'pile', False) or sum(tr.pile_votes) >= 2
+            out.append(tr.pile)
+        return out
+
+    @staticmethod
+    def _only_piles(res, piles, comps):
+        """Counter output with the non-piles turned into skipped 'single instrument' records (their heads' readout is dropped)."""
+        st = [s if (p or not s or s.get('skipped')) else
+              dict(skipped=True, single=True, rings=s.get('rings'), ring_px=s.get('ring_px'), roi=s['roi'], area=int(c.sum()))
+              for s, p, c in zip(res['stacks'], piles, comps)]
+        return dict(res, stacks=st)
 
     def _finish(self, ctx, gen, counter, res, trs, gates, count_rate=True):
         """Tracks + occlusion gate + median -> the Result shown on the video and in the panels."""
@@ -930,7 +966,7 @@ class Pipeline:
             with self._tl:
                 for tr, c, (g, crop), s in zip(trs, comps, gates, res['stacks']):
                     if s and s.get('skipped'):
-                        recs.append((dict(track=tr.id, skipped=True, rings=s['rings'], roi=s['roi'], area=s['area'], pool=float('nan'),
+                        recs.append((dict(track=tr.id, skipped=True, single=bool(s.get('single')), rings=s['rings'], roi=s['roi'], area=s['area'], pool=float('nan'),
                                           shown=None, occluded=False), c))
                         continue
                     pool = s['pool'] if s else float('nan')
