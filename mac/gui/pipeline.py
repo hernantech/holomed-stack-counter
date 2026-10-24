@@ -268,7 +268,8 @@ class Pipeline:
         self.link = None                    # the tablet server (--tablet): frames, labels, state, commands
         if getattr(a, 'tablet', None):
             self.link = TL.TabletLink(self, port=a.tablet, host=a.tablet_host, res=a.tablet_res, codec=a.tablet_codec,
-                                      bitrate=a.tablet_bitrate, folder=os.path.join(macshim.OUT, 'tablet_link'), ffmpeg=S.FFMPEG,
+                                      bitrate=a.tablet_bitrate, folder=getattr(a, 'tablet_folder', None) or os.path.join(macshim.OUT, 'tablet_link'),
+                                      ffmpeg=S.FFMPEG,
                                       log=S.log, jsonable=clean, video=a.tablet_video).start()
         self._fixed_urls = set()                                     # cameras read from --camera-url (another relay): never overridden here
         for spec in a.camera_url:
@@ -398,7 +399,7 @@ class Pipeline:
             self.bump()
             try:
                 if kind in S.CAMS:
-                    new = S.FfmpegSource(kind)
+                    new = S.camera_source(kind)                # FfmpegSource; on Linux the GStreamer source
                 elif kind == 'file':
                     new = S.FileSource(path)
                 elif kind == 'none':
@@ -514,12 +515,15 @@ class Pipeline:
         pool = getattr(lc, 'pool', None)                            # the counter's orientation-field thread
         if pool is not None:
             pool.shutdown(wait=False)
-        on_gpu = lc is not None and lc.load_report.get('device') == 'metal'
+        on_gpu = lc.load_report.get('device') if lc is not None else None
         del lc
         gc.collect()
-        if on_gpu:                                                  # metal: hand the GPU's cached buffers back too
+        if on_gpu == 'metal':                                       # metal: hand the GPU's cached buffers back too
             import torch
             torch.mps.empty_cache()
+        elif on_gpu == 'cuda':                                      # the Jetson: the same for CUDA's caching allocator
+            import torch
+            torch.cuda.empty_cache()
         time.sleep(0.5)                                             # let the allocator return the pages before measuring
         after = rss()
         self.rt['counter'] = 'off' if not self.counter_on else 'unloaded'
@@ -629,12 +633,15 @@ class Pipeline:
         """Worker thread, Pause: hand the GPU allocator's cached buffers back to the system. The counter's weights stay loaded,
         so Run resumes at once; Off (_unload) releases everything."""
         self._trim_req = False
-        if self.lc is None or self.lc.load_report.get('device') != 'metal':
+        dev = self.lc.load_report.get('device') if self.lc is not None else None
+        if dev not in ('metal', 'cuda'):
             return
         import torch
-        before = torch.mps.driver_allocated_memory()
-        torch.mps.empty_cache()
-        after = torch.mps.driver_allocated_memory()
+        mem, empty = ((torch.cuda.memory_reserved, torch.cuda.empty_cache) if dev == 'cuda' else
+                      (torch.mps.driver_allocated_memory, torch.mps.empty_cache))
+        before = mem()
+        empty()
+        after = mem()
         S.log(f'paused: GPU memory {before / 2 ** 30:.2f} -> {after / 2 ** 30:.2f} GB (cache emptied, counter kept)')
         self.rec.note(dict(type='gpu_trimmed', before_gb=round(before / 2 ** 30, 2), after_gb=round(after / 2 ** 30, 2)))
 
@@ -713,7 +720,7 @@ class Pipeline:
         lat = sorted(self.lat_s)
         dev = self.lc.load_report.get('device') if self.lc is not None else self.device_sel
         med = lambda v: round(float(np.median(v)), 2) if v else None  # noqa: E731
-        return dict(on=self.overlap, where=('the GPU forward' if dev == 'metal' else
+        return dict(on=self.overlap, where=('the GPU forward' if dev in ('metal', 'cuda') else
                                             f"the CPU forward ({self.threads['ort_ov_cpu']} ORT thread)") if self.overlap else None,
                     parallel=st['parallel'], sequential=st['sequential'], wasted=st['wasted'], mismatch=st['mismatch'],
                     forward_s=med(st['fwd_s']), masks_s=med(st['masks_s']), wait_s=med(st['wait_s']),
@@ -734,6 +741,9 @@ class Pipeline:
         if was == 'metal':
             import torch
             torch.mps.empty_cache()
+        elif was == 'cuda':
+            import torch
+            torch.cuda.empty_cache()
         self.rt['counter'] = 'pending' if self.counter_on else 'off'
         self.rt['device'] = f'{self.device_sel} (counter not loaded yet)'
         S.log(f'counter dropped ({was}); next update loads it on {self.device_sel}')
@@ -868,7 +878,7 @@ class Pipeline:
         sp = self._spec_start(bgr) if (self.overlap and counter and self._last_comps) else None
         tm = {}
         try:
-            if sp is not None and self.lc.load_report.get('device') != 'metal':
+            if sp is not None and self.lc.load_report.get('device') not in ('metal', 'cuda'):
                 masker = self._ov_cpu_masker(mask_id)       # beside the CPU forward: the 1-thread copy keeps the thread budget
             tm0 = time.perf_counter()
             inst, trf = masker(bgr)

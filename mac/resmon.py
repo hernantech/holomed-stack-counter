@@ -28,6 +28,8 @@ _IOREG = re.compile(r'"(Device Utilization %|Renderer Utilization %|Tiler Utiliz
 
 
 def _n_perf_cores():
+    if sys.platform.startswith('linux'):
+        return None                                   # no P / E split to read (and Linux's sysctl only prints an error)
     try:
         return int(subprocess.check_output(['sysctl', '-n', 'hw.perflevel0.logicalcpu'], text=True))
     except Exception:

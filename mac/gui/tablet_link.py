@@ -86,6 +86,8 @@ def add_args(ap):
     ap.add_argument('--tablet-res', default='1080p', choices=list(RES), help='video size sent to the tablet')
     ap.add_argument('--tablet-codec', default='h264', choices=list(CODECS), help='video codec sent to the tablet')
     ap.add_argument('--tablet-bitrate', default='4M', help='video bitrate when the link encodes (VideoToolbox / NVENC / x264)')
+    ap.add_argument('--tablet-folder', default=None, metavar='DIR',
+                    help='TLS certificate and paired tablets (0700; default <data root>/out/tablet_link)')
     ap.add_argument('--tablet-video', default='passthrough', choices=('passthrough', 'encode'),
                     help="camera video to the tablet: the camera's own stream (4K HEVC, no encode, same camera session) or the "
                          "pipeline's 1080p frames encoded here; files always use encode")
