@@ -68,11 +68,25 @@ def _cam_auth():
 RTSP_PATH = _cam_auth() + '127.0.0.1:{port}/media/live/1/1'
 _ADDED = []      # (ip, port) forwards this process added -> cancelled at exit
 _TUN_LOCK = threading.Lock()
+URL_OVERRIDE = {}   # cam -> the url to read instead of the camera: the relay (pipeline.set_relay) or --camera-url
+
+
+def cam_rtsp_url(cam, stream='/media/live/1/1'):
+    """The camera itself through the GUI's forward, login included (never log it): the main stream, or the 704x576
+    sub-stream '/media/live/1/2'. What the relay pulls from."""
+    return 'rtsp://' + _cam_auth() + f'127.0.0.1:{CAMS[cam][1]}' + stream
 
 
 def rtsp_url(cam):
-    """The camera's RTSP url through the GUI's forward (carries the login: never log it)."""
-    return 'rtsp://' + RTSP_PATH.format(port=CAMS[cam][1])
+    """What this process reads for `cam`: URL_OVERRIDE[cam] (the relay, or --camera-url cam=rtsp://...), else
+    $HOLOMED_CAM_URL_<CAM> (another process reading through this app's relay), else the camera through the forward."""
+    url = URL_OVERRIDE.get(cam) or os.environ.get(f'HOLOMED_CAM_URL_{cam.upper()}', '').strip()
+    return url or cam_rtsp_url(cam)
+
+
+def reads_camera_directly(cam):
+    """False when `cam` is read through a relay or an override (the tunnel forward is then someone else's business)."""
+    return not (URL_OVERRIDE.get(cam) or os.environ.get(f'HOLOMED_CAM_URL_{cam.upper()}', '').strip())
 
 
 def probe_stream(url, timeout=20):
@@ -329,8 +343,8 @@ class FfmpegSource(_Base):
                 if len(pts) > 4096:
                     del pts[next(iter(pts))]
                 continue
-            if not s or s[0].isspace() or s.startswith(_INFO_NOISE):
-                continue
+            if not s or s[0].isspace() or s.startswith(_INFO_NOISE) or 'Parsed_showinfo' in s or s.startswith(('frame=', 'video:')) or 'Lsize=' in s:
+                continue                                              # showinfo's second line per frame, the end summary, banners
             if any(k in s for k in _DECODE_ERR):
                 if self.proc_seq == 0:
                     continue                                          # the join: undecodable until the first keyframe, expected
@@ -368,7 +382,8 @@ class FfmpegSource(_Base):
             restarting = self._restart_t0 is not None
             self.status, self.error = 'restarting' if restarting else 'connecting', None
             try:
-                ensure_tunnel(self.cam)
+                if reads_camera_directly(self.cam):               # through a relay: the relay (this app's or another's) owns the forward
+                    ensure_tunnel(self.cam)
             except Exception as e:
                 self.status, self.error = 'tunnel down', str(e)
                 log(f'{self.label}: {e}')

@@ -23,6 +23,12 @@ w="$w$(find "$APP/Contents/Resources/app" \( -path '*/colsr/weights' -o -path '*
 c="$(find "$APP" \( -name __pycache__ -o -name '*.pyc' \) | head -3)"
 [ -z "$c" ] || fail "byte-code caches inside the bundle: $c"
 
+echo "== bundled relay (mediamtx)"
+[ -x "$APP/Contents/Resources/bin/mediamtx" ] || fail "Contents/Resources/bin/mediamtx missing"
+[ -f "$APP/Contents/Resources/licenses/mediamtx-LICENSE" ] || fail "mediamtx LICENSE missing"
+v="$("$APP/Contents/Resources/bin/mediamtx" --version 2>&1)" || fail "mediamtx does not run: $v"
+echo "mediamtx $v"
+
 echo "== selftest (offscreen, empty data root)"
 touch "$ROOT/.before"
 sleep 1
