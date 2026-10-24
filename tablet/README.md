@@ -6,7 +6,7 @@ The stack counter's live view on a tablet, as a Qt 6.11 / QML app with a C++ cor
 **Status (2026-10-23):**
 - **Offload works on this Mac, end to end:** the Mac app's tablet link (`mac/gui/tablet_link.py`), plus the app's desktop build rendering offscreen.
 - **The iPad and Android builds** need the one-time setup below.
-- **On-device counting** is a spike: `tablet/export/`.
+- **On-device counting is dropped:** the tablet only shows and controls the compute (the Mac or the Jetson). The Core ML spike in `tablet/export/` is kept as research.
 
 ## Run it (offload over Wi-Fi)
 

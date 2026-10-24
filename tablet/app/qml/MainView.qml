@@ -213,17 +213,6 @@ Item {
                             width: connectPage.availableWidth
                             spacing: 14
                             Item { Layout.preferredHeight: 4 }
-                            Heading { text: "Where the counting runs" }
-                            Pane {
-                                padding: 3
-                                background: Rectangle { color: Theme.surface; radius: 10; border.color: Theme.line }
-                                contentItem: RowLayout {
-                                    spacing: 2
-                                    Seg { objectName: "modeServer"; text: "Server" }
-                                    Seg { objectName: "modeLocal"; text: "This tablet" }
-                                }
-                            }
-                            Text { text: backend.ui.modeNote; visible: backend.ui.modeNote; color: "#e0a84a"; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
                             Heading { text: "Recent servers" }
                             Select { objectName: "serverSelect"; model: backend.serversModel; displayText: "Pick a server"; Layout.fillWidth: true }
                             Heading { text: "Server" }

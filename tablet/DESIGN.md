@@ -4,12 +4,13 @@ Status: draft, 2026-10-23, branch `feature/tablet`. The app is sideloaded during
 
 ## What it is
 
-The stack counter's live view runs as an app on an iPad and an Android tablet. There are two processing modes:
+The stack counter's live view runs as an app on an iPad and an Android tablet. **The tablet only shows and controls the
+compute**: the counting runs on a server, the Mac app (`mac/gui`) or the Jetson AGX Orin, over Wi-Fi, Tailscale or USB. The
+tablet shows the video and the labels (stack outlines, counts, points, density) and sends the controls (Run / Pause / Off,
+layers, counter / mask / device selection, recording, camera).
 
-| mode | where the models run | the tablet does |
-|---|---|---|
-| **Offload** | a server: the Mac app (`mac/gui`) or the Jetson AGX Orin. The link is Wi-Fi or USB. | Shows the video and the labels: stack outlines, counts, points, density. Sends controls (Run / Pause / Off, layers, counter and mask selection, recording). |
-| **On-device** | the tablet itself | Pulls the camera and runs the masks and the counter. The same view and controls as offload. |
+On-device counting was **dropped** (Alex, 2026-10-23). The Core ML spike in `tablet/export/` stays as research: every model
+converts to fp32 Core ML at parity on the Mac GPU, and the Mac app is testing the Core ML heads.
 
 **Constraints:**
 - **Light.** Video is decoded in hardware (VideoToolbox / MediaCodec) and drawn on the GPU (Metal / Vulkan / GLES through Qt's RHI). Overlays are drawn on the GPU by Qt Quick.
@@ -164,7 +165,7 @@ There's no mDNS discovery in v1: hosts are entered by hand and saved. Bonjour/NS
 - Head points: small `Rectangle`s, under about 100 of them.
 - Density: the 32x32 grid becomes a colour-mapped `QImage` in C++, shown by an `Image` (`image://density/<n>`) scaled on the GPU.
 
-## On-device mode
+## On-device mode (dropped 2026-10-23; kept for the record)
 
 **Source.** The site camera over RTSP, through a small C++ RTSP client in `core/`.
 - RTP over TCP interleaved, with H.265 (RFC 7798) and H.264 (RFC 6184) depacketizing.
@@ -216,9 +217,9 @@ It runs first on the Mac (Core ML on the M1 Max GPU), then on the device from bu
 | 0 | toolchains, signing, an empty app on both tablets | it launches on the iPad and the Android tablet |
 | 1 | offload over Wi-Fi with the Mac server (test clip, no camera) | live 1080p video + labels + controls on both tablets; tablet CPU / energy measured |
 | 2 | USB links (adb reverse; usbmux; Jetson USB network) | same as 1 over a cable |
-| 3 | on-device spike (Core ML fp32 export + parity on the Mac GPU, then the iPad) | `tablet/export/REPORT.md` |
-| 4 | on-device pipeline in C++ + RTSP client + runtimes | parity bar passes on the device; time per update and memory measured |
-| 5 | Jetson server | the same link from the Orin (NVENC) |
+| 3 | ~~on-device spike~~ done as research (`tablet/export/REPORT.md`); on-device counting dropped | |
+| 4 | multi-camera: per-camera 4K counting on the host, focus tile in 4K passthrough, sub-stream preview tiles | see *Multi-camera* |
+| 5 | Jetson server: `tablet/jetson/tablet_feed.py` wraps the pool v1 `live_feed.py` | the same link from the Orin |
 
 ## Needed from people
 

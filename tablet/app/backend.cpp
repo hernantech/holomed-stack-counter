@@ -80,7 +80,6 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("videoNote"), QStringLiteral("Not connected"));
     m_ui->insert(QStringLiteral("fingerprint"), QString());
     m_ui->insert(QStringLiteral("pairedNote"), QString());
-    m_ui->insert(QStringLiteral("modeNote"), QString());
     m_ui->insert(QStringLiteral("serverName"), QString());
     m_ui->insert(QStringLiteral("zoomed"), false);
     m_ui->insert(QStringLiteral("zoomText"), QStringLiteral("1×"));
@@ -241,17 +240,6 @@ void Backend::bind(QObject *root)
         toast(QStringLiteral("Forgot the pairing with %1. Enter a new code to pair again.").arg(m_host));
         setUi(QStringLiteral("pairedNote"), QString());
     });
-    on("modeServer", SIGNAL(clicked()), [this] {
-        setUi(QStringLiteral("modeNote"), QString());
-        if (QObject *o = m_controls.value(QStringLiteral("modeServer")))
-            o->setProperty("active", true);
-        if (QObject *o = m_controls.value(QStringLiteral("modeLocal")))
-            o->setProperty("active", false);
-    });
-    on("modeLocal", SIGNAL(clicked()), [this] {
-        setUi(QStringLiteral("modeNote"), QStringLiteral("Counting on this tablet is not available yet: the models are being "
-                                                         "converted and checked for parity first (tablet/export). Use a server."));
-    });
     on("tgBackground", SIGNAL(toggled()), [this] {
         m_background = checked("tgBackground");
         m_settings.setValue(QStringLiteral("app/background"), m_background);
@@ -267,8 +255,6 @@ void Backend::bind(QObject *root)
             m_settings.setValue(QStringLiteral("ui/tab"), o->property("currentIndex").toInt());
         }, this), SLOT(fire()));
     }
-    if (QObject *o = m_controls.value(QStringLiteral("modeServer")))
-        o->setProperty("active", true);
     if (QObject *o = m_controls.value(QStringLiteral("hostField")))
         o->setProperty("text", m_host);
     if (QObject *o = m_controls.value(QStringLiteral("portField")))
