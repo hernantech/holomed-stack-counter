@@ -12,6 +12,7 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QQmlPropertyMap>
+#include <QQuickItem>
 #include <QTimer>
 
 namespace {
@@ -81,6 +82,8 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("pairedNote"), QString());
     m_ui->insert(QStringLiteral("modeNote"), QString());
     m_ui->insert(QStringLiteral("serverName"), QString());
+    m_ui->insert(QStringLiteral("zoomed"), false);
+    m_ui->insert(QStringLiteral("zoomText"), QStringLiteral("1×"));
     for (const char *k : {"ovX", "ovY", "ovW", "ovH"})
         m_ui->insert(QLatin1String(k), 0.0);
 
@@ -188,6 +191,20 @@ void Backend::bind(QObject *root)
         connect(m_video, &VideoItem::videoRectChanged, this, &Backend::onVideoRect);
         onVideoRect();
     }
+
+    m_zoomRoot = m_controls.value(QStringLiteral("zoomRoot"));
+    if (m_zoomRoot) {
+        for (const char *sig : {SIGNAL(scaleChanged()), SIGNAL(xChanged()), SIGNAL(yChanged())})
+            QObject::connect(m_zoomRoot, sig, new Relay([this] { clampZoom(); }, this), SLOT(fire()));
+    }
+    if (QObject *pinch = m_controls.value(QStringLiteral("pinch")))         // a pinch ended: crisp labels at the new zoom
+        QObject::connect(pinch, SIGNAL(activeChanged()), new Relay([this, pinch] {
+            if (!pinch->property("active").toBool() && m_zoomRoot)
+                m_overlay->setZoom(m_zoomRoot->property("scale").toDouble());
+        }, this), SLOT(fire()));
+    if (QObject *tap = m_controls.value(QStringLiteral("zoomTap")))
+        QObject::connect(tap, SIGNAL(doubleTapped(QEventPoint,Qt::MouseButton)), new Relay([this] { resetZoom(); }, this), SLOT(fire()));
+    on("btnZoomReset", SIGNAL(clicked()), [this] { resetZoom(); });
 
     on("pwRun", SIGNAL(clicked()), [this] { command(QStringLiteral("power"), {{QStringLiteral("state"), QStringLiteral("running")}}); });
     on("pwPause", SIGNAL(clicked()), [this] { command(QStringLiteral("power"), {{QStringLiteral("state"), QStringLiteral("paused")}}); });
@@ -550,6 +567,40 @@ void Backend::updateKeepAlive()
 {
     const bool want = m_background && m_wantConnected;
     platform::backgroundKeepAlive(want, m_keepText.isEmpty() ? QStringLiteral("Connected to ") + m_host : m_keepText);
+}
+
+void Backend::clampZoom()
+{
+    auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data());
+    if (!z || !z->parentItem() || m_clamping)
+        return;
+    m_clamping = true;
+    const qreal s = z->scale();
+    if (s <= 1.001) {                                    // not zoomed: back in place
+        z->setPosition(QPointF(0, 0));
+    } else {                                             // zoomed: the picture always covers the viewport
+        const QRectF r = z->mapRectToItem(z->parentItem(), QRectF(0, 0, z->width(), z->height()));
+        const QSizeF vp = z->parentItem()->size();
+        qreal dx = 0, dy = 0;
+        if (r.left() > 0) dx = -r.left();
+        if (r.right() < vp.width()) dx = vp.width() - r.right();
+        if (r.top() > 0) dy = -r.top();
+        if (r.bottom() < vp.height()) dy = vp.height() - r.bottom();
+        if (dx || dy)
+            z->setPosition(z->position() + QPointF(dx, dy));
+    }
+    m_clamping = false;
+    setUi(QStringLiteral("zoomed"), s > 1.01);
+    setUi(QStringLiteral("zoomText"), QStringLiteral("%1× · reset").arg(s, 0, 'f', 1));
+}
+
+void Backend::resetZoom()
+{
+    if (auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data())) {
+        z->setScale(1.0);
+        z->setPosition(QPointF(0, 0));
+    }
+    m_overlay->setZoom(1.0);
 }
 
 void Backend::rememberServer()

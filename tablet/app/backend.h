@@ -84,6 +84,8 @@ private:
     void rememberServer();
     void refreshServers();
     void pickServer(int i);
+    void clampZoom();
+    void resetZoom();
     void applyState(const QJsonObject &st);
     void setUi(const QString &k, const QVariant &v);
     void toast(const QString &text, const char *tint = nullptr);
@@ -97,6 +99,8 @@ private:
     std::unique_ptr<VideoDecoder> m_dec;
     FrameSlot m_slot;
     QPointer<VideoItem> m_video;
+    QPointer<QObject> m_zoomRoot;
+    bool m_clamping = false;
     QQmlPropertyMap *m_ui;
     Overlay *m_overlay;
     RowsModel *m_stacks, *m_linkRows, *m_serverRows, *m_servers;

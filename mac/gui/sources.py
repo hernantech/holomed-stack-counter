@@ -288,7 +288,13 @@ class FfmpegSource(_Base):
                 self.nominal_fps = info['fps']
             log(f"{self.label}: {info.get('codec_name')} {info.get('width')}x{info.get('height')} {info.get('fps')} fps")
 
-    def _cmd(self):
+    # passthrough: an object with restart(seq0) and chunk(bytes) (tablet_link.Relay) that gets the camera's own compressed
+    # stream (-c copy, Annex-B with access-unit delimiters and parameter sets on keyframes) from the same ffmpeg, so the
+    # tablet can show the full 4K without a second camera session. AU k of a process decodes to the frame with seq seq0 + k.
+    passthrough = None
+    passthrough_codec = 'hevc'                            # both site cameras' main streams (ONVIF says H264; it is HEVC)
+
+    def _cmd(self, pt_fd=None):
         cmd = [FFMPEG, '-hide_banner', '-loglevel', 'warning', '-nostdin', '-rtsp_transport', 'tcp', '-hwaccel', 'videotoolbox']
         if self.hw_scale:
             cmd += ['-hwaccel_output_format', 'videotoolbox_vld']    # decoded frames stay on the GPU for scale_vt
@@ -299,10 +305,27 @@ class FfmpegSource(_Base):
             self.raw_parts.append(dict(part=part, file=path, wall=round(time.time(), 3), seq0=self.seq, proc=self.proc_n))
             tag = ['-tag:v', 'hvc1'] if self.stream.get('codec_name') == 'hevc' else []      # so QuickTime plays it
             cmd += ['-map', '0:v:0', '-an', '-sn', '-dn', '-c:v', 'copy', *tag, '-f', 'mp4', '-movflags', FRAG_MP4, '-y', path]
+        if pt_fd is not None:
+            c = self.stream.get('codec_name') or self.passthrough_codec
+            self.passthrough_codec = c
+            cmd += ['-map', '0:v:0', '-an', '-sn', '-dn', '-c:v', 'copy', '-bsf:v', f'{c}_mp4toannexb,dump_extra=freq=keyframe,{c}_metadata=aud=insert',
+                    '-f', c, f'pipe:{pt_fd}']
         vf = f'scale_vt=w={W}:h={H},hwdownload,format=nv12' if self.hw_scale else f'scale={W}:{H}:flags=area'
         cmd += ['-map', '0:v:0', '-an', '-sn', '-vf', vf, '-pix_fmt', 'bgr24', '-fps_mode', 'passthrough',
                 '-filter_threads', '2', '-f', 'rawvideo', '-']
         return cmd
+
+    @staticmethod
+    def _pump_passthrough(pt, fd):
+        try:
+            with os.fdopen(fd, 'rb', buffering=0) as f:
+                while True:
+                    b = f.read(1 << 16)
+                    if not b:
+                        break
+                    pt.chunk(b)
+        except Exception as e:
+            log(f'passthrough reader ended: {e!r}')
 
     def _drain_err(self, proc):
         for line in iter(proc.stderr.readline, b''):
@@ -354,7 +377,15 @@ class FfmpegSource(_Base):
             self.proc_seq, self.decode_errors = 0, 0
             if self.proc_n > 1 and self._restart_t0 is None:
                 self.restarts += 1
-            self.proc = proc = subprocess.Popen(self._cmd(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+            pt, pt_r, pt_w = self.passthrough, None, None
+            if pt is not None:
+                pt_r, pt_w = os.pipe()
+            self.proc = proc = subprocess.Popen(self._cmd(pt_w), stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+                                                pass_fds=(pt_w,) if pt_w is not None else ())
+            if pt_w is not None:
+                os.close(pt_w)
+                pt.restart(self.seq + 1)                       # this process's first frame gets seq + 1
+                threading.Thread(target=self._pump_passthrough, args=(pt, pt_r), daemon=True).start()
             threading.Thread(target=self._drain_err, args=(proc,), daemon=True).start()
             t_start, got = time.monotonic(), 0
             # watchdog: a stalled RTSP read blocks readinto forever, so end ffmpeg from the side. With decode errors (a broken

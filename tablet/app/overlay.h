@@ -54,6 +54,7 @@ public:
     void setLabels(const QJsonObject &rec);
     void setOptions(const OverlayOptions &o);
     void setView(const QRectF &videoRect, QSize frame);
+    void setZoom(double z);                              // labels keep their on-screen size when the view is zoomed
     void clear();
     quint32 labelsSeq() const { return m_seq; }
 
@@ -67,5 +68,6 @@ private:
     QRectF m_view;
     QSize m_frame{1920, 1080};
     quint32 m_seq = 0;
+    double m_zoom = 1.0;
     quint64 m_gen = 0;
 };

@@ -168,6 +168,15 @@ void Overlay::setView(const QRectF &videoRect, QSize frame)
     rebuild();
 }
 
+void Overlay::setZoom(double z)
+{
+    z = std::clamp(z, 1.0, 16.0);
+    if (std::abs(z - m_zoom) < 1e-3)
+        return;
+    m_zoom = z;
+    rebuild();
+}
+
 void Overlay::clear()
 {
     m_rec = {};
@@ -187,6 +196,7 @@ void Overlay::rebuild()
     }
     const double W = m_frame.width(), H = m_frame.height();
     const double s = m_view.width() / W, sy = m_view.height() / H;
+    const double iz = 1.0 / m_zoom;                      // on-screen sizes stay constant when zoomed
     auto toView = [&](double x, double y) { return QPointF(x * s, y * sy); };    // overlay-local (the item sits on videoRect)
     auto polys = [&](const QJsonArray &arr) {
         QList<QPolygonF> out;
@@ -213,7 +223,7 @@ void Overlay::rebuild()
         for (const auto &v : inst) {
             const QJsonObject d = v.toObject();
             const int cid = d.value(QStringLiteral("class_id")).toInt();
-            shapes.at(kPalette[((cid % 8) + 8) % 8], std::max(1.0, 2 * s)) += polys(d.value(QStringLiteral("polys")).toArray());
+            shapes.at(kPalette[((cid % 8) + 8) % 8], std::max(1.0, 2 * s) * iz) += polys(d.value(QStringLiteral("polys")).toArray());
         }
     if (m_opt.boxes)
         for (const auto &v : stacks) {
@@ -223,7 +233,7 @@ void Overlay::rebuild()
                 const bool hi = a.at(4).toDouble() > kRingT;
                 const QRectF r(toView(a.at(0).toDouble(), a.at(1).toDouble()), toView(a.at(2).toDouble(), a.at(3).toDouble()));
                 QPolygonF poly{r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft(), r.topLeft()};
-                shapes.at(hi ? kBoxHi : kBoxLo, hi ? std::max(1.0, 2 * s) : std::max(0.75, s)).append(poly);
+                shapes.at(hi ? kBoxHi : kBoxLo, (hi ? std::max(1.0, 2 * s) : std::max(0.75, s)) * iz).append(poly);
             }
         }
     for (const auto &v : stacks) {                         // the stack outlines, on top of the other shapes
@@ -231,7 +241,7 @@ void Overlay::rebuild()
         const bool skipped = x.value(QStringLiteral("skipped")).toBool();
         const bool occ = x.value(QStringLiteral("occluded")).toBool();
         const QColor c = skipped ? kStackSkip : occ ? kStackOcc : kStackOk;
-        shapes.at(c, skipped ? std::max(1.0, s) : std::max(1.5, 3 * s)) += polys(x.value(QStringLiteral("polys")).toArray());
+        shapes.at(c, (skipped ? std::max(1.0, s) : std::max(1.5, 3 * s)) * iz) += polys(x.value(QStringLiteral("polys")).toArray());
     }
     m_shapes->setRows(shapes.rows());
 
@@ -253,13 +263,13 @@ void Overlay::rebuild()
         std::sort(pts.begin(), pts.end(), [](const P &a, const P &b) { return a.p < b.p; });
         for (const P &p : pts) {
             const QPointF c = toView(p.x, p.y);
-            const double r = std::max(2.0, (3 + 8 * p.p) * s);
+            const double r = std::max(2.0, (3 + 8 * p.p) * s) * iz;
             const QColor col = p.quinn ? kQuinn : kQuentin;
             const bool filled = p.slot == 0;                // a CoLSR query: filled; a recovery slot: hollow
             dots.append({{QStringLiteral("x"), c.x() - r}, {QStringLiteral("y"), c.y() - r}, {QStringLiteral("d"), 2 * r}, {QStringLiteral("r"), r},
                          {QStringLiteral("fill"), filled ? col : QColor(Qt::transparent)},
                          {QStringLiteral("border"), filled ? QColor(Qt::black) : col},
-                         {QStringLiteral("borderWidth"), filled ? 1.0 : 2.0}});
+                         {QStringLiteral("borderWidth"), (filled ? 1.0 : 2.0) * iz}});
         }
     }
     m_dots->setRows(dots);
@@ -289,15 +299,17 @@ void Overlay::rebuild()
     QList<QVariantMap> tags;
     QList<QPointF> countAt;                                  // normalised top-lefts of the count tags
     const double vw = m_view.width(), vh = m_view.height();
+    const double m4 = 4 * iz;
     auto place = [&](double nx, double ny, double w, double h, double gap) {
-        const double x = std::clamp(nx * vw, 4.0, std::max(4.0, vw - w - 4));
-        const double y = std::clamp(ny * vh - h - gap, 4.0, std::max(4.0, vh - h - 4));
+        const double x = std::clamp(nx * vw, m4, std::max(m4, vw - w - m4));
+        const double y = std::clamp(ny * vh - h - gap * iz, m4, std::max(m4, vh - h - m4));
         return QPointF(x, y);
     };
     QFont big = QGuiApplication::font(), small = QGuiApplication::font();
     big.setPixelSize(17);
     big.setWeight(QFont::DemiBold);
     small.setPixelSize(11);
+    const double bigPx = 17 * iz, smallPx = 11 * iz;
     const QFontMetricsF fmBig(big), fmSmall(small);
     if (counter)
         for (const auto &v : stacks) {
@@ -309,14 +321,14 @@ void Overlay::rebuild()
                 continue;
             const QJsonValue shown = x.value(QStringLiteral("shown"));
             const QString text = shown.isDouble() ? QString::number(shown.toInt()) : QStringLiteral("?");
-            const double padX = 11, h = fmBig.height() + 8, w = fmBig.horizontalAdvance(text) + 2 * padX;
+            const double padX = 11 * iz, h = (fmBig.height() + 8) * iz, w = fmBig.horizontalAdvance(text) * iz + 2 * padX;
             const QPointF at = place(bb.x() / W, bb.y() / H, w, h, 6);
             countAt.append(QPointF(bb.x() / W, bb.y() / H));
             tags.append({{QStringLiteral("x"), at.x()}, {QStringLiteral("y"), at.y()}, {QStringLiteral("w"), w}, {QStringLiteral("h"), h},
                          {QStringLiteral("text"), text}, {QStringLiteral("big"), true},
                          {QStringLiteral("color"), x.value(QStringLiteral("occluded")).toBool() ? kTagOcc : kTagOk},
-                         {QStringLiteral("textColor"), kTagText}, {QStringLiteral("bg"), kTagBg}, {QStringLiteral("fontSize"), 17},
-                         {QStringLiteral("padX"), padX}, {QStringLiteral("radius"), h / 2}, {QStringLiteral("bw"), 2.0},
+                         {QStringLiteral("textColor"), kTagText}, {QStringLiteral("bg"), kTagBg}, {QStringLiteral("fontSize"), bigPx},
+                         {QStringLiteral("padX"), padX}, {QStringLiteral("radius"), h / 2}, {QStringLiteral("bw"), 2.0 * iz},
                          {QStringLiteral("weight"), int(QFont::DemiBold)}});
         }
     if (m_opt.instances) {
@@ -333,14 +345,14 @@ void Overlay::rebuild()
             if (under)
                 continue;
             const QString text = d.value(QStringLiteral("name")).toString().replace(QLatin1Char('_'), QLatin1Char(' '));
-            const double padX = 6, h = fmSmall.height() + 4, w = fmSmall.horizontalAdvance(text) + 2 * padX;
+            const double padX = 6 * iz, h = (fmSmall.height() + 4) * iz, w = fmSmall.horizontalAdvance(text) * iz + 2 * padX;
             const QPointF at = place(nx, ny, w, h, 3);
             QColor bg = kTagBg;
             bg.setAlphaF(0.58);
             names.append({{QStringLiteral("x"), at.x()}, {QStringLiteral("y"), at.y()}, {QStringLiteral("w"), w}, {QStringLiteral("h"), h},
                           {QStringLiteral("text"), text}, {QStringLiteral("big"), false}, {QStringLiteral("color"), QColor(Qt::transparent)},
-                          {QStringLiteral("textColor"), kTagInst}, {QStringLiteral("bg"), bg}, {QStringLiteral("fontSize"), 11},
-                          {QStringLiteral("padX"), padX}, {QStringLiteral("radius"), 3.0}, {QStringLiteral("bw"), 0.0},
+                          {QStringLiteral("textColor"), kTagInst}, {QStringLiteral("bg"), bg}, {QStringLiteral("fontSize"), smallPx},
+                          {QStringLiteral("padX"), padX}, {QStringLiteral("radius"), 3.0 * iz}, {QStringLiteral("bw"), 0.0},
                           {QStringLiteral("weight"), int(QFont::Normal)}});
         }
         tags = names + tags;                                 // names under the count pills

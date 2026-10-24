@@ -56,13 +56,40 @@ Item {
             spacing: 18
 
             Rectangle {
+                id: viewport
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 color: "black"
                 radius: 8
                 clip: true
-                VideoItem { objectName: "video"; anchors.fill: parent }
-                Overlay { x: backend.ui.ovX; y: backend.ui.ovY; width: backend.ui.ovW; height: backend.ui.ovH }
+                // video + labels zoom and pan together; C++ keeps the picture covering the viewport and redraws the labels
+                // at a constant on-screen size when a pinch ends
+                Item {
+                    id: zoomRoot
+                    objectName: "zoomRoot"
+                    width: viewport.width
+                    height: viewport.height
+                    VideoItem { objectName: "video"; anchors.fill: parent }
+                    Overlay { x: backend.ui.ovX; y: backend.ui.ovY; width: backend.ui.ovW; height: backend.ui.ovH }
+                }
+                PinchHandler {
+                    objectName: "pinch"
+                    target: zoomRoot
+                    rotationAxis.enabled: false
+                    scaleAxis.minimum: 1
+                    scaleAxis.maximum: 8
+                }
+                DragHandler { objectName: "pan"; target: zoomRoot; enabled: backend.ui.zoomed }
+                WheelHandler { target: zoomRoot; property: "scale" }
+                TapHandler { objectName: "zoomTap" }
+                Chip {
+                    objectName: "btnZoomReset"
+                    visible: backend.ui.zoomed
+                    text: backend.ui.zoomText
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 12
+                }
                 Text {
                     visible: backend.ui.noVideo
                     anchors.centerIn: parent

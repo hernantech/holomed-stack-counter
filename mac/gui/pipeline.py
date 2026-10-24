@@ -238,7 +238,7 @@ class Pipeline:
         if getattr(a, 'tablet', None):
             self.link = TL.TabletLink(self, port=a.tablet, host=a.tablet_host, res=a.tablet_res, codec=a.tablet_codec,
                                       bitrate=a.tablet_bitrate, folder=os.path.join(macshim.OUT, 'tablet_link'), ffmpeg=S.FFMPEG,
-                                      log=S.log, jsonable=clean).start()
+                                      log=S.log, jsonable=clean, video=a.tablet_video).start()
         self.n_pub, self.t_pub0, self.upd_ms = 0, None, []      # run totals for the exit summary: frames shown, update times
         self.marks = []                     # [t_start, t_end | None, counter?] of each update, in resmon time (s since monitor start)
         self.mon = None
@@ -280,6 +280,8 @@ class Pipeline:
                 else:
                     raise ValueError(kind)
                 new.on_frame = self._on_frame                 # every decoded frame: the recorder and the tablet link (queue appends)
+                if self.link is not None:
+                    new.passthrough = self.link.relay_for(new)  # a camera's own 4K stream to the tablets (None: encode)
                 self.src = new.start()
             except Exception as e:
                 S.log(f'switch to {kind} {path or ""} failed: {e!r}')

@@ -85,7 +85,10 @@ def add_args(ap):
     ap.add_argument('--tablet-host', default='0.0.0.0', help='address to listen on (127.0.0.1 = USB via adb reverse only)')
     ap.add_argument('--tablet-res', default='1080p', choices=list(RES), help='video size sent to the tablet')
     ap.add_argument('--tablet-codec', default='h264', choices=list(CODECS), help='video codec sent to the tablet')
-    ap.add_argument('--tablet-bitrate', default='4M', help='video bitrate sent to the tablet (VideoToolbox)')
+    ap.add_argument('--tablet-bitrate', default='4M', help='video bitrate when the link encodes (VideoToolbox / NVENC / x264)')
+    ap.add_argument('--tablet-video', default='passthrough', choices=('passthrough', 'encode'),
+                    help="camera video to the tablet: the camera's own stream (4K HEVC, no encode, same camera session) or the "
+                         "pipeline's 1080p frames encoded here; files always use encode")
 
 
 def _iso():
@@ -232,6 +235,93 @@ def jbytes(d):
     return json.dumps(d, allow_nan=False, separators=(',', ':')).encode()
 
 
+# ---------------------------------------------------------------------- Annex-B access units
+class AUSplitter:
+    """An Annex-B byte stream with access-unit delimiters -> one callback per complete access unit. An AU is complete when the
+    next one's delimiter arrives, so the output runs one frame behind."""
+
+    def __init__(self, codec, on_au):
+        self.aud, self.on_au = CODECS[codec]['aud'], on_au
+        self.reset()
+
+    def reset(self):
+        self.buf, self.scan = bytearray(), 0
+
+    def feed(self, chunk):
+        buf, aud, n = self.buf, self.aud, len(self.aud)
+        buf += chunk
+        while True:
+            i = buf.find(aud, max(self.scan, 1))         # the next delimiter after the one at the start of buf
+            if i < 0:
+                self.scan = max(1, len(buf) - n)
+                return
+            cut = i - 1 if buf[i - 1] == 0 else i         # include a 4-byte start code's leading zero
+            if cut > 0:
+                self.on_au(bytes(buf[:cut]))
+            del buf[:cut]
+            self.scan = n + 1
+
+    def flush(self):
+        if self.buf:
+            self.on_au(bytes(self.buf))
+        self.reset()
+
+
+def has_key(codec, au):
+    """Is there an IDR / IRAP NAL unit in this access unit?"""
+    is_key, i = CODECS[codec]['key'], 0
+    while True:
+        i = au.find(b'\x00\x00\x01', i)
+        if i < 0 or i + 3 >= len(au):
+            return False
+        if is_key(au[i + 3]):
+            return True
+        i += 3
+
+
+class Relay:
+    """The camera's own stream for the tablets (sources.FfmpegSource.passthrough): the source's ffmpeg copies it (-c copy) into
+    a pipe; this splits it into access units and tags each with the seq of the frame it decodes to (AU k of a process -> seq0 + k).
+    No decode, no encode, no second camera session."""
+
+    GOP_MAX = 200                                    # AUs kept since the last keyframe (the cameras key every 80 frames)
+
+    def __init__(self, codec, on_au):
+        self.codec, self.on_au = codec, on_au
+        self.split = AUSplitter(codec, self._au)
+        self.seq0, self.k, self.aus, self.keys = 0, 0, 0, 0
+        self.gop, self.gop_lock = [], threading.Lock()   # the AUs since the last keyframe: a joining tablet starts at once
+
+    def restart(self, seq0):
+        self.split.reset()
+        self.seq0, self.k = seq0, 0
+        with self.gop_lock:
+            self.gop = []
+
+    def since_key(self):
+        with self.gop_lock:
+            return list(self.gop)
+
+    def chunk(self, b):
+        self.split.feed(b)
+
+    def _au(self, au):
+        key = has_key(self.codec, au)
+        seq = self.seq0 + self.k
+        self.k += 1
+        self.aus += 1
+        self.keys += key
+        item = (seq, int(time.monotonic() * 1e6), key, au)
+        with self.gop_lock:
+            if key:
+                self.gop = []
+            if self.gop or key:
+                self.gop.append(item)
+                if len(self.gop) > self.GOP_MAX:
+                    self.gop = []
+        self.on_au(*item)
+
+
 # ---------------------------------------------------------------------- encoder
 class Encoder:
     """BGR frames -> VideoToolbox -> Annex-B access units, each with the seq / pts of the frame it came from. One AU per input
@@ -293,42 +383,20 @@ class Encoder:
                 pass
 
     def _read(self):
-        buf, scan = bytearray(), 0
-        aud, n = self.aud, len(self.aud)
+        split = AUSplitter(self.codec, self._emit)
         while True:
             chunk = self.p.stdout.read(65536)
             if not chunk:
                 break
-            buf += chunk
-            while True:
-                # the next delimiter after the one at the start of buf: everything before it is one complete AU
-                i = buf.find(aud, max(scan, 1))
-                if i < 0:
-                    scan = max(1, len(buf) - n)
-                    break
-                cut = i - 1 if buf[i - 1] == 0 else i     # include the 4-byte start code's leading zero
-                if cut > 0:
-                    self._emit(bytes(buf[:cut]))
-                del buf[:cut]
-                scan = n + 1
-        if buf and not self.stop_ev.is_set():
-            self._emit(bytes(buf))
+            split.feed(chunk)
+        if not self.stop_ev.is_set():
+            split.flush()
 
     def _emit(self, au):
-        key = self._has_key(au)
+        key = has_key(self.codec, au)
         seq, pts = self.pending.popleft() if self.pending else (-1, 0)
         self.aus_out += 1
         self.on_au(seq, pts, key, au)
-
-    def _has_key(self, au):
-        i = 0
-        while True:
-            i = au.find(b'\x00\x00\x01', i)
-            if i < 0 or i + 3 >= len(au):
-                return False
-            if self.is_key(au[i + 3]):
-                return True
-            i += 3
 
     def _drain(self):
         for line in iter(self.p.stderr.readline, b''):
@@ -362,7 +430,7 @@ class Client:
         self.need_key = True
         self.ctl = collections.deque()
         self.vid = collections.deque()
-        self.vid_max = 64
+        self.vid_max = 256                               # room for a cached GOP (passthrough start) plus live AUs
         self.lock = threading.Lock()
         self.wake_r, self.wake_w = socket.socketpair()
         self.wake_r.setblocking(False)
@@ -517,8 +585,10 @@ class TabletLink:
     are the two hooks: every decoded frame and every update."""
 
     def __init__(self, pl, port=8770, host='0.0.0.0', res='1080p', codec='h264', bitrate='4M', folder=None, ffmpeg=None,
-                 log=print, server_name=None, jsonable=None):
+                 log=print, server_name=None, jsonable=None, video='encode'):
         self.pl, self.port, self.host, self.log = pl, port, host, log
+        self.video_mode = video                          # 'passthrough' (a camera's own stream) or 'encode'
+        self.relay, self.relay_src = None, None
         self.jsonable = jsonable or (lambda o: o)
         self.w, self.h = RES[res]
         self.codec, self.bitrate = codec, bitrate
@@ -589,10 +659,15 @@ class TabletLink:
         c.start()
 
     # ---- clients
+    def video_info(self):
+        if self._relaying():                         # the camera's stream: its own size and colours (BT.709 video range)
+            st = getattr(self.relay_src, 'stream', None) or {}
+            return dict(codec=self.relay.codec, w=st.get('width') or 3840, h=st.get('height') or 2160, matrix='bt709',
+                        range='limited', passthrough=True)
+        return dict(codec=self.codec, w=self.w, h=self.h, matrix=COLOR['matrix'], range=COLOR['range'], passthrough=False)
+
     def on_auth(self, c):
-        c.send_json(dict(t='welcome', v=PROTO, server=self.server_name,
-                         video=dict(codec=self.codec, w=self.w, h=self.h, matrix=COLOR['matrix'], range=COLOR['range']),
-                         frame=dict(w=1920, h=1080)))
+        c.send_json(dict(t='welcome', v=PROTO, server=self.server_name, video=self.video_info(), frame=dict(w=1920, h=1080)))
         st = self._state()
         if st is not None:
             c.send_json(dict(t='state', **st))
@@ -601,6 +676,7 @@ class TabletLink:
                 c.send_json(self._labels(self.last_r))
             except Exception as e:
                 self.log(f'tablet link: labels record failed: {e!r}'[:200])
+        self.start_video(c)
         self._encoder_need()
 
     def on_close(self, c, why):
@@ -616,6 +692,19 @@ class TabletLink:
             return [c for c in self.clients if c.device and not c.closed]
 
     # ---- video
+    def relay_for(self, src):
+        """A Relay for a camera source (set as src.passthrough before it starts), or None to encode instead."""
+        if self.video_mode != 'passthrough' or not hasattr(src, 'passthrough_codec'):
+            self.relay, self.relay_src = None, None
+            return None
+        self.relay, self.relay_src = Relay(src.passthrough_codec, self._on_au), src
+        self.log(f'tablet link: video = the camera\'s own {src.passthrough_codec} stream (passthrough)')
+        return self.relay
+
+    def _relaying(self):
+        src = getattr(self.pl, 'src', None)
+        return self.relay is not None and src is not None and src is self.relay_src
+
     def push(self, frame, t=None, src=None):
         """From the source's decoder thread, every frame: never blocks, costs nothing without a tablet."""
         enc = self.enc
@@ -624,8 +713,19 @@ class TabletLink:
         seq = getattr(src, 'seq', 0) if src is not None else 0
         enc.push(frame, seq, int((t if t is not None else time.monotonic()) * 1e6))
 
+    def start_video(self, c):
+        """A tablet wants video (joined, or back from the background): with passthrough, start it at the last keyframe now
+        instead of waiting for the camera's next one (up to 4 s)."""
+        if self._relaying() and c.want_video:
+            gop = self.relay.since_key()
+            with c.lock:
+                c.vid.clear()
+                c.need_key = True
+            for item in gop:
+                c.offer_video(*item)
+
     def _encoder_need(self):
-        want = any(c.want_video for c in self._authed()) and not self.stop_ev.is_set()
+        want = any(c.want_video for c in self._authed()) and not self.stop_ev.is_set() and not self._relaying()
         if want and (self.enc is None or not self.enc.alive()):
             self._start_encoder()
         elif not want and self.enc is not None:
@@ -711,7 +811,10 @@ class TabletLink:
 
     def status(self, public=False):
         enc = self.enc
-        d = dict(on=True, port=self.port, host=self.host, codec=self.codec, size=[self.w, self.h], bitrate=self.bitrate,
+        vi = self.video_info()
+        d = dict(on=True, port=self.port, host=self.host, codec=vi['codec'], size=[vi['w'], vi['h']], bitrate=self.bitrate,
+                 video_mode='passthrough' if vi['passthrough'] else 'encode',
+                 relay=dict(aus=self.relay.aus, keyframes=self.relay.keys) if self.relay is not None else None,
                  fingerprint=self.trust.fingerprint, paired=len(self.trust.devices), clients=[c.status() for c in self._authed()],
                  encoder=dict(on=enc is not None, fps=self.enc_fps, frames_in=enc.frames_in if enc else 0,
                               aus_out=enc.aus_out if enc else 0, dropped=enc.frames_dropped if enc else 0, error=self.enc_error))
@@ -762,6 +865,7 @@ class TabletLink:
                 c.need_key = True
                 self.log(f"tablet link: {(c.device or {}).get('name', 'tablet')} video {'on' if c.want_video else 'off'} "
                          f"at {time.strftime('%H:%M:%S')}")          # the tablet went to the background / came back
+                self.start_video(c)
                 self._encoder_need()
             elif op == 'state':
                 return dict(t='reply', id=cid, ok=True, state=self._state())
@@ -819,6 +923,106 @@ def _decode_check(ffmpeg, codec, path):
     except Exception:
         s = {}
     return s, r.stderr.strip()
+
+
+def selftest_passthrough(clip, seconds=4.0):
+    """Passthrough: a recorded camera file copied (-c copy, the same output options as FfmpegSource) through Relay and the link
+    to a probe: the tablet gets the camera's own stream, keyframe first, seq contiguous, and it decodes at full size."""
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix='tablet_link_pt_')
+    fails, logs = [], []
+
+    def check(cond, what):
+        print(('ok   ' if cond else 'FAIL ') + what)
+        if not cond:
+            fails.append(what)
+
+    class CamSrc:
+        seq, nominal_fps, passthrough_codec, stream = 0, 20.0, 'hevc', {}
+
+    class Stub:
+        src = CamSrc()
+
+        def state(self):
+            return dict(power=dict(state='running'))
+
+    stub = Stub()
+    port = 18770 + secrets.randbelow(500)
+    link = TabletLink(stub, port=port, host='127.0.0.1', folder=os.path.join(tmp, 'tablet'), log=logs.append,
+                      video='passthrough').start()
+    relay = link.relay_for(stub.src)
+    check(relay is not None and link.video_info()['passthrough'] and link.video_info()['codec'] == 'hevc', 'passthrough video info')
+    p = Probe('127.0.0.1', port)
+    p.send(dict(t='pair', code=link.trust.code, device='probe', name='selftest'))
+    kind, m = p.recv()
+    check(m.get('t') == 'paired', 'paired')
+    token = m.get('token')
+    kind, m = p.recv()
+    check(m.get('t') == 'welcome' and m['video']['codec'] == 'hevc' and m['video']['w'] == 3840, f"welcome {m.get('video')}")
+    ff = link.ffmpeg
+    src = subprocess.Popen([ff, '-hide_banner', '-loglevel', 'error', '-re', '-i', clip, '-map', '0:v:0', '-an', '-c:v', 'copy',
+                            '-bsf:v', 'hevc_mp4toannexb,dump_extra=freq=keyframe,hevc_metadata=aud=insert', '-f', 'hevc', 'pipe:1'],
+                           stdout=subprocess.PIPE, bufsize=0)
+    relay.restart(1)
+
+    def pump():
+        for b in iter(lambda: src.stdout.read(65536), b''):
+            relay.chunk(b)
+        relay.split.flush()
+
+    th = threading.Thread(target=pump, daemon=True)
+    th.start()
+    late = {}
+
+    def late_joiner():                                   # joins mid-GOP: must start at once from the cached keyframe
+        time.sleep(2.5)
+        try:
+            q = Probe('127.0.0.1', port)
+            q.send(dict(t='hello', token=token, device='probe2', v=PROTO))
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 3:
+                kind, m = q.recv(timeout=3)
+                if kind == 'video':
+                    late.update(dt=time.monotonic() - t0, key=m['key'], seq=m['seq'])
+                    break
+                late.setdefault('json', []).append(m.get('t'))
+            q.close()
+        except Exception as e:
+            late['error'] = repr(e)
+
+    threading.Thread(target=late_joiner, daemon=True).start()
+    vids, aus = [], bytearray()
+    t_end = time.monotonic() + seconds
+    while time.monotonic() < t_end:
+        try:
+            kind, m = p.recv(timeout=3)
+        except socket.timeout:
+            break
+        if kind == 'video':
+            vids.append(dict(seq=m['seq'], key=m['key'], n=len(m['au'])))
+            aus += m['au']
+    src.kill()
+    p.close()
+    link.stop()
+    seqs = [v['seq'] for v in vids]
+    keys = [v['seq'] for v in vids if v['key']]
+    check(len(vids) >= int(0.7 * 20 * seconds), f'{len(vids)} AUs in {seconds:g} s')
+    check(bool(vids) and vids[0]['key'], 'first AU is a keyframe')
+    check(all(b - a == 1 for a, b in zip(seqs, seqs[1:])), f'seq contiguous {seqs[:2]}...{seqs[-1:]}')
+    path = os.path.join(tmp, 'pt.hevc')
+    open(path, 'wb').write(aus)
+    info, err = _decode_check(ff, 'hevc', path)
+    check(int(info.get('nb_read_frames') or 0) == len(vids) and info.get('width') == 3840 and not err,
+          f"decodes: {info.get('nb_read_frames')} frames {info.get('width')}x{info.get('height')}{' | ' + err[:160] if err else ''}")
+    check(late.get('key') is True and late.get('dt', 9) < 1.0,
+          f"a tablet joining mid-GOP gets a keyframe at once ({late.get('dt', 0):.2f} s, seq {late.get('seq')}; "
+          f"{late.get('error') or late.get('json')})")
+    gop = (keys[1] - keys[0]) if len(keys) > 1 else None
+    kb = sum(v['n'] for v in vids) * 8 / 1000 / seconds
+    print(f'info {kb:.0f} kbit/s, keyframes at {keys[:4]} (GOP {gop} frames), key AU {max(v["n"] for v in vids) if vids else 0} B')
+    shutil.rmtree(tmp, ignore_errors=True)
+    print('SELFTEST PASSTHROUGH ' + ('PASSED' if not fails else f'FAILED ({len(fails)})'))
+    return not fails
 
 
 def selftest(seconds=6.0, codec='h264', fps=20.0):
@@ -994,6 +1198,7 @@ if __name__ == '__main__':
     s = sub.add_parser('selftest')
     s.add_argument('--seconds', type=float, default=6.0)
     s.add_argument('--codec', default='h264', choices=list(CODECS))
+    s.add_argument('--passthrough', metavar='CLIP', help='test passthrough with a recorded camera file (HEVC) instead')
     s = sub.add_parser('probe')
     s.add_argument('target', help='HOST:PORT')
     s.add_argument('--code')
@@ -1006,5 +1211,5 @@ if __name__ == '__main__':
     s.add_argument('--dump', help='write the JSON messages to this file (jsonl)')
     a = ap.parse_args()
     if a.cmd == 'selftest':
-        sys.exit(0 if selftest(a.seconds, a.codec) else 1)
+        sys.exit(0 if (selftest_passthrough(a.passthrough, min(a.seconds, 5.0)) if a.passthrough else selftest(a.seconds, a.codec)) else 1)
     probe_main(a)
