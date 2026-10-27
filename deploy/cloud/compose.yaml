@@ -1,0 +1,53 @@
+services:
+  worker:
+    image: ${HOLOMED_IMAGE:-holomed-cloud:local}
+    platform: linux/amd64
+    build:
+      context: ../..
+      dockerfile: deploy/cloud/Dockerfile
+      args:
+        HOLOMED_UID: ${HOLOMED_UID:-10001}
+        HOLOMED_GID: ${HOLOMED_GID:-10001}
+    user: "${HOLOMED_UID:-10001}:${HOLOMED_GID:-10001}"
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=1g,mode=1777
+      - /run/holomed:rw,nosuid,nodev,size=1m,mode=0700,uid=${HOLOMED_UID:-10001},gid=${HOLOMED_GID:-10001}
+    environment:
+      HOLOMED_ROOT: /data
+      HOLOMED_EDGE: ${HOLOMED_EDGE:?Set edge Tailscale HOST:PORT}
+      HOLOMED_FINGERPRINT: ${HOLOMED_FINGERPRINT:?Set trusted edge certificate SHA256}
+      HOLOMED_TOKEN_FILE: /run/secrets/worker_token
+      HOLOMED_WORKER_ID: ${HOLOMED_WORKER_ID:-cloud-worker}
+      HOLOMED_THREADS: ${HOLOMED_THREADS:-4}
+      HOLOMED_STATUS_FILE: /run/holomed/status.json
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
+    volumes:
+      - type: bind
+        source: ${HOLOMED_DATA_DIR:?Set persistent writable model data directory}
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${HOLOMED_TOKEN_PATH:?Set absolute mode-0600 worker token path}
+        target: /run/secrets/worker_token
+        read_only: true
+        bind:
+          create_host_path: false
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

@@ -1,0 +1,23 @@
+# PyTorch/torchvision are installed from the cu128 index in Dockerfile first.
+# Preserve the validated model stack; the cloud replaces CPU ORT with GPU ORT.
+transformers==4.39.1
+tokenizers==0.15.2
+timm==0.9.16
+numpy==1.26.4
+scipy==1.12.0
+opencv-python==4.9.0.80
+pillow==11.3.0
+safetensors==0.7.0
+huggingface_hub==0.36.2
+pycocotools==2.0.7
+addict==2.4.0
+yapf==0.40.1
+colorlog==6.8.2
+termcolor==2.4.0
+submitit==1.5.1
+PyYAML==6.0.1
+supervision==0.6.0
+matplotlib==3.9.4
+onnxruntime-gpu==1.22.0
+psutil==7.2.2
+av==15.1.0

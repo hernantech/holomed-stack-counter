@@ -19,6 +19,9 @@ Counts the forceps / hemostats in each instrument stack on a tray, live from a c
 This repo holds the code, small assets and a weights manifest. **Weights are not in git:** `tools/fetch_models.py`
 downloads them from S3 or dev-workstation and checks each file's sha256.
 
+For a model-free Jetson gateway with a GCP H100 or RTX PRO 6000 Blackwell worker, see the
+[cloud container and offload deployment guide](deploy/cloud/README.md) (`python -m offload.edge` / `python -m offload.worker`).
+
 ## Quick start (Apple silicon Mac)
 
 ```bash
