@@ -286,6 +286,7 @@ class Relay:
     a pipe; this splits it into access units and tags each with the seq of the frame it decodes to (AU k of a process -> seq0 + k).
     No decode, no encode, no second camera session."""
 
+    GOP_BYTES = 16 * 1024 * 1024
     GOP_MAX = 200                                    # AUs kept since the last keyframe (the cameras key every 80 frames)
 
     def __init__(self, codec, on_au):
@@ -325,7 +326,7 @@ class Relay:
                 self.gop = []
             if self.gop or key:
                 self.gop.append(item)
-                if len(self.gop) > self.GOP_MAX:
+                if len(self.gop) > self.GOP_MAX or sum(len(x[3]) for x in self.gop) > self.GOP_BYTES:
                     self.gop = []
         self.on_au(*item)
 
@@ -437,6 +438,8 @@ class Client:
         self.want_video = True
         self.need_key = True
         self.ctl = collections.deque()
+        self.ctl_max, self.ctl_bytes_max = 64, 4 * 1024 * 1024
+        self.vid_bytes_max = 16 * 1024 * 1024
         self.vid = collections.deque()
         self.vid_max = 256                               # room for a cached GOP (passthrough start) plus live AUs
         self.lock = threading.Lock()
@@ -460,9 +463,19 @@ class Client:
     # ---- outgoing (any thread)
     def send_json(self, d):
         b = jbytes(d)
+        if self.closed:
+            return
+        overflow = False
         with self.lock:
-            self.ctl.append(b)
-        self._wake()
+            if d.get('t') in ('state', 'labels'):
+                self.ctl = collections.deque(x for x in self.ctl if json.loads(x).get('t') != d['t'])
+            overflow = len(self.ctl) >= self.ctl_max or sum(map(len, self.ctl)) + len(b) > self.ctl_bytes_max
+            if not overflow:
+                self.ctl.append(b)
+        if overflow:
+            self.close('control queue overflow')
+        else:
+            self._wake()
 
     def offer_video(self, seq, pts, key, au):
         if not self.device or not self.want_video:
@@ -471,7 +484,7 @@ class Client:
             if self.need_key and not key:
                 self.dropped_video += 1
                 return
-            if len(self.vid) >= self.vid_max:              # this tablet fell behind: drop to the next keyframe
+            if len(self.vid) >= self.vid_max or sum(map(len, self.vid)) + len(au) + VHDR.size > self.vid_bytes_max:              # this tablet fell behind: drop to the next keyframe
                 self.dropped_video += len(self.vid) + 1
                 self.vid.clear()
                 self.need_key = True
@@ -593,8 +606,11 @@ class TabletLink:
     are the two hooks: every decoded frame and every update."""
 
     def __init__(self, pl, port=8770, host='0.0.0.0', res='1080p', codec='h264', bitrate='4M', folder=None, ffmpeg=None,
-                 log=print, server_name=None, jsonable=None, video='encode'):
+                 log=print, server_name=None, jsonable=None, video='encode', max_clients=MAX_CLIENTS):
         self.pl, self.port, self.host, self.log = pl, port, host, log
+        if max_clients < 1:
+            raise ValueError('max_clients must be positive')
+        self.max_clients, self.pending_handshakes = max_clients, 0
         self.video_mode = video                          # 'passthrough' (a camera's own stream) or 'encode'
         self.relay, self.relay_src = None, None
         self.jsonable = jsonable or (lambda o: o)
@@ -623,6 +639,7 @@ class TabletLink:
         s.bind((self.host, self.port))
         s.listen(8)
         self.sock, self.ctx = s, self.trust.context()
+        self.port = s.getsockname()[1]
         threading.Thread(target=self._accept, daemon=True).start()
         threading.Thread(target=self._json_loop, daemon=True).start()
         where = ', '.join(f'{a}:{self.port}' for a in (lan_addresses() if self.host == '0.0.0.0' else [self.host]))
@@ -648,7 +665,9 @@ class TabletLink:
             except OSError:
                 break
             with self.lock:
-                full = len(self.clients) >= MAX_CLIENTS
+                full = len(self.clients) + self.pending_handshakes >= self.max_clients
+                if not full:
+                    self.pending_handshakes += 1
             if full:
                 raw.close()
                 continue
@@ -662,9 +681,12 @@ class TabletLink:
         except (OSError, ssl.SSLError) as e:
             self.log(f'tablet link: TLS handshake from {addr[0]} failed: {e!r}'[:200])
             raw.close()
+            with self.lock:
+                self.pending_handshakes -= 1
             return
         c = Client(self, tls, addr)
         with self.lock:
+            self.pending_handshakes -= 1
             self.clients.append(c)
         c.start()
 
@@ -783,6 +805,19 @@ class TabletLink:
         with self.cv:
             self.labels_q.append(r)
             self.cv.notify()
+
+    def reset_stream(self, empty_labels):
+        """Invalidate queued overlays/video and tell v1 viewers to reset their decoder."""
+        with self.cv:
+            self.labels_q.clear()
+            self.last_r = dict(empty_labels)
+        for c in self._authed():
+            with c.lock:
+                c.vid.clear()
+                c.need_key = True
+                c.ctl = collections.deque(x for x in c.ctl if json.loads(x).get('t') not in ('labels', 'welcome'))
+            c.send_json(dict(t='welcome', v=PROTO, server=self.server_name, video=self.video_info(), frame=dict(w=1920, h=1080)))
+            c.send_json(self._labels(empty_labels))
 
     def _json_loop(self):
         t_state = 0.0
