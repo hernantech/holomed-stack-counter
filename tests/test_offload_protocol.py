@@ -5,6 +5,7 @@ import struct
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from offload import protocol as P
 from offload.transport import WorkerServer
@@ -80,3 +81,44 @@ class ProtocolTests(unittest.TestCase):
             a.close()
             if b: b.close()
             server.stop()
+
+class BackpressureTests(unittest.TestCase):
+    def test_queue_limits_and_stream_flush(self):
+        from offload.transport import _Connection
+        a, b = socket.socketpair()
+        try:
+            c = _Connection(a, 'test')
+            with patch.object(P, 'MAX_AUS', 2), patch.object(P, 'MAX_QUEUE_BYTES', 5):
+                self.assertTrue(c.publish(meta(0), b'xx'))
+                self.assertTrue(c.publish(meta(1), b'xx'))
+                self.assertFalse(c.publish(meta(2), b'x'))
+                c.stream(stream(1))
+                self.assertEqual(c.nbytes, 0)
+                self.assertTrue(c.publish(meta(0), b'xxxxx'))
+                self.assertFalse(c.publish(meta(1), b'x'))
+        finally: a.close(); b.close()
+
+    def test_viewer_or_wrong_token_cannot_authenticate(self):
+        class Context:
+            def wrap_socket(self, sock, **kw): return sock
+        server = WorkerServer('127.0.0.1', 0, Context(), 'a'*64, lambda r: None).start()
+        try:
+            for hello in (dict(type='hello', v=1, token='viewer', worker_id='viewer'),
+                          dict(type='result', result={})):
+                sock = socket.create_connection(('127.0.0.1', server.port)); sock.settimeout(2)
+                try:
+                    P.send_message(sock, hello)
+                    self.assertEqual(P.recv_message(sock)[1]['type'], 'error')
+                finally: sock.close()
+                self.assertFalse(server.status()['connected'])
+        finally: server.stop()
+
+class LabelValidationTests(unittest.TestCase):
+    def test_rejects_renderer_crashing_label_types_and_bad_polygons(self):
+        result=dict(meta(),v=1,frame=dict(width=1920,height=1080),stacks=[],instances=[],classes={},t_ms={},
+                    n_inst=0,counter=False,mask_model='synthetic',counter_heads='synthetic',uid='test')
+        P.validate_result(result)
+        for change in (dict(stacks='bad'),dict(instances=[False]),dict(classes=[]),dict(n_inst=True),
+                       dict(counter=1),dict(mask_model=''),dict(uid=[]),
+                       dict(stacks=[dict(polys=[[[0,1,2]]])])):
+            with self.assertRaises(ValueError,msg=str(change)): P.validate_result(dict(result,**change))

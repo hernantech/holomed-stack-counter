@@ -152,6 +152,28 @@ def validate_result(result):
     _identity(result); _int(result, 'seq'); _int(result, 'capture_monotonic_us')
     if type(result.get('v')) is not int or result['v'] != 1: raise ValueError('invalid version')
     if result.get('frame') != {'width':1920, 'height':1080}: raise ValueError('invalid frame dimensions')
+    _int(result, 'n_inst', 0, 100000)
+    if type(result.get('counter')) is not bool: raise ValueError('invalid counter')
+    for key in ('mask_model', 'counter_heads'): _text(result, key)
+    uid = result.get('uid')
+    if not ((type(uid) is int and uid >= 0) or (isinstance(uid, str) and 0 < len(uid) <= 256)):
+        raise ValueError('invalid uid')
+    for key in ('classes', 't_ms'):
+        if not isinstance(result.get(key), dict): raise ValueError('invalid '+key)
+    for key in ('stacks', 'instances'):
+        rows = result.get(key)
+        if not isinstance(rows, list) or len(rows) > 10000: raise ValueError('invalid '+key)
+        for row in rows:
+            if not isinstance(row, dict): raise ValueError('invalid '+key+' entry')
+            if 'polys' in row:
+                polys = row['polys']
+                if not isinstance(polys, list) or len(polys) > 10000: raise ValueError('invalid polygons')
+                for polygon in polys:
+                    if not isinstance(polygon, list) or len(polygon) > 100000: raise ValueError('invalid polygon')
+                    for pair in polygon:
+                        if not isinstance(pair, list) or len(pair) != 2: raise ValueError('invalid polygon coordinate')
+                        if any(type(x) not in (int, float) or not math.isfinite(x) for x in pair):
+                            raise ValueError('invalid polygon coordinate')
     _json(result, MAX_JSON)
     return result
 

@@ -1,0 +1,170 @@
+"""Manual, headless adapter around the validated Pipeline update/counting math.
+
+Heavy runtime imports happen only on production configure, never for --help.
+"""
+import argparse
+import os
+import sys
+import threading
+import time
+from types import SimpleNamespace
+
+from . import protocol as P
+
+
+class _NullRecorder:
+    on = False
+    def note(self, *a, **kw): pass
+
+
+class InferenceEngine:
+    def __init__(self, synthetic=False, threads=None):
+        self.synthetic, self.threads = synthetic, threads
+        self.pipeline = None
+        self.stream = None
+        self.error = None
+        self.ready = False
+
+    def configure(self, stream):
+        self.stream = P.validate_stream(stream)
+        self.error, self.ready = None, False
+        if self.synthetic:
+            self.ready = self.stream['settings']['power'] != 'off'
+            return
+        try:
+            self._configure_production()
+            self.ready = self.stream['settings']['power'] != 'off'
+        except Exception as e:
+            self.error = f'{type(e).__name__}: {e}'[:500]
+
+    def _configure_production(self):
+        # Configure thread env before the first torch/ORT import. torch loads CUDA
+        # shared libraries before ORT creates GPU sessions.
+        if self.threads:
+            for key in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
+                os.environ[key] = str(self.threads)
+        import torch
+        if not torch.cuda.is_available(): raise RuntimeError('CUDA unavailable; production worker requires CUDA')
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for path in (os.path.join(root, 'mac'), os.path.join(root, 'mac', 'gui')):
+            if path not in sys.path: sys.path.insert(0, path)
+        import pipeline as module
+        import modelzoo
+        settings = self.stream['settings']
+        if self.pipeline is None:
+            ap = argparse.ArgumentParser(); module.add_args(ap)
+            a = ap.parse_args([])
+            a.threads = self.threads
+            a.device = 'cuda'; a.source = 'none'; a.overlap = False
+            a.mask_model = settings['mask_model']
+            p = module.Pipeline.__new__(module.Pipeline)
+            # Initialize only state consumed by Pipeline's shared model/update
+            # methods. No Pipeline constructor: no source, publishers, or listeners.
+            p.a = a
+            p.classes = tuple(a.classes.split(','))
+            p.gen, p.result, p.src, p.src_kind = 0, None, None, None
+            p.counter_on, p.masks_on = settings['counter'], settings['masks']
+            p.overlay_on = p.inst_on = p.boxes_on = p.points_on = True
+            p.heat_on, p.minp = False, .2
+            p.threads = module.thread_budget(a)
+            p.rt = dict(masker='loading', counter='pending', device=None, error=None, load_s={}, threads=str(p.threads))
+            p.counter_sel, p.device_sel = settings['counter_heads'], 'cuda'
+            p.dev_opts, p._dev_req, p._trim_req = [], False, False
+            p.overlap, p._spec, p._ov_masker, p._last_comps = False, None, None, True
+            p.ov_stats = dict(parallel=0, sequential=0, wasted=0, mismatch=0, wait_s=[], fwd_s=[], masks_s=[])
+            p.res_t, p.lat_s = [], []
+            p.entries, problem = modelzoo.load_registry(a.registry, p.classes)
+            if problem: raise RuntimeError(problem)
+            p.compute = threading.Lock()
+            p.mm = modelzoo.MaskerManager(p.entries, threads=p.threads['ort'], cache=a.mask_cache,
+                                         on_activate=p._mask_activated, lock=p.compute)
+            p.power, p.power_info = 'off', dict(state='off', since=time.time(), pending=None)
+            p._power_t0, p._unload_req = None, False
+            p.run_ev, p.stop = threading.Event(), threading.Event()
+            p.switch, p._sw_t0, p._raw = None, 0., None
+            p._tl = threading.RLock()
+            p.tracks, p.track_gen, p.rate, p.n_updates = [], None, [], 0
+            p.lc = p.LF = p.LM = p.LC = None
+            p.rec, p.link, p.mon = _NullRecorder(), None, None
+            p.upd_ms = []
+            # Results are serialized by recorder.label_record. No overlay raster
+            # is needed on the cloud; all count/track/gate math remains shared.
+            p.layer_for = lambda *args: None
+            self.pipeline = p
+        p = self.pipeline
+        if p.LF is None: p._load_models()
+        if settings['counter_heads'] not in module.macshim.COUNTER_BY_ID: raise ValueError('unknown counter heads')
+        p.a.min_rings, p.a.n = settings['min_rings'], settings['n']
+        p.a.count_period, p.a.mask_period = settings['count_period'], settings['mask_period']
+        p.counter_sel = settings['counter_heads']
+        p.rt['error'] = None
+        p.counter_on, p.masks_on = settings['counter'], settings['masks']
+        p.power = settings['power']; p.power_info.update(state=p.power, since=time.time())
+        p.gen += 1; p.result = None; p._raw = None
+        p.tracks, p.track_gen, p.rate = [], None, []
+        p.res_t, p.lat_s = [], []
+        if p.power == 'off':
+            p.mm.unload()
+            if p.lc is not None: p._drop_counter()
+            return
+        p.mm.select(settings['mask_model'])
+        deadline = time.monotonic()+180
+        while p.mm.active != settings['mask_model'] or p.mm.masker is None:
+            snapshot = p.mm.snapshot()
+            if snapshot.get('error'): raise RuntimeError(str(snapshot['error']))
+            if time.monotonic() >= deadline: raise RuntimeError('mask model loading timed out')
+            time.sleep(.05)
+        if 'CUDAExecutionProvider' not in getattr(p.mm.masker, 'providers', []):
+            raise RuntimeError('CUDA mask execution provider unavailable; CPU fallback is disabled')
+        if p.counter_on and p.lc is None: p._load_counter()
+        if p.counter_on and (p.lc is None or p.lc.load_report.get('device') != 'cuda'):
+            raise RuntimeError(p.rt.get('error') or 'requested CUDA counter unavailable')
+        if p.rt.get('error'): raise RuntimeError(p.rt['error'])
+
+    def state(self):
+        p, s = self.pipeline, self.stream['settings'] if self.stream else {}
+        if p:
+            models = p.models_state()
+            models['mask']['selected'] = s.get('mask_model')
+            models['counter']['selected'] = s.get('counter_heads')
+            models['counter']['active'] = p.counter_sel if p.lc is not None else None
+            runtime, power = dict(p.rt), dict(p.power_info, state=p.power)
+            toggles = dict(counter=p.counter_on, masks=p.masks_on, overlay=True, instances=True,
+                           boxes=True, points=True, heat=False, minp=.2)
+        else:
+            models = dict(mask=dict(selected=s.get('mask_model'), active=None, options=[], error=self.error),
+                          counter=dict(selected=s.get('counter_heads'), active=None, options=[]),
+                          device=dict(selected='cuda', running=None, options=[]))
+            runtime, power = {}, dict(state=s.get('power', 'off'))
+            toggles = dict(counter=s.get('counter', False), masks=s.get('masks', False))
+        runtime.update(decoder='software', synthetic=self.synthetic, error=self.error)
+        return dict(ready=self.ready, runtime=runtime, models=models, power=power, toggles=toggles, error=self.error)
+
+    def infer(self, bgr, meta):
+        if not self.ready: return None
+        s = self.stream['settings']
+        if s['power'] != 'running' or not s['masks']: return None
+        if self.synthetic:
+            return dict(type='update', uid=f"synthetic-{meta['session_id']}-{meta['config_epoch']}-{meta['seq']}",
+                        synthetic=True, source=self.stream['stream_id'], wall=time.time(), counter=False,
+                        mask_model='synthetic', counter_heads='synthetic', n_inst=0, classes={}, t_ms={}, rate_hz=0,
+                        stacks=[], instances=[])
+        import cv2
+        import recorder
+        import pipeline as module
+        p = self.pipeline
+        bgr = cv2.resize(bgr, (1920, 1080), interpolation=cv2.INTER_AREA)
+        p.src = SimpleNamespace(label=self.stream['stream_id'], epoch=p.gen, seq=meta['seq'], ref_of=lambda seq: None)
+        with p.compute:
+            p.result = None
+            p._update(p.src, p.gen, bgr, meta['seq'])
+        return module.clean(recorder.label_record(p.result)) if p.result is not None else None
+
+    def close(self):
+        p = self.pipeline
+        if p:
+            p.stop.set()
+            p.mm.unload()
+            if p.lc is not None: p._drop_counter()
