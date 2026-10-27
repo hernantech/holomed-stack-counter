@@ -303,8 +303,10 @@ in `HOLOMED_IMAGE`, pull it, and run `up -d --no-build`. Stop the offload edge b
 service on shared camera/ports; use the existing [Jetson rollback instructions](../../tablet/jetson/README.md).
 This development iteration does not replace any live Jetson service or change ComfyUI.
 
-Completed development checks are lightweight static/config/shell/unit and model-bundle tests only. The following remain
-operator acceptance work, **not run by this implementation**:
+Completed development checks are lightweight static/config/shell/unit and model-bundle tests, including tiny model-free
+TLS transport/viewer fixtures. A fresh AGX NVENC probe could not execute because SSH timed out; earlier live PTZ decode
+verification does not establish native hardware encoding behavior. The H100 lacked Docker and Tailscale at inspection,
+so image build and rollout remain operator work. The following remain acceptance work, **not run by this implementation**:
 
 - Build the actual image, run `pip check`, inspect image history/context for secrets and retain digest/dependency inventory.
 - Run GPU preflight on H100 and RTX PRO 6000 Blackwell; verify the extension imports and executes on each architecture.
