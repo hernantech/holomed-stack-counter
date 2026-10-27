@@ -145,6 +145,10 @@ def validate_stream(stream):
     for k in ('count_period', 'mask_period'):
         v = s.get(k)
         if type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 3600: raise ValueError('invalid '+k)
+    if 'stale_after' in stream:
+        value=stream['stale_after']
+        if type(value) not in (int,float) or not math.isfinite(value) or value<=0:
+            raise ValueError('invalid stale_after')
     if 'inference_enabled' in stream and type(stream['inference_enabled']) is not bool:
         raise ValueError('invalid inference_enabled')
     if 'forwarding' in stream and not isinstance(stream['forwarding'], dict): raise ValueError('invalid forwarding')
@@ -159,6 +163,18 @@ def _finite_number(value):
 def _coordinate(value):
     # The shared renderer converts polygons to OpenCV's signed int32 points.
     return _finite_number(value) and -(2**31) <= value <= 2**31-1
+
+
+def validate_result_ack(ack):
+    _identity(ack); _int(ack, 'seq'); _int(ack, 'capture_monotonic_us')
+    uid=ack.get('uid')
+    if not ((type(uid) is int and uid>=0) or (isinstance(uid,str) and 0<len(uid)<=256)):
+        raise ValueError('invalid uid')
+    if type(ack.get('accepted')) is not bool:raise ValueError('invalid result acceptance')
+    remaining=ack.get('remaining_seconds')
+    if not _finite_number(remaining) or remaining<0:raise ValueError('invalid result budget')
+    _json(ack,MAX_METADATA)
+    return ack
 
 
 def validate_result(result):

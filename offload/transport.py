@@ -57,7 +57,7 @@ class _Connection:
 
     def coalesce(self, message):
         with self.cv:
-            self.control = collections.deque(x for x in self.control if x.get('type') != message['type'])
+            self.control = collections.deque(x for x in self.control if (x.get('type'),x.get('stream_id')) != (message['type'],message.get('stream_id')))
             if len(self.control) >= 16: return False
             self.control.append(message); self.cv.notify()
             return True
@@ -240,6 +240,7 @@ class WorkerServer:
                 raise ValueError('worker authentication failed')
             with self.lock:
                 if self.conn is not None or self.stop_event.is_set(): raise ValueError('worker already connected')
+                result_ack = hello.get('result_ack') is True
                 conn = _Connection(sock, worker_id)
                 conn.control.append(dict(type='welcome', v=1))
                 if self.multiplex:
@@ -259,7 +260,17 @@ class WorkerServer:
                 if typ == 'result':
                     result = P.validate_result(message.get('result'))
                     with self.lock: current = self.conn is conn and not conn.closed
-                    if current: self.on_result(result)
+                    if current:
+                        accepted = self.on_result(result) is True
+                        if result_ack:
+                            # Capture timestamps and this clock both belong to the edge.
+                            # Cloud charges the entire result round trip against this budget.
+                            with self.lock: stream=self.streams.get(result['stream_id'])
+                            window=(stream or {}).get('stale_after',10.)
+                            remaining=max(0.,window-(time.monotonic()-result['capture_monotonic_us']/1e6))
+                            ack={k:result[k] for k in ('stream_id','session_id','config_epoch','seq','capture_monotonic_us','uid')}
+                            ack.update(type='result_ack',accepted=accepted,remaining_seconds=min(window,remaining) if accepted else 0.)
+                            if not conn.coalesce(ack):raise ValueError('control overflow')
                 elif typ == 'state':
                     state = P.validate_state(message.get('state'))
                     with self.lock: current = self.conn is conn and not conn.closed
