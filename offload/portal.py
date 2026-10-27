@@ -1,0 +1,442 @@
+"""Three-feed site portal: independent local focus, global uplink/compute policy."""
+import argparse
+import collections
+import copy
+from pathlib import Path
+import signal
+import threading
+import time
+
+from .edge import ALIASES, DEFAULT_FEEDS, EdgeGateway, SyntheticSource, tablet_module
+from .policy import FEED_IDS, forwarded_feeds, normalize_policy, profile_for
+from .uplink import UplinkRendition
+
+
+def identity(descriptor):
+    return tuple(descriptor[k] for k in ('stream_id', 'session_id', 'config_epoch'))
+
+
+class _WorkerProxy:
+    def __init__(self, portal): self.portal = portal
+    def set_stream(self, descriptor): self.portal.wake.set()
+    def publish(self, meta, au): self.portal.worker.publish(meta, au)
+
+
+class _LocalViewer:
+    def __init__(self, feed): self.feed = feed
+    def _on_au(self, *args):
+        viewer = self.feed.portal.viewer
+        if viewer: viewer.publish_video(self.feed.feed_id, *args)
+    def on_result(self, result):
+        viewer = self.feed.portal.viewer
+        if viewer: viewer.publish_labels(self.feed.feed_id, result)
+    def reset_stream(self, empty):
+        # Camera threads cannot call provider snapshots spanning other feeds.
+        self.on_result(empty)
+        self.feed.needs_view_reset = True
+        self.feed.portal.wake.set()
+
+
+class PortalFeed(EdgeGateway):
+    def __init__(self, portal, feed_id, spec):
+        self.portal, self.feed_id, self.spec = portal, feed_id, spec
+        self.profile, self.inference_enabled, self.path_signature = None, False, None
+        self.rendition, self.rendition_identity = None, None
+        self.cloud_gop, self.gop_bytes = collections.deque(), 0
+        self.source_error, self.needs_view_reset = None, False
+        super().__init__(_WorkerProxy(portal), folder=str(portal.folder / feed_id), stale_after=portal.stale_after)
+        self.src_kind = feed_id
+        self.viewer = _LocalViewer(self)
+
+    def publish(self, fanout, seq, capture, key, au):
+        with self.lock:
+            if self.stopped or fanout is not self.fanout: return
+            self.viewer._on_au(seq, capture, key, au)
+            native = dict(stream_id=self.feed_id, session_id=self.session_id, config_epoch=self.config_epoch,
+                          seq=seq, capture_monotonic_us=capture, keyframe=key)
+            self.rec.offer('video', (dict(native, codec=self.src.passthrough_codec), au))
+            if self.profile == 'native': self._cloud_publish(native, au)
+        self.portal.wake.set()
+
+    def _cloud_publish(self, meta, au):
+        # Called with own gateway lock, never the portal lock. Descriptor maps are
+        # atomically replaced by the orchestrator before publishing is enabled.
+        current = self.portal.active_descriptors.get(self.feed_id)
+        if current is None or identity(meta) != identity(current) or not self._current(meta): return
+        if self.need_key and not meta['keyframe']: return
+        self.need_key = False
+        self.portal.worker.publish(meta, au)
+        self.provenance[meta['seq']] = meta['capture_monotonic_us']
+        while len(self.provenance) > 1024: self.provenance.popitem(last=False)
+
+    def on_frame(self, frame, receipt, source):
+        rendition = self.rendition
+        if source is self.src and rendition is not None:
+            rendition.push(frame, source.seq, int(receipt * 1e6))
+        self.portal.wake.set()
+
+    def encoded(self, expected, seq, capture, key, au, decode_seq):
+        with self.lock:
+            if expected != identity(self.descriptor()) or self.stopped: return
+            meta = dict(stream_id=self.feed_id, session_id=self.session_id, config_epoch=self.config_epoch,
+                        seq=seq, capture_monotonic_us=capture, keyframe=key, decode_seq=decode_seq)
+            if key: self.cloud_gop.clear(); self.gop_bytes = 0
+            if key or self.cloud_gop:
+                self.cloud_gop.append((meta, au)); self.gop_bytes += len(au)
+                if len(self.cloud_gop) > 200 or self.gop_bytes > 16 * 1024 * 1024:
+                    self.cloud_gop.clear(); self.gop_bytes = 0
+            self._cloud_publish(meta, au)
+        self.portal.wake.set()
+
+    def close_rendition(self):
+        with self.lock:
+            old, self.rendition = self.rendition, None
+            self.rendition_identity = None
+            self.cloud_gop.clear(); self.gop_bytes = 0
+        if old: old.close()
+
+    def detach(self):
+        self.close_rendition()
+        if self.rec.on: self.rec.stop()
+        old = self.src
+        if old: old.on_frame = None
+        self.attach_source(self.feed_id, None)
+        if old: old.close()
+        self.path_signature = None
+
+    def summary(self, applied):
+        with self.lock:
+            source = self.src
+            st = (getattr(source, 'stream', {}) or {})
+            source_info = dict(width=st.get('width'), height=st.get('height'),
+                               fps=getattr(source, 'nominal_fps', None))
+            error = self.source_error or getattr(source, 'error', None) or self.cloud.get('error')
+            if self.error in ('worker disconnected', 'worker results stale') and self.feed_id in applied['inference_feeds']:
+                error = error or self.error
+            video = None
+            if self.rendition:
+                encoded = self.rendition.status()
+                error = error or encoded['error']
+                if encoded['ready']:
+                    video = dict(codec='h264', w=encoded['width'], h=encoded['height'], fps=encoded['fps'],
+                                 target_bitrate=encoded['bitrate'], encoder=encoded['encoder'],
+                                 observed_fps=encoded['observed_fps'], fallback_reason=encoded['fallback_reason'])
+            elif self.profile == 'native' and source_info['width'] and source_info['height']:
+                video = dict(codec=source.passthrough_codec, w=source_info['width'], h=source_info['height'],
+                             fps=source_info['fps'], target_bitrate=None, encoder='passthrough')
+            r = self.result
+            count = None if r is None else dict(seq=r['seq'], age_s=max(0, time.monotonic() - self.result_time),
+                n_inst=r.get('n_inst'), stacks=[{k: row.get(k) for k in ('track', 'shown', 'count_raw', 'occluded')}
+                                              for row in r.get('stacks', [])])
+            return dict(id=self.feed_id, label=self.spec.get('label', self.feed_id), configured=bool(self.spec.get('configured')),
+                        forwarded=self.feed_id in forwarded_feeds(applied),
+                        inference=self.feed_id in applied['inference_feeds'],
+                        profile=profile_for(applied, self.feed_id) if self.feed_id in forwarded_feeds(applied) else None,
+                        source=source_info, video=video, status=getattr(source, 'status', 'stopped'), error=error, result=count,
+                        toggles=dict(self.display, counter=self.settings['counter'], masks=self.settings['masks']),
+                        recording=self.rec.status(), last_snapshot=self.last_snapshot)
+
+
+class FeedView:
+    def __init__(self, feed): self.feed = feed
+    def state(self):
+        state = self.feed.state()
+        state['inference_enabled'] = self.feed.inference_enabled
+        state['portal'] = self.feed.portal.portal_state()
+        return state
+    def video_info(self):
+        source = self.feed.src
+        st = getattr(source, 'stream', {}) or {}
+        return dict(codec=getattr(source, 'passthrough_codec', 'h264'), w=st.get('width') or 0,
+                    h=st.get('height') or 0, fps=getattr(source, 'nominal_fps', 0),
+                    matrix='bt709' if 'bt709' in str(st.get('color_space', '')) else 'bt601',
+                    range='full' if st.get('color_range') in ('pc', 'jpeg') else 'limited', passthrough=True)
+    def latest_labels(self):
+        with self.feed.lock: return copy.deepcopy(self.feed.result) if self.feed.result is not None else self.feed.empty_labels()
+    def since_key(self):
+        relay = self.feed.fanout
+        return relay.relay.since_key() if relay else []
+
+
+class PortalController:
+    def __init__(self, feeds_config=None, worker=None, viewer=None, folder='.', stale_after=10,
+                 source_factory=None, encoder_factory=None, initial_policy=None, encoder_mode='auto'):
+        self.folder, self.worker, self.viewer = Path(folder), worker, viewer
+        self.stale_after, self.source_factory = stale_after, source_factory
+        self.encoder_factory, self.encoder_mode = encoder_factory, encoder_mode
+        self.config = copy.deepcopy(DEFAULT_FEEDS if feeds_config is None else feeds_config)
+        self.lock, self.wake, self.stop_ev = threading.RLock(), threading.Event(), threading.Event()
+        available = {f for f, spec in self.config.items() if spec.get('configured')}
+        self.requested = normalize_policy(initial_policy or {}, available=available)
+        # No policy is applied until actual capture/encoder readiness is proven.
+        self.policy = normalize_policy({})
+        self.pending, self.error, self.applied_once = True, None, False
+        self.active_descriptors = {}
+        self.gateways = {f: PortalFeed(self, f, self.config.get(f, {'configured': False, 'label': f})) for f in FEED_IDS}
+        self.feeds = {f: FeedView(g) for f, g in self.gateways.items()}
+        self.thread = threading.Thread(target=self._run, daemon=True, name='portal-orchestrator')
+        self.request_started = time.monotonic()
+        self.last_telemetry = 0
+
+    def start(self):
+        self.thread.start(); self.wake.set(); return self
+
+    def _source(self, feed_id, spec):
+        if self.source_factory: return self.source_factory(feed_id, spec)
+        tablet_module()
+        if spec.get('adapter') == 'realsense':
+            from .realsense import RealSenseSource
+            return RealSenseSource(spec['url'], width=spec.get('width', 1280), height=spec.get('height', 720),
+                                   fps=spec.get('fps', 30), encoder=spec.get('encoder', 'software'))
+        import sources
+        if spec.get('adapter') == 'camera': return sources.camera_source(spec['camera'])
+        if spec.get('adapter') in ('rtsp', 'file'):
+            import sources_linux
+            return sources_linux.GstCamSource(spec.get('camera', feed_id), url=spec['url'])
+        raise ValueError(f'configure a camera, RTSP/file URL or USB adapter for {feed_id}')
+
+    def portal_state(self):
+        with self.lock:
+            applied, requested = copy.deepcopy(self.policy), copy.deepcopy(self.requested)
+            pending, error, actual = self.pending, self.error, self.applied_once
+        rows = [self.gateways[f].summary(applied) for f in FEED_IDS]
+        if not actual:
+            for row in rows: row['forwarded'] = row['inference'] = False
+        failures = [row['id'] + ': ' + row['error'] for row in rows if row['error']]
+        if failures: error = '; '.join(([error] if error else []) + failures)
+        return dict(policy=applied, requested=requested, pending=pending, error=error,
+                    feeds=rows, revision=applied['revision'])
+
+    def _send_state(self):
+        state = self.portal_state()
+        if self.worker: self.worker.set_portal_state(state)
+        self.last_telemetry = time.monotonic()
+
+    def request_policy(self, update):
+        with self.lock:
+            requested = normalize_policy(update, self.requested,
+                available={f for f, spec in self.config.items() if spec.get('configured')})
+            requested['revision'] = self.requested['revision'] + 1
+            self.requested, self.pending, self.error = requested, True, None
+            self.request_started = time.monotonic()
+            revision = requested['revision']
+        self.wake.set()
+        self._send_state()
+        return dict(pending=True, revision=revision)
+
+    def _prepare(self, feed, policy):
+        feed.source_error = None
+        if feed.src is None:
+            source = self._source(feed.feed_id, feed.spec)
+            feed.source_error = None
+            source.on_frame = feed.on_frame
+            feed.attach_source(feed.feed_id, source)
+            try:
+                source.start()
+            except Exception:
+                feed.detach()
+                raise
+        if getattr(feed.src, 'error', None): raise ValueError(str(feed.src.error))
+        desired = profile_for(policy, feed.feed_id), feed.feed_id in policy['inference_feeds']
+        if feed.path_signature != desired:
+            feed.close_rendition()
+            with feed.lock:
+                feed.profile, feed.inference_enabled = desired
+                feed.path_signature = desired
+                feed.config_epoch += 1
+                feed._invalidate()
+        current = feed.descriptor()
+        st = getattr(feed.src, 'stream', {}) or {}
+        if not st.get('width') or not st.get('height'): return None
+        if feed.profile == 'native':
+            if not feed.fanout.relay.since_key(): return None
+            current['forwarding'] = dict(profile='native', width=st['width'], height=st['height'],
+                fps=current['fps'], bitrate=None, encoder='passthrough')
+        else:
+            if feed.rendition_identity != identity(current):
+                feed.close_rendition()
+                expected = identity(current)
+                rendition = UplinkRendition(feed.profile, st['width'], st['height'], current['fps'],
+                    lambda *args: feed.encoded(expected, *args), mode=self.encoder_mode, encoder_factory=self.encoder_factory)
+                feed.rendition, feed.rendition_identity = rendition, expected
+                frame, seq, capture = feed.src.latest()
+                if frame is not None: rendition.push(frame, seq, int(capture * 1e6))
+            quality = feed.rendition.status()
+            if quality['error']: raise ValueError(quality['error'])
+            if not quality['ready']: return None
+            current.update(codec='h264', width=quality['width'], height=quality['height'], fps=quality['fps'])
+            current['forwarding'] = {k: quality[k] for k in ('profile', 'width', 'height', 'fps', 'bitrate', 'encoder')}
+        current['inference_enabled'] = feed.inference_enabled
+        return current
+
+    def _reconcile(self):
+        with self.lock: target = copy.deepcopy(self.requested)
+        descriptors, failures = {}, []
+        for feed_id in forwarded_feeds(target):
+            feed = self.gateways[feed_id]
+            try:
+                descriptor = self._prepare(feed, target)
+                if descriptor: descriptors[feed_id] = descriptor
+            except Exception as exc:
+                feed.source_error = str(exc)[:400]
+                failures.append(feed_id + ': ' + feed.source_error)
+        if failures:
+            with self.lock: self.pending, self.error = False, '; '.join(failures)
+            self._send_state(); return
+        if set(descriptors) != set(forwarded_feeds(target)):
+            if time.monotonic() - self.request_started > 20:
+                with self.lock: self.pending, self.error = False, 'source/encoder readiness timeout'
+                self._send_state()
+            return
+        with self.lock:
+            if target != self.requested: return
+            previous = self.active_descriptors
+            self.worker.set_streams(descriptors, target)
+            self.active_descriptors = descriptors
+            self.policy, self.pending, self.error, self.applied_once = target, False, None, True
+        for fid, descriptor in descriptors.items():
+            feed = self.gateways[fid]
+            if descriptor != previous.get(fid):
+                feed.needs_view_reset = True
+                with feed.lock:
+                    feed.need_key = True
+                    if feed.profile == 'native':
+                        replay = [(dict(stream_id=fid, session_id=descriptor['session_id'], config_epoch=descriptor['config_epoch'],
+                                        seq=seq, capture_monotonic_us=pts, keyframe=key), au)
+                                  for seq, pts, key, au in feed.fanout.relay.since_key()]
+                    else: replay = list(feed.cloud_gop)
+                    for meta, au in replay: feed._cloud_publish(meta, au)
+        for fid in set(previous) - set(descriptors): self.gateways[fid].detach()
+        self._send_state()
+
+    def refresh_health(self):
+        for feed in self.gateways.values(): feed.check_stale()
+        self._send_state()
+
+    def _run(self):
+        while not self.stop_ev.is_set():
+            self.wake.wait(.1); self.wake.clear()
+            try:
+                for fid, feed in self.gateways.items():
+                    if feed.needs_view_reset:
+                        feed.needs_view_reset = False
+                        if self.viewer: self.viewer.reset_feed(fid)
+                with self.lock: pending = self.pending
+                if not pending:
+                    changed = any(fid in self.active_descriptors and feed.src and
+                        identity(feed.descriptor()) != identity(self.active_descriptors[fid])
+                        for fid, feed in self.gateways.items())
+                    if changed:
+                        with self.lock:
+                            self.pending = True; self.request_started = time.monotonic()
+                        pending = True
+                if pending: self._reconcile()
+                if time.monotonic() - self.last_telemetry >= 1: self.refresh_health()
+            except Exception as exc:
+                with self.lock: self.pending, self.error = False, str(exc)[:500]
+                self._send_state()
+
+    def on_result(self, result):
+        feed = self.gateways.get(result.get('stream_id'))
+        return feed.on_result(result) if feed else False
+
+    def on_state(self, state):
+        if 'connected' in state:
+            for feed in self.gateways.values(): feed.on_worker_state(state)
+        else:
+            feed = self.gateways.get(state.get('stream_id'))
+            if feed: feed.on_worker_state(state)
+        self.wake.set()
+
+    def command(self, feed_id, op, args):
+        if not isinstance(args, dict): raise ValueError('command args must be an object')
+        if op == 'portal': return self.request_policy(args)
+        fid = ALIASES.get(feed_id, feed_id)
+        feed = self.gateways.get(fid)
+        if feed is None: raise ValueError('unknown feed')
+        if op == 'state': return dict(state=self.feeds[fid].state())
+        if feed.src is None: raise ValueError('feed is not currently forwarded/active')
+        before_epoch = feed.config_epoch
+        if op == 'power': feed.set_power(args.get('state'))
+        elif op == 'toggle': feed.toggle(**args)
+        elif op == 'mask_model': feed.set_mask_model(args.get('id'))
+        elif op == 'counter': feed.set_counter(args.get('id'))
+        elif op == 'device': feed.set_device(args.get('id'))
+        elif op == 'record':
+            feed.record_config(**{k: args[k] for k in ('res', 'fps', 'raw', 'video') if k in args})
+            if 'on' in args: feed.record(bool(args['on']))
+            return dict(recording=feed.rec.status())
+        elif op == 'snapshot': return dict(snapshot=feed.snapshot())
+        else: raise ValueError('unsupported portal command: ' + str(op))
+        self.wake.set()
+        return dict(pending=feed.config_epoch != before_epoch)
+
+    def stop(self):
+        self.stop_ev.set(); self.wake.set()
+        if self.thread.is_alive(): self.thread.join(timeout=5)
+        self.active_descriptors = {}
+        for feed in self.gateways.values():
+            feed.close_rendition(); feed.stop()
+
+
+def parser():
+    from .edge import parser as edge_parser
+    ap = edge_parser()
+    ap.description = __doc__
+    ap.add_argument('--mode', choices=('single', 'priority', 'all'), default='single')
+    ap.add_argument('--priority-feed', choices=FEED_IDS, default='ptz5x')
+    ap.add_argument('--primary-profile', choices=('native', '1080p', '720p'), default='native')
+    ap.add_argument('--preview-profile', choices=('720p', '480p'), default='480p')
+    ap.add_argument('--infer-feed', action='append', choices=FEED_IDS, default=None)
+    ap.add_argument('--no-inference', action='store_true', help='forward video without cloud model compute')
+    ap.add_argument('--uplink-encoder', choices=('auto', 'gst', 'software'), default='auto')
+    return ap
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    if args.duration is not None and args.duration <= 0: raise ValueError('duration must be positive')
+    from .protocol import load_token
+    from .transport import WorkerServer
+    from .viewer_portal import MultiViewerLink
+    config = copy.deepcopy(DEFAULT_FEEDS)
+    if args.synthetic:
+        for spec in config.values(): spec['configured'] = True
+    for override in args.camera_url:
+        name, sep, url = override.partition('=')
+        name = ALIASES.get(name, name)
+        if not sep or name not in FEED_IDS: raise ValueError('camera-url requires a canonical feed or cam alias')
+        if not url.startswith(('rtsp://', 'file://', 'realsense://')):
+            raise ValueError('feed URI must use rtsp://, file://, or realsense://')
+        spec = config[name]
+        if url.startswith('realsense://'):
+            try: width, height = (int(x) for x in args.realsense_size.lower().split('x'))
+            except ValueError as exc: raise ValueError('realsense-size requires WIDTHxHEIGHT') from exc
+            spec.update(adapter='realsense', url=url, configured=True, width=width, height=height,
+                        fps=args.realsense_fps, encoder=args.realsense_encoder)
+        else: spec.update(adapter='file' if url.startswith('file://') else 'rtsp', url=url, configured=True)
+    policy = dict(mode=args.mode, priority_feed=args.priority_feed,
+                  primary_profile=args.primary_profile, preview_profile=args.preview_profile)
+    if args.infer_feed is not None: policy['inference_feeds'] = args.infer_feed
+    if args.no_inference: policy['inference_feeds'] = []
+    factory = (lambda feed, spec: SyntheticSource(args.duration or 10, width=960, height=540, fps=12)) if args.synthetic else None
+    controller = PortalController(config, folder=args.folder, stale_after=args.stale_after,
+        source_factory=factory, initial_policy=policy, encoder_mode=args.uplink_encoder)
+    viewer = MultiViewerLink(controller.feeds, controller, host=args.viewer_host, port=args.viewer_port,
+                              folder=str(Path(args.folder) / 'viewers'), max_clients=args.max_viewers)
+    worker = WorkerServer(args.worker_host, args.worker_port, viewer.trust.context(),
+        load_token(args.worker_token_file), controller.on_result, controller.on_state, on_command=controller.command)
+    controller.worker, controller.viewer = worker, viewer
+    stopped = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM): signal.signal(sig, lambda *_: stopped.set())
+    try:
+        worker.start(); viewer.start(); controller.start()
+        start = time.monotonic()
+        while not stopped.wait(.2):
+            if args.duration and time.monotonic() - start >= args.duration: break
+    finally:
+        controller.stop(); worker.stop(); viewer.stop()
+    return 0
+
+
+if __name__ == '__main__': raise SystemExit(main())

@@ -506,8 +506,10 @@ class SyntheticSource:
     status, error, seq = 'starting', None, 0
     passthrough = None
 
-    def __init__(self, duration=10):
+    def __init__(self, duration=10, width=320, height=240, fps=10):
         self.duration = duration
+        self.stream, self.nominal_fps = dict(width=width, height=height), fps
+        self.on_frame = None
         self.stop_ev = threading.Event()
         self.lock = threading.Lock()
         self.frame, self.frame_time, self.proc = None, 0, None
@@ -537,12 +539,14 @@ class SyntheticSource:
                     image = cv2.resize(frame.to_ndarray(format='bgr24'), (1920, 1080), interpolation=cv2.INTER_AREA)
                     with self.lock:
                         self.frame, self.frame_time = image, time.monotonic()
+                    if self.on_frame:
+                        self.on_frame(image, self.frame_time, self)
             split = tl.AUSplitter('h264', emit)
             self.passthrough.restart(1)
             cmd = [shutil.which('ffmpeg') or 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-re',
-                   '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=10', '-t', str(self.duration),
+                   '-f', 'lavfi', '-i', f'testsrc2=size={self.stream["width"]}x{self.stream["height"]}:rate={self.nominal_fps}', '-t', str(self.duration),
                    '-an', '-c:v', 'libx264', '-threads', '1', '-preset', 'ultrafast', '-tune', 'zerolatency',
-                   '-g', '10', '-bf', '0', '-bsf:v', 'h264_metadata=aud=insert', '-f', 'h264', '-']
+                   '-g', str(self.nominal_fps), '-bf', '0', '-bsf:v', 'h264_metadata=aud=insert', '-f', 'h264', '-']
             self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             self.status = 'running'
             while not self.stop_ev.is_set():
