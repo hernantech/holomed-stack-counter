@@ -78,7 +78,7 @@ class PortalFeed(EdgeGateway):
         self.preparation = None
         self.cloud_gop, self.gop_bytes = collections.deque(), 0
         self.source_error, self.needs_view_reset = None, False
-        self.retiring_source = None
+        self.retiring_source, self.replacement_spec = None, None
         super().__init__(_WorkerProxy(portal), folder=str(portal.folder / feed_id), stale_after=portal.stale_after)
         self.src_kind = feed_id
         self.viewer = _LocalViewer(self)
@@ -311,9 +311,12 @@ class PortalController:
                 remaining = {k: v for k, v in self.active_descriptors.items() if k != fid}
                 self.worker.set_streams(remaining, self.policy)
                 self.active_descriptors = remaining
+            # Keep the desired source even if teardown fails. A later policy
+            # retry must never reopen the previous source under new public config.
+            feed.replacement_spec = spec
             try:
                 feed.detach()
-                feed.spec, feed.source_error = spec, None
+                feed.spec, feed.source_error, feed.replacement_spec = spec, None, None
             except Exception as exc:
                 feed.source_error = sanitize_source(str(exc), feed.spec)[:400]
                 raise RuntimeError(feed.source_error) from None
@@ -324,8 +327,10 @@ class PortalController:
 
     def _prepare(self, feed, policy):
         feed.source_error = None
-        if feed.retiring_source is not None:
+        if feed.retiring_source is not None or feed.replacement_spec is not None:
             feed.detach()
+        if feed.replacement_spec is not None:
+            feed.spec, feed.replacement_spec = feed.replacement_spec, None
         if feed.src is None:
             source = self._source(feed.feed_id, feed.spec)
             feed.source_error = None

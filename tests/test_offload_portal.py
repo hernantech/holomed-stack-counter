@@ -159,6 +159,41 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(attempts, ['realsense'])
         self.assertEqual(self.portal.gateways['realsense'].spec['url'], 'realsense://replacement')
 
+    def test_policy_retry_after_close_failure_opens_saved_replacement_source(self):
+        self.portal.command('ptz5x', 'configure_source', dict(type='usb', serial='old'))
+        self.wait_policy('single')
+        self.portal.command('ptz5x', 'portal', {'mode': 'all'})
+        self.wait_policy('all')
+        old, before = self.sources['realsense'], copy.deepcopy(self.worker.streams)
+        close_attempts, opened = [], []
+        def close_once():
+            close_attempts.append(True)
+            if len(close_attempts) == 1: raise RuntimeError('old capture still stopping')
+            old.closed = True
+        old.close = close_once
+        def factory(fid, spec):
+            self.assertTrue(old.closed)
+            opened.append(spec['url'])
+            self.sources[fid] = Source()
+            return self.sources[fid]
+        self.portal.source_factory = factory
+        self.portal.command('ptz5x', 'configure_source', dict(type='rtsp', url='rtsp://new-camera/live'))
+        failed = self.wait_settled()
+        self.assertIn('still stopping', failed['error'])
+        self.assertEqual(opened, [])
+        self.assertNotIn('realsense', self.worker.streams)
+        self.portal.command('ptz5x', 'portal', {'mode': 'all'})
+        state = self.wait_policy('all')
+        self.assertEqual(opened, ['rtsp://new-camera/live'])
+        self.assertEqual(len(close_attempts), 2)
+        self.assertEqual(self.portal.gateways['realsense'].spec['url'], 'rtsp://new-camera/live')
+        row = next(row for row in state['feeds'] if row['id'] == 'realsense')
+        self.assertEqual(row['source_config']['type'], 'rtsp')
+        self.assertEqual(row['source_config']['endpoint'], 'rtsp://new-camera')
+        self.assertEqual(row['source_config']['status'], 'active')
+        self.assertEqual(before['ptz5x'], self.worker.streams['ptz5x'])
+        self.assertEqual(before['ptz20x'], self.worker.streams['ptz20x'])
+
     def test_cloud_proxy_setup_targets_inactive_realsense_without_view_switch(self):
         from offload.cloud_portal import CloudPortal
         proxy = CloudPortal(self.portal.command)
