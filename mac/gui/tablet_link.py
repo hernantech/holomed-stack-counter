@@ -764,7 +764,8 @@ class TabletLink:
     def _encoder_need(self):
         if not self.ffmpeg and not self.gst_encode:      # a passthrough-only host: video comes from the relay
             return
-        want = any(c.want_video for c in self._authed()) and not self.stop_ev.is_set() and not self._relaying()
+        want = (getattr(self.pl, 'src', None) is not None and any(c.want_video for c in self._authed())
+                and not self.stop_ev.is_set() and not self._relaying())
         if want and (self.enc is None or not self.enc.alive()):
             self._start_encoder()
         elif not want and self.enc is not None:

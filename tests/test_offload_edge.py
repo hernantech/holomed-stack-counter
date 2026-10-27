@@ -89,6 +89,16 @@ class ViewerTests(unittest.TestCase):
             self.assertTrue(labels)
             self.assertEqual(labels[-1]['uid'], 'reset')
 
+    def test_no_encoder_without_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            link = TL.TabletLink(SimpleNamespace(src=None, state=lambda: {}), folder=d,
+                                 video='passthrough', log=lambda *a: None)
+            link.clients = [self.client()]
+            started = []
+            link._start_encoder = lambda: started.append(True)
+            link._encoder_need()
+            self.assertEqual(started, [])
+
     def test_unknown_command_error(self):
         link = TL.TabletLink.__new__(TL.TabletLink)
         link.pl = object()
