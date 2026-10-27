@@ -59,10 +59,41 @@ class ViewerTests(unittest.TestCase):
                 self.assertEqual(next(m for m in messages if m['t'] == 'labels')['stacks'], [])
             self.assertEqual(link.max_clients, 8)
 
+    def test_reset_drops_labels_already_being_serialized(self):
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            link = TL.TabletLink(SimpleNamespace(src=None, state=lambda: {}), folder=d,
+                                 video='passthrough', log=lambda *a: None)
+            c = self.client()
+            link.clients = [c]
+            entered, release = threading.Event(), threading.Event()
+            original = link._labels
+            def blocked(r):
+                if r.get('uid') == 'old':
+                    entered.set()
+                    release.wait(2)
+                return original(r)
+            link._labels = blocked
+            link.on_result({'uid': 'old', 'seq': 5, 'stacks': [{'count': 7}]})
+            thread = threading.Thread(target=link._json_loop, daemon=True)
+            thread.start()
+            self.assertTrue(entered.wait(2))
+            link.reset_stream({'uid': 'reset', 'seq': 0, 'stacks': [], 'instances': []})
+            release.set()
+            time.sleep(.05)
+            link.stop_ev.set()
+            with link.cv:
+                link.cv.notify_all()
+            thread.join(2)
+            labels = [json.loads(b) for b in c.ctl if json.loads(b).get('t') == 'labels']
+            self.assertTrue(labels)
+            self.assertEqual(labels[-1]['uid'], 'reset')
+
     def test_unknown_command_error(self):
         link = TL.TabletLink.__new__(TL.TabletLink)
         link.pl = object()
         self.assertFalse(link.command(None, {'op': 'bogus'})['ok'])
+
 
 
 if __name__ == '__main__':

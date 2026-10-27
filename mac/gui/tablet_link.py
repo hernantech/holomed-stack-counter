@@ -707,11 +707,12 @@ class TabletLink:
         st = self._state()
         if st is not None:
             c.send_json(dict(t='state', **st))
-        if self.last_r is not None:                    # the result already on screen, for this tablet's overlay
-            try:
-                c.send_json(self._labels(self.last_r))
-            except Exception as e:
-                self.log(f'tablet link: labels record failed: {e!r}'[:200])
+        with self.cv:
+            if self.last_r is not None:                # serialize against reset_stream
+                try:
+                    c.send_json(self._labels(self.last_r))
+                except Exception as e:
+                    self.log(f'tablet link: labels record failed: {e!r}'[:200])
         self.start_video(c)
         self._encoder_need()
 
@@ -799,10 +800,10 @@ class TabletLink:
     # ---- labels and state
     def on_result(self, r):
         """From the counting worker, every update (the record is built on the link's own thread)."""
-        self.last_r = r
-        if not self._authed():
-            return
         with self.cv:
+            self.last_r = r
+            if not self._authed():
+                return
             self.labels_q.append(r)
             self.cv.notify()
 
@@ -811,13 +812,13 @@ class TabletLink:
         with self.cv:
             self.labels_q.clear()
             self.last_r = dict(empty_labels)
-        for c in self._authed():
-            with c.lock:
-                c.vid.clear()
-                c.need_key = True
-                c.ctl = collections.deque(x for x in c.ctl if json.loads(x).get('t') not in ('labels', 'welcome'))
-            c.send_json(dict(t='welcome', v=PROTO, server=self.server_name, video=self.video_info(), frame=dict(w=1920, h=1080)))
-            c.send_json(self._labels(empty_labels))
+            for c in self._authed():
+                with c.lock:
+                    c.vid.clear()
+                    c.need_key = True
+                    c.ctl = collections.deque(x for x in c.ctl if json.loads(x).get('t') not in ('labels', 'welcome'))
+                c.send_json(dict(t='welcome', v=PROTO, server=self.server_name, video=self.video_info(), frame=dict(w=1920, h=1080)))
+                c.send_json(self._labels(empty_labels))
 
     def _json_loop(self):
         t_state = 0.0
@@ -830,8 +831,10 @@ class TabletLink:
             if r is not None and clients:
                 try:
                     d = self._labels(r)
-                    for c in clients:
-                        c.send_json(d)
+                    with self.cv:
+                        if r is self.last_r:
+                            for c in clients:
+                                c.send_json(d)
                 except Exception as e:
                     self.log(f'tablet link: labels record failed: {e!r}'[:200])
             now = time.monotonic()
@@ -913,10 +916,13 @@ class TabletLink:
             elif op == 'snapshot':
                 return dict(t='reply', id=cid, ok=True, snapshot=pl.snapshot())
             elif op == 'source':
-                import sources as S
                 kind = a.get('kind')
-                if kind not in (*S.CAMS, 'none'):
-                    raise ValueError(f'source {kind!r}: a camera ({", ".join(S.CAMS)}) or none')
+                if hasattr(pl, 'resolve_feed'):
+                    pl.resolve_feed(kind)
+                else:
+                    import sources as S
+                    if kind not in (*S.CAMS, 'none'):
+                        raise ValueError(f'source {kind!r}: a camera ({", ".join(S.CAMS)}) or none')
                 pl.set_source(kind)
             elif op == 'video':
                 c.want_video = bool(a.get('on', True))
