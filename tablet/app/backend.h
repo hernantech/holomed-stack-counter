@@ -151,6 +151,7 @@ private:
     QString m_codec;
     QString m_decoderName;
     QSize m_videoSize, m_frameSize{1920, 1080};
+    bool m_sourceSetupInitialized = false;
     bool m_wantConnected = false;
     bool m_resumeOnActive = false;
     std::atomic<bool> m_framePending{false};

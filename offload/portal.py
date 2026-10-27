@@ -11,6 +11,8 @@ import time
 from .edge import ALIASES, DEFAULT_FEEDS, EdgeGateway, SyntheticSource, tablet_module
 from .policy import FEED_IDS, forwarded_feeds, normalize_policy, profile_for
 from .uplink import UplinkRendition
+from .source_config import (SourceConfigStore, apply_saved_sources, normalize_source,
+                            private_rtsp_source, public_source, sanitize_diagnostics, sanitize_source)
 
 
 def identity(descriptor):
@@ -76,6 +78,7 @@ class PortalFeed(EdgeGateway):
         self.preparation = None
         self.cloud_gop, self.gop_bytes = collections.deque(), 0
         self.source_error, self.needs_view_reset = None, False
+        self.retiring_source, self.replacement_spec = None, None
         super().__init__(_WorkerProxy(portal), folder=str(portal.folder / feed_id), stale_after=portal.stale_after)
         self.src_kind = feed_id
         self.viewer = _LocalViewer(self)
@@ -140,7 +143,10 @@ class PortalFeed(EdgeGateway):
         old = self.src
         if old: old.on_frame = None
         self.attach_source(self.feed_id, None)
-        if old: old.close()
+        self.retiring_source = old or self.retiring_source
+        if self.retiring_source:
+            self.retiring_source.close()
+            self.retiring_source = None
         self.path_signature = None
 
     def summary(self, applied):
@@ -167,13 +173,13 @@ class PortalFeed(EdgeGateway):
             count = None if r is None else dict(seq=r['seq'], age_s=max(0, time.monotonic() - self.result_time),
                 n_inst=r.get('n_inst'), stacks=[{k: row.get(k) for k in ('track', 'shown', 'count_raw', 'occluded')}
                                               for row in r.get('stacks', [])])
-            return dict(id=self.feed_id, label=self.spec.get('label', self.feed_id), configured=bool(self.spec.get('configured')),
-                        forwarded=self.feed_id in forwarded_feeds(applied),
-                        inference=self.feed_id in applied['inference_feeds'],
+            return sanitize_diagnostics(dict(id=self.feed_id, label=self.spec.get('label', self.feed_id), configured=bool(self.spec.get('configured')),
+                        forwarded=self.feed_id in self.portal.active_descriptors,
+                        inference=self.feed_id in self.portal.active_descriptors and self.feed_id in applied['inference_feeds'],
                         profile=profile_for(applied, self.feed_id) if self.feed_id in forwarded_feeds(applied) else None,
                         source=source_info, video=video, status=getattr(source, 'status', 'stopped'), error=error, result=count,
                         toggles=dict(self.display, counter=self.settings['counter'], masks=self.settings['masks']),
-                        recording=self.rec.status(), last_snapshot=self.last_snapshot)
+                        recording=self.rec.status(), last_snapshot=self.last_snapshot), self.spec)
 
 
 class FeedView:
@@ -182,7 +188,7 @@ class FeedView:
         state = self.feed.state()
         state['inference_enabled'] = self.feed.inference_enabled
         state['portal'] = self.feed.portal.portal_state()
-        return state
+        return sanitize_diagnostics(state, self.feed.spec)
     def video_info(self):
         source = self.feed.src
         st = getattr(source, 'stream', {}) or {}
@@ -199,11 +205,15 @@ class FeedView:
 
 class PortalController:
     def __init__(self, feeds_config=None, worker=None, viewer=None, folder='.', stale_after=10,
-                 source_factory=None, encoder_factory=None, initial_policy=None, encoder_mode='auto'):
+                 source_factory=None, encoder_factory=None, initial_policy=None, encoder_mode='auto', source_overrides=()):
         self.folder, self.worker, self.viewer = Path(folder), worker, viewer
         self.stale_after, self.source_factory = stale_after, source_factory
         self.encoder_factory, self.encoder_mode = encoder_factory, encoder_mode
-        self.config = copy.deepcopy(DEFAULT_FEEDS if feeds_config is None else feeds_config)
+        self.config = apply_saved_sources(DEFAULT_FEEDS if feeds_config is None else feeds_config,
+                                          folder, source_overrides)
+        self.source_store = SourceConfigStore(folder)
+        self.source_updates = {}
+        self.source_config_pending = False
         self.lock, self.wake, self.stop_ev = threading.RLock(), threading.Event(), threading.Event()
         available = {f for f, spec in self.config.items() if spec.get('configured')}
         self.requested = normalize_policy(initial_policy or {}, available=available)
@@ -230,6 +240,8 @@ class PortalController:
                                    fps=spec.get('fps', 30), encoder=spec.get('encoder', 'software'))
         import sources
         if spec.get('adapter') == 'camera': return sources.camera_source(spec['camera'])
+        if feed_id == 'realsense' and spec.get('adapter') == 'rtsp':
+            return private_rtsp_source(feed_id, spec)
         if spec.get('adapter') in ('rtsp', 'file'):
             import sources_linux
             return sources_linux.GstCamSource(spec.get('camera', feed_id), url=spec['url'])
@@ -239,13 +251,19 @@ class PortalController:
         with self.lock:
             applied, requested = copy.deepcopy(self.policy), copy.deepcopy(self.requested)
             pending, error, actual = self.pending, self.error, self.applied_once
+            rs_spec = copy.deepcopy(self.config.get('realsense', {}))
+            source_pending = self.source_config_pending
         rows = [self.gateways[f].summary(applied) for f in FEED_IDS]
+        rs_row = next(row for row in rows if row['id'] == 'realsense')
+        rs_row['source_config'] = dict(public_source(rs_spec), pending=source_pending,
+            status='pending' if source_pending else 'error' if rs_row['error'] else
+                   'active' if rs_row['forwarded'] else 'saved; inactive' if rs_spec.get('configured') else 'unconfigured')
         if not actual:
             for row in rows: row['forwarded'] = row['inference'] = False
         failures = [row['id'] + ': ' + row['error'] for row in rows if row['error']]
         if failures: error = '; '.join(([error] if error else []) + failures)
-        return dict(policy=applied, requested=requested, pending=pending, error=error,
-                    feeds=rows, revision=applied['revision'])
+        return sanitize_diagnostics(dict(policy=applied, requested=requested, pending=pending, error=error,
+                    feeds=rows, revision=applied['revision']), rs_spec)
 
     def _send_state(self):
         state = self.portal_state()
@@ -264,8 +282,55 @@ class PortalController:
         self._send_state()
         return dict(pending=True, revision=revision)
 
+    def configure_source(self, args):
+        if args.get('feed_id', 'realsense') != 'realsense':
+            raise ValueError('client source setup supports RealSense only')
+        spec = normalize_source({k: v for k, v in args.items() if k != 'feed_id'})
+        with self.lock:
+            try: self.source_store.save(spec)
+            except OSError: raise ValueError('could not save source configuration on the Jetson') from None
+            self.config['realsense'] = spec
+            self.source_updates['realsense'] = spec
+            self.source_config_pending = True
+            self.pending, self.error = True, None
+            self.request_started = time.monotonic()
+        self.wake.set()
+        self._send_state()
+        return dict(pending=True, source_config=public_source(spec))
+
+    def _apply_source_updates(self):
+        with self.lock:
+            updates, self.source_updates = self.source_updates, {}
+        if not updates: return
+        self._abandon_preparations()
+        # Withdraw just the old source before closing it. No new source can open
+        # until detach has proved the old session stopped.
+        for fid, spec in updates.items():
+            feed = self.gateways[fid]
+            with self.lock:
+                remaining = {k: v for k, v in self.active_descriptors.items() if k != fid}
+                self.worker.set_streams(remaining, self.policy)
+                self.active_descriptors = remaining
+            # Keep the desired source even if teardown fails. A later policy
+            # retry must never reopen the previous source under new public config.
+            feed.replacement_spec = spec
+            try:
+                feed.detach()
+                feed.spec, feed.source_error, feed.replacement_spec = spec, None, None
+            except Exception as exc:
+                feed.source_error = sanitize_source(str(exc), feed.spec)[:400]
+                raise RuntimeError(feed.source_error) from None
+        self.preparing_target = None
+        with self.lock:
+            self.pending = True
+            self.request_started = time.monotonic()
+
     def _prepare(self, feed, policy):
         feed.source_error = None
+        if feed.retiring_source is not None or feed.replacement_spec is not None:
+            feed.detach()
+        if feed.replacement_spec is not None:
+            feed.spec, feed.replacement_spec = feed.replacement_spec, None
         if feed.src is None:
             source = self._source(feed.feed_id, feed.spec)
             feed.source_error = None
@@ -327,7 +392,7 @@ class PortalController:
                 descriptor = self._prepare(feed, target)
                 if descriptor: descriptors[feed_id] = descriptor
             except Exception as exc:
-                feed.source_error = str(exc)[:400]
+                feed.source_error = sanitize_source(str(exc), feed.spec)[:400]
                 failures.append(feed_id + ': ' + feed.source_error)
         with self.lock: superseded = target != self.requested
         if superseded:
@@ -335,18 +400,23 @@ class PortalController:
         if failures:
             self._abandon_preparations()
             with self.lock:
-                if target == self.requested: self.pending, self.error = False, '; '.join(failures)
+                if target == self.requested:
+                    self.pending, self.error, self.source_config_pending = False, '; '.join(failures), False
             self._send_state(); return
         if set(descriptors) != set(forwarded_feeds(target)):
             if time.monotonic() - self.request_started > 20:
+                for fid in forwarded_feeds(target):
+                    if fid not in descriptors:
+                        self.gateways[fid].source_error = 'source/encoder readiness timeout'
                 self._abandon_preparations()
                 with self.lock:
-                    if target == self.requested: self.pending, self.error = False, 'source/encoder readiness timeout'
+                    if target == self.requested:
+                        self.pending, self.error, self.source_config_pending = False, 'source/encoder readiness timeout', False
                 self._send_state()
             return
         retired = []
         with self.lock, ExitStack() as locks:
-            if target != self.requested: return
+            if target != self.requested or self.source_updates: return
             for fid in descriptors: locks.enter_context(self.gateways[fid].lock)
             # Source reconnects/settings commands can invalidate a candidate while
             # the orchestrator waits on another feed. Re-prepare before committing.
@@ -379,6 +449,7 @@ class PortalController:
                 else: replay_by_feed[fid] = list(feed.cloud_gop)
             self.active_descriptors = descriptors
             self.policy, self.pending, self.error, self.applied_once = target, False, None, True
+            self.source_config_pending = False
             for fid, replay in replay_by_feed.items():
                 feed = self.gateways[fid]
                 feed.needs_view_reset = True
@@ -400,6 +471,7 @@ class PortalController:
         while not self.stop_ev.is_set():
             self.wake.wait(.1); self.wake.clear()
             try:
+                self._apply_source_updates()
                 for fid, feed in self.gateways.items():
                     if feed.needs_view_reset:
                         feed.needs_view_reset = False
@@ -417,7 +489,8 @@ class PortalController:
                 if time.monotonic() - self.last_telemetry >= 1: self.refresh_health()
             except Exception as exc:
                 self._abandon_preparations()
-                with self.lock: self.pending, self.error = False, str(exc)[:500]
+                with self.lock:
+                    self.pending, self.error, self.source_config_pending = False, sanitize_source(str(exc), self.config.get('realsense', {}))[:500], False
                 self._send_state()
 
     def on_result(self, result):
@@ -435,6 +508,7 @@ class PortalController:
     def command(self, feed_id, op, args):
         if not isinstance(args, dict): raise ValueError('command args must be an object')
         if op == 'portal': return self.request_policy(args)
+        if op == 'configure_source': return self.configure_source(args)
         fid = ALIASES.get(feed_id, feed_id)
         feed = self.gateways.get(fid)
         if feed is None: raise ValueError('unknown feed')
@@ -457,10 +531,13 @@ class PortalController:
 
     def stop(self):
         self.stop_ev.set(); self.wake.set()
-        if self.thread.is_alive(): self.thread.join(timeout=5)
+        if self.thread.is_alive(): self.thread.join(timeout=15)
+        if self.thread.is_alive(): raise RuntimeError('portal orchestrator did not stop')
         self.active_descriptors = {}
         for feed in self.gateways.values():
-            feed.discard_preparation(); feed.close_rendition(); feed.stop()
+            feed.discard_preparation(); feed.close_rendition()
+            if feed.retiring_source: feed.retiring_source.close()
+            feed.stop()
 
 
 def parser():
@@ -486,18 +563,22 @@ def main(argv=None):
     config = copy.deepcopy(DEFAULT_FEEDS)
     if args.synthetic:
         for spec in config.values(): spec['configured'] = True
+    source_overrides = set()
     for override in args.camera_url:
         name, sep, url = override.partition('=')
         name = ALIASES.get(name, name)
         if not sep or name not in FEED_IDS: raise ValueError('camera-url requires a canonical feed or cam alias')
         if not url.startswith(('rtsp://', 'file://', 'realsense://')):
             raise ValueError('feed URI must use rtsp://, file://, or realsense://')
+        source_overrides.add(name)
         spec = config[name]
         if url.startswith('realsense://'):
             try: width, height = (int(x) for x in args.realsense_size.lower().split('x'))
             except ValueError as exc: raise ValueError('realsense-size requires WIDTHxHEIGHT') from exc
             spec.update(adapter='realsense', url=url, configured=True, width=width, height=height,
                         fps=args.realsense_fps, encoder=args.realsense_encoder)
+        elif name == 'realsense' and url.startswith('rtsp://'):
+            spec.update(normalize_source(dict(type='rtsp', url=url)))
         else: spec.update(adapter='file' if url.startswith('file://') else 'rtsp', url=url, configured=True)
     policy = dict(mode=args.mode, priority_feed=args.priority_feed,
                   primary_profile=args.primary_profile, preview_profile=args.preview_profile)
@@ -505,7 +586,8 @@ def main(argv=None):
     if args.no_inference: policy['inference_feeds'] = []
     factory = (lambda feed, spec: SyntheticSource(args.duration or 10, width=960, height=540, fps=12)) if args.synthetic else None
     controller = PortalController(config, folder=args.folder, stale_after=args.stale_after,
-        source_factory=factory, initial_policy=policy, encoder_mode=args.uplink_encoder)
+        source_factory=factory, initial_policy=policy, encoder_mode=args.uplink_encoder,
+        source_overrides=source_overrides)
     viewer = MultiViewerLink(controller.feeds, controller, host=args.viewer_host, port=args.viewer_port,
                               folder=str(Path(args.folder) / 'viewers'), max_clients=args.max_viewers)
     worker = WorkerServer(args.worker_host, args.worker_port, viewer.trust.context(),

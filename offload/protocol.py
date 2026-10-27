@@ -239,7 +239,7 @@ def validate_streams(streams):
     return result
 
 
-COMMAND_OPS = frozenset(('portal', 'power', 'toggle', 'counter', 'mask_model', 'device', 'record',
+COMMAND_OPS = frozenset(('portal', 'configure_source', 'power', 'toggle', 'counter', 'mask_model', 'device', 'record',
                          'record_config', 'snapshot', 'video', 'state'))
 
 

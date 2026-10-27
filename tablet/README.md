@@ -77,6 +77,14 @@ First run on the iPad Pro 12.9" 4th gen (2026-10-23):
 | iPad | not yet: usbmux only dials into the device, so the app has to listen and the Mac dial it (phase 2 in DESIGN.md) |
 | Jetson | its USB device-mode network (192.168.55.1); to be tested on hardware |
 
+## RealSense setup on the Jetson
+
+The updated portal client can save USB serial/color-profile settings or a private
+RTSP URL under **RealSense setup (on the Jetson)**. Setup works through local and
+cloud viewers and preserves the current view/forwarding policy. See the
+[client setup guide](../docs/client-source-setup.md) for activation, status, storage
+and restart behavior. These controls require rebuilding/installing the app.
+
 ## Build and sideload
 
 All builds use the Qt kits in `~/Qt/6.11.0/{macos,ios,android_arm64_v8a}`. CPU-heavy steps run through `build/heavy.sh` when it exists.
