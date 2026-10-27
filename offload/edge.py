@@ -147,10 +147,12 @@ class Fanout:
     """Source passthrough interface, scoped to a particular source instance."""
     def __init__(self, edge, source):
         self.edge, self.source = edge, source
+        self.drop_pending_chunk = False
         self.relay = tablet_module().Relay(source.passthrough_codec, self._publish)
 
     def restart(self, seq0):
         with self.edge.lock:
+            self.drop_pending_chunk = False
             self.relay.restart(seq0)
             self.edge.source_restart(self)
 
@@ -163,6 +165,13 @@ class Fanout:
             self.relay.au(seq, au)
 
     def _publish(self, seq, pts, key, au):
+        if self.drop_pending_chunk:
+            # Keep the splitter until this boundary so Relay advances its source
+            # AU number exactly once; the pre-invalidation AU is never published.
+            self.drop_pending_chunk = False
+            with self.relay.gop_lock:
+                self.relay.gop.clear()
+            return
         self.edge.publish(self, seq, pts, key, au)
 
 
@@ -218,7 +227,8 @@ class EdgeGateway:
         self.provenance.clear()
         self.last_seq, self.need_key, self.cloud = -1, True, {}
         if self.fanout:
-            self.fanout.relay.split.reset()
+            if self.fanout.relay.split.buf:
+                self.fanout.drop_pending_chunk = True
             with self.fanout.relay.gop_lock:
                 self.fanout.relay.gop.clear()
         self._clear('worker awaiting current stream/settings', reset=True)
@@ -333,7 +343,8 @@ class EdgeGateway:
                 item.setdefault('active', None)
                 item.setdefault('options', [dict(id=desired, label=desired)])
             return dict(feeds={k: {a: copy.deepcopy(b) for a, b in v.items() if a != 'url'}
-                               for k, v in self.feeds.items()}, source=dict(kind=self.src_kind, label=getattr(self.src, 'label', None),
+                               for k, v in self.feeds.items()}, source=dict(kind={'ptz5x': 'cam102', 'ptz20x': 'cam129'}.get(self.src_kind, self.src_kind),
+                                    feed_id=ALIASES.get(self.src_kind, self.src_kind), label=getattr(self.src, 'label', None),
                                     status=getattr(self.src, 'status', 'none'), error=getattr(self.src, 'error', None)),
                         runtime=dict(cloud.get('runtime') or {}, error=self.error, mode='cloud',
                                      connected=self.connected, ready=bool(cloud.get('ready'))),

@@ -625,6 +625,7 @@ class TabletLink:
         self.enc, self.enc_fps, self.enc_error = None, None, None
         self.labels_q = collections.deque(maxlen=4)
         self.last_r = None
+        self.stream_generation = 0
         self.cv = threading.Condition()
         self.stop_ev = threading.Event()
         self.sock = None
@@ -751,10 +752,17 @@ class TabletLink:
         enc.push(frame, seq, int((t if t is not None else time.monotonic()) * 1e6))
 
     def start_video(self, c):
-        """A tablet wants video (joined, or back from the background): with passthrough, start it at the last keyframe now
-        instead of waiting for the camera's next one (up to 4 s)."""
-        if self._relaying() and c.want_video:
-            gop = self.relay.since_key()
+        """Replay only a GOP from the still-current stream generation."""
+        with self.cv:
+            if not self._relaying() or not c.want_video:
+                return
+            relay, generation = self.relay, self.stream_generation
+        # Snapshot can run concurrently with source replacement; validate before
+        # replay and serialize the whole replay against reset_stream below.
+        gop = relay.since_key()
+        with self.cv:
+            if generation != self.stream_generation or relay is not self.relay or not self._relaying():
+                return
             with c.lock:
                 c.vid.clear()
                 c.need_key = True
@@ -811,6 +819,7 @@ class TabletLink:
     def reset_stream(self, empty_labels):
         """Invalidate queued overlays/video and tell v1 viewers to reset their decoder."""
         with self.cv:
+            self.stream_generation += 1
             self.labels_q.clear()
             self.last_r = dict(empty_labels)
             for c in self._authed():

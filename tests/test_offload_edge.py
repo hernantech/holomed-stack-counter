@@ -89,6 +89,32 @@ class ViewerTests(unittest.TestCase):
             self.assertTrue(labels)
             self.assertEqual(labels[-1]['uid'], 'reset')
 
+    def test_cached_gop_replay_cannot_cross_completed_reset(self):
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            src = SimpleNamespace(passthrough_codec='h264')
+            link = TL.TabletLink(SimpleNamespace(src=src), folder=d, video='passthrough', log=lambda *a: None)
+            relay = link.relay_for(src)
+            relay.au(1, b'\x00\x00\x01\x65OLD-SOURCE')
+            entered, release = threading.Event(), threading.Event()
+            original = relay.since_key
+            def blocked():
+                snapshot = original()
+                entered.set()
+                release.wait(2)
+                return snapshot
+            relay.since_key = blocked
+            c = self.client()
+            link.clients = [c]
+            thread = threading.Thread(target=link.start_video, args=(c,), daemon=True)
+            thread.start()
+            self.assertTrue(entered.wait(2))
+            link.reset_stream({'seq': 0, 'stacks': [], 'instances': []})
+            release.set()
+            thread.join(2)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(len(c.vid), 0)
+
     def test_no_encoder_without_source(self):
         with tempfile.TemporaryDirectory() as d:
             link = TL.TabletLink(SimpleNamespace(src=None, state=lambda: {}), folder=d,
@@ -209,6 +235,34 @@ class EdgeTests(unittest.TestCase):
         self.publish()
         self.edge.set_power('off')
         self.assertEqual(self.edge.fanout.relay.since_key(), [])
+
+    def test_chunk_invalidation_preserves_absolute_source_sequence(self):
+        aud = b'\x00\x00\x01\x09\xf0'
+        def frame(number):
+            return aud + b'\x00\x00\x01\x65FRAME' + str(number).encode()
+        self.edge.fanout.restart(1)
+        self.edge.fanout.chunk(frame(1))
+        self.edge.set_power('paused')
+        self.edge.fanout.chunk(frame(2) + frame(3))
+        self.assertEqual(len(self.worker.aus), 1)
+        meta, au = self.worker.aus[-1]
+        self.assertIn(b'FRAME2', au)
+        self.assertEqual(meta['seq'], 2)
+        r = dict(self.edge.empty_labels(), **meta)
+        self.assertTrue(self.edge.on_result(r))
+        self.assertEqual(self.edge.result['ref']['index'], 2)
+        self.edge.on_worker_state({'connected': False})
+        self.edge.fanout.chunk(frame(4) + frame(5))
+        self.assertEqual(self.worker.aus[-1][0]['seq'], 4)
+        self.assertIn(b'FRAME4', self.worker.aus[-1][1])
+
+    def test_canonical_cloud_identity_projects_legacy_source_selection(self):
+        self.edge.attach_source('ptz5x', self.source)
+        self.assertEqual(self.edge.descriptor()['stream_id'], 'ptz5x')
+        self.assertEqual(self.edge.state()['source']['kind'], 'cam102')
+        self.assertEqual(self.edge.state()['source']['feed_id'], 'ptz5x')
+        self.edge.attach_source('ptz20x', self.source)
+        self.assertEqual(self.edge.state()['source']['kind'], 'cam129')
 
     def test_controls_reject_invalid_and_display_toggle_keeps_epoch(self):
         epoch = self.edge.config_epoch
