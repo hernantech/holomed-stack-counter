@@ -86,6 +86,11 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("portalStatus"), QString());
     m_ui->insert(QStringLiteral("portalFeeds"), QString());
     m_ui->insert(QStringLiteral("portalStatusTint"), QString::fromLatin1(vm::MUTED));
+    m_ui->insert(QStringLiteral("sourceSetupUsb"), true);
+    m_ui->insert(QStringLiteral("sourceSetupRtsp"), false);
+    m_ui->insert(QStringLiteral("sourceSetupEnabled"), false);
+    m_ui->insert(QStringLiteral("sourceSetupStatus"), QStringLiteral("RealSense is not configured"));
+    m_ui->insert(QStringLiteral("sourceSetupTint"), QString::fromLatin1(vm::MUTED));
     m_ui->insert(QStringLiteral("toast"), QString());
     m_ui->insert(QStringLiteral("toastTint"), QString::fromLatin1(vm::MUTED));
     m_ui->insert(QStringLiteral("linkText"), QStringLiteral("Not connected"));
@@ -289,6 +294,40 @@ void Backend::bind(QObject *root)
                 command(QStringLiteral("portal"), {{field, value}});
         });
     }
+    on("sourceUsb", SIGNAL(clicked()), [this] {
+        m_sourceSetupInitialized = true;
+        setUi(QStringLiteral("sourceSetupUsb"), true);
+        setUi(QStringLiteral("sourceSetupRtsp"), false);
+    });
+    on("sourceRtsp", SIGNAL(clicked()), [this] {
+        m_sourceSetupInitialized = true;
+        setUi(QStringLiteral("sourceSetupUsb"), false);
+        setUi(QStringLiteral("sourceSetupRtsp"), true);
+    });
+    on("saveRealSense", SIGNAL(clicked()), [this] {
+        const bool usb = m_ui->value(QStringLiteral("sourceSetupUsb")).toBool();
+        QVariantMap args{{QStringLiteral("feed_id"), QStringLiteral("realsense")},
+                         {QStringLiteral("type"), usb ? QStringLiteral("usb") : QStringLiteral("rtsp")}};
+        if (usb) {
+            args.insert(QStringLiteral("serial"), text("sourceSerial").trimmed());
+            const QString width = text("sourceWidth"), height = text("sourceHeight"), fps = text("sourceFps");
+            for (const auto &[field, value] : {std::pair{QStringLiteral("width"), width},
+                                             std::pair{QStringLiteral("height"), height},
+                                             std::pair{QStringLiteral("fps"), fps}}) {
+                if (value.trimmed().isEmpty()) continue;
+                bool valid = false;
+                const int number = value.toInt(&valid);
+                if (!valid) { toast(QStringLiteral("USB width, height and fps must be whole numbers"), vm::BAD); return; }
+                args.insert(field, number);
+            }
+        } else {
+            args.insert(QStringLiteral("url"), text("sourceUrl").trimmed());
+        }
+        command(QStringLiteral("configure_source"), args);
+        // Credentials are sent to the Jetson, never saved in the tablet settings.
+        if (m_linkState == QLatin1String("online"))
+            if (QObject *field = m_controls.value(QStringLiteral("sourceUrl"))) field->setProperty("text", QString());
+    });
     for (const auto &[name, feed] : {std::pair{"inferRealSense", "realsense"}, std::pair{"inferPtz5x", "ptz5x"}, std::pair{"inferPtz20x", "ptz20x"}}) {
         const char *control = name;
         const QString fid = QString::fromLatin1(feed);
@@ -375,6 +414,7 @@ void Backend::connectServer(const QString &host, int port, const QString &code)
     }
     m_host = host;
     m_port = port;
+    m_sourceSetupInitialized = false;
     if (QObject *o = m_controls.value(QStringLiteral("hostField")))      // show what we connect to (also when started with --connect)
         o->setProperty("text", host);
     if (QObject *o = m_controls.value(QStringLiteral("portField")))
@@ -503,7 +543,7 @@ void Backend::onMessage(const QJsonObject &m)
         if (!m.value(QStringLiteral("ok")).toBool())
             toast(m.value(QStringLiteral("error")).toString(), vm::BAD);
         else if (m.value(QStringLiteral("pending")).toBool())
-            toast(QStringLiteral("Policy accepted; applying on the server…"), vm::WARN);
+            toast(QStringLiteral("Request accepted; applying on the server…"), vm::WARN);
         else if (m.contains(QStringLiteral("snapshot")))
             toast(QStringLiteral("Snapshot saved on the server"), vm::ACCENT);
     } else if (t == QLatin1String("event") || t == QLatin1String("error")) {
@@ -563,6 +603,7 @@ void Backend::applyPortal(const QJsonObject &st)
     const bool present = !portal.isEmpty(), pending = portal.value(QStringLiteral("pending")).toBool();
     setUi(QStringLiteral("portalVisible"), present);
     setUi(QStringLiteral("legacyCameraVisible"), !present);
+    setUi(QStringLiteral("sourceSetupEnabled"), present && !pending);
     const QString error = portal.value(QStringLiteral("error")).toString();
     QString status = QStringLiteral("Applied: %1 · priority %2 · primary %3 · preview %4")
         .arg(policy.value(QStringLiteral("mode")).toString(), policy.value(QStringLiteral("priority_feed")).toString(),
@@ -578,6 +619,29 @@ void Backend::applyPortal(const QJsonObject &st)
         const QString fid = feed.value(QStringLiteral("id")).toString();
         configured[fid] = feed.value(QStringLiteral("configured")).toBool();
         forwarded[fid] = feed.value(QStringLiteral("forwarded")).toBool();
+        if (fid == QLatin1String("realsense")) {
+            const auto setup = feed.value(QStringLiteral("source_config")).toObject();
+            if (!m_sourceSetupInitialized && setup.value(QStringLiteral("configured")).toBool()) {
+                m_sourceSetupInitialized = true;
+                const bool usb = setup.value(QStringLiteral("type")).toString() == QLatin1String("usb");
+                setUi(QStringLiteral("sourceSetupUsb"), usb);
+                setUi(QStringLiteral("sourceSetupRtsp"), !usb);
+                for (const auto &[control, field] : {std::pair{"sourceSerial", "serial"}, std::pair{"sourceWidth", "width"},
+                                                    std::pair{"sourceHeight", "height"}, std::pair{"sourceFps", "fps"}}) {
+                    if (QObject *o = m_controls.value(QString::fromLatin1(control)))
+                        o->setProperty("text", setup.value(QString::fromLatin1(field)).toVariant().toString());
+                }
+            }
+            QString setupStatus = QStringLiteral("Jetson: %1 · %2 · %3")
+                .arg(setup.value(QStringLiteral("type")).toString(QStringLiteral("unconfigured")),
+                     setup.value(QStringLiteral("endpoint")).toString(),
+                     setup.value(QStringLiteral("status")).toString());
+            const QString setupError = feed.value(QStringLiteral("error")).toString();
+            if (!setupError.isEmpty()) setupStatus += QStringLiteral(" · ") + setupError;
+            setUi(QStringLiteral("sourceSetupStatus"), setupStatus);
+            setUi(QStringLiteral("sourceSetupTint"), QString::fromLatin1(!setupError.isEmpty() ? vm::BAD :
+                setup.value(QStringLiteral("pending")).toBool() ? vm::WARN : vm::MUTED));
+        }
         const auto source = feed.value(QStringLiteral("source")).toObject(), video = feed.value(QStringLiteral("video")).toObject();
         QString line = QStringLiteral("%1: source %2×%3, forwarded %4×%5 at %6 fps (%7)")
             .arg(feed.value(QStringLiteral("label")).toString(fid)).arg(source.value(QStringLiteral("width")).toInt())

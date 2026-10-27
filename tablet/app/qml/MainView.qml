@@ -273,6 +273,33 @@ Item {
                                     Seg { objectName: "viewPtz5x"; text: "PTZ 5x" }
                                     Seg { objectName: "viewPtz20x"; text: "PTZ 20x" }
                                 }
+                                Heading { text: "RealSense setup (on the Jetson)" }
+                                Flow { Layout.fillWidth: true; spacing: 5
+                                    Seg { objectName: "sourceUsb"; text: "USB"; active: backend.ui.sourceSetupUsb }
+                                    Seg { objectName: "sourceRtsp"; text: "RTSP camera"; active: backend.ui.sourceSetupRtsp }
+                                }
+                                ColumnLayout {
+                                    visible: backend.ui.sourceSetupUsb
+                                    Layout.fillWidth: true
+                                    Field { objectName: "sourceSerial"; placeholderText: "USB serial (blank: first device)"; maximumLength: 128; Layout.fillWidth: true; inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText }
+                                    Text { text: "Color profile: width, height, fps. Blank uses 1280 × 720 at 30 fps."; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Field { objectName: "sourceWidth"; placeholderText: "1280"; maximumLength: 4; Layout.fillWidth: true; inputMethodHints: Qt.ImhDigitsOnly }
+                                        Field { objectName: "sourceHeight"; placeholderText: "720"; maximumLength: 4; Layout.fillWidth: true; inputMethodHints: Qt.ImhDigitsOnly }
+                                        Field { objectName: "sourceFps"; placeholderText: "30 fps"; maximumLength: 3; Layout.fillWidth: true; inputMethodHints: Qt.ImhDigitsOnly }
+                                    }
+                                }
+                                ColumnLayout {
+                                    visible: backend.ui.sourceSetupRtsp
+                                    Layout.fillWidth: true
+                                    Field { objectName: "sourceUrl"; placeholderText: "rtsp://user:password@camera/live"; maximumLength: 4096; echoMode: TextInput.Password; Layout.fillWidth: true; inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText | Qt.ImhSensitiveData }
+                                    Text { text: "Enter a full RTSP URL, including credentials when needed. The URL is saved privately on the Jetson."; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                }
+                                Btn { objectName: "saveRealSense"; text: "Save / apply RealSense"; enabled: backend.ui.sourceSetupEnabled }
+                                Text { text: backend.ui.sourceSetupStatus; color: backend.ui.sourceSetupTint; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Text { text: "Saving keeps your current view and forwarding choices. Select RealSense as the priority feed to activate it. An active RealSense feed reconnects when saved."; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Divider {}
                                 Heading { text: "Forwarding (all viewers)" }
                                 Flow { Layout.fillWidth: true; spacing: 5
                                     Seg { objectName: "modeSingle"; text: "Single" }
