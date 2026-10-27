@@ -112,6 +112,42 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(len(a.vid), 1)
         self.assertTrue(a.vid[0].endswith(b'ptz20x'))
 
+    def test_provider_callbacks_do_not_hold_router_lock(self):
+        feed = self.feeds['ptz20x']
+        for method in ('state', 'video_info', 'latest_labels', 'since_key'):
+            original = getattr(feed, method)
+            def checked(original=original):
+                entered = threading.Event()
+                def publish():
+                    self.link.publish_video('ptz5x', 9, 900, True, b'concurrent')
+                    entered.set()
+                thread = threading.Thread(target=publish)
+                thread.start()
+                self.assertTrue(entered.wait(.2), 'provider called while router lock held')
+                thread.join(1)
+                return original()
+            setattr(feed, method, checked)
+        self.assertTrue(self.link.command(self.clients[0], {'op': 'source', 'args': {'kind': 'ptz20x'}})['ok'])
+
+    def test_two_real_tls_viewers_keep_independent_focus(self):
+        self.link._link.port = 0
+        self.link.start()
+        token = self.link.trust.pair(self.link.trust.code, 'fixture', 'fixture')
+        probes = [TL.Probe('127.0.0.1', self.link.port, self.link.trust.fingerprint) for _ in range(2)]
+        for p in probes:
+            self.addCleanup(p.close)
+            p.send({'t': 'hello', 'token': token})
+            messages = [p.recv() for _ in range(4)]
+            self.assertEqual(messages[0][1]['t'], 'welcome')
+            self.assertEqual(messages[-1][1]['au'], b'ptz5x')
+        probes[0].send({'t': 'cmd', 'id': 19, 'op': 'source', 'args': {'kind': 'realsense'}})
+        switched = [probes[0].recv() for _ in range(5)]
+        self.assertEqual(switched[0][1]['feed_id'], 'realsense')
+        self.assertEqual(switched[-1][1]['au'], b'realsense')
+        self.link.publish_video('ptz5x', 2, 200, False, b'ptz-live')
+        self.assertEqual(probes[1].recv()[1]['au'], b'ptz-live')
+        self.assertEqual(self.controller.calls, [])
+
     def test_live_video_and_labels_only_reach_selected_feed(self):
         a, b = self.clients
         self.link.command(a, {'op': 'source', 'args': {'kind': 'ptz20x'}})

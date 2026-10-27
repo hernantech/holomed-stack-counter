@@ -53,23 +53,25 @@ class MultiViewerLink:
         return getattr(c, 'feed_id', None)
 
     def _state(self, c):
-        with self.route_lock:
-            fid = self._selected(c)
-            feed = self.feeds.get(fid)
-            try:
-                state = dict(feed.state()) if feed else {'error': 'viewed feed unavailable'}
-            except Exception as exc:
-                state = {'error': str(exc)[:300]}
-            state.pop('tablet', None)
-            state.pop('resources', None)
-            state['feed_id'] = fid
-            state['portal'] = copy.deepcopy(self.controller.portal_state())
-            state['link'] = self.status(public=True)
-            return state
+        # Never hold route_lock across provider calls: an edge producer may hold
+        # its own feed lock while publishing video back into this router.
+        fid = self._selected(c)
+        feed = self.feeds.get(fid)
+        try:
+            state = dict(feed.state()) if feed else {'error': 'viewed feed unavailable'}
+        except Exception as exc:
+            state = {'error': str(exc)[:300]}
+        state.pop('tablet', None)
+        state.pop('resources', None)
+        state['feed_id'] = fid
+        state['portal'] = copy.deepcopy(self.controller.portal_state())
+        state['link'] = self.status(public=True)
+        return state
 
-    def _welcome(self, c):
-        feed = self.feeds.get(self._selected(c))
-        video = feed.video_info() if feed else dict(codec='h264', w=0, h=0, fps=0, passthrough=True)
+    def _welcome(self, c, video=None):
+        if video is None:
+            feed = self.feeds.get(self._selected(c))
+            video = feed.video_info() if feed else dict(codec='h264', w=0, h=0, fps=0, passthrough=True)
         return dict(t='welcome', v=self.tl.PROTO, server=self.server_name,
                     feed_id=self._selected(c), video=video, frame=dict(w=1920, h=1080))
 
@@ -83,25 +85,37 @@ class MultiViewerLink:
             c.ctl = collections.deque(x for x in c.ctl if json.loads(x).get('t') not in ('welcome', 'labels', 'state'))
 
     def _focus(self, c, fid):
-        with self.route_lock:
-            if fid not in self.feeds:
-                raise ValueError(f'unknown/unavailable feed {fid!r}')
-            c.feed_id = fid
-            c.focus_generation = getattr(c, 'focus_generation', 0) + 1
-            self._flush(c)
-            c.send_json(self._welcome(c))
-            c.send_json(dict(t='state', **self._state(c)))
-            c.send_json(self._labels(fid, self.feeds[fid].latest_labels()))
+        for _ in range(3):
+            with self.route_lock:
+                feed = self.feeds.get(fid)
+                generation = self.generations[fid]
+                if feed is None:
+                    raise ValueError(f'unknown/unavailable feed {fid!r}')
+            video, labels = feed.video_info(), feed.latest_labels()
+            # State needs the desired focus, without changing the live client's
+            # selection before its welcome and queue flush are ready.
+            state = self._state(SimpleNamespace(feed_id=fid))
+            with self.route_lock:
+                if self.feeds.get(fid) is not feed or generation != self.generations[fid]:
+                    continue
+                c.feed_id = fid
+                c.focus_generation = getattr(c, 'focus_generation', 0) + 1
+                self._flush(c)
+                c.send_json(self._welcome(c, video))
+                c.send_json(dict(t='state', **state))
+                c.send_json(self._labels(fid, labels))
+                break
+        else:
+            raise ValueError('feed changing; retry selection')
         self.start_video(c)
 
     def on_auth(self, c):
         fid = self._default_feed()
         if fid is None:
-            with self.route_lock:
-                c.feed_id = None
-                c.send_json(self._welcome(c))
-                c.send_json(dict(t='state', **self._state(c)))
-                c.send_json(self._labels(None))
+            c.feed_id = None
+            c.send_json(self._welcome(c))
+            c.send_json(dict(t='state', **self._state(c)))
+            c.send_json(self._labels(None))
             return
         self._focus(c, fid)
 
@@ -142,21 +156,38 @@ class MultiViewerLink:
     def reset_feed(self, feed_id):
         with self.route_lock:
             self.generations[feed_id] += 1
-            for c in self._authed():
+            generation = self.generations[feed_id]
+            # Flush immediately; provider snapshots may briefly wait for a feed
+            # lock, but no old queued overlays survive this invalidation.
+            clients = [c for c in self._authed() if self._selected(c) == feed_id]
+            for c in clients:
+                self._flush(c)
+        feed = self.feeds.get(feed_id)
+        video = feed.video_info() if feed else dict(codec='h264', w=0, h=0, fps=0, passthrough=True)
+        state = self._state(SimpleNamespace(feed_id=feed_id))
+        with self.route_lock:
+            if generation != self.generations[feed_id]:
+                return
+            for c in clients:
                 if self._selected(c) == feed_id:
                     self._flush(c)
-                    c.send_json(self._welcome(c))
+                    c.send_json(self._welcome(c, video))
                     c.send_json(self._labels(feed_id))
-                    c.send_json(dict(t='state', **self._state(c)))
+                    c.send_json(dict(t='state', **state))
 
     def _json_loop(self):
         while not self.stop_ev.wait(1):
-            with self.route_lock:
-                for c in self._authed():
-                    try:
-                        c.send_json(dict(t='state', **self._state(c)))
-                    except Exception as exc:
-                        c.send_json(dict(t='state', error=str(exc)[:300]))
+            for c in self._authed():
+                fid, focus = self._selected(c), getattr(c, 'focus_generation', 0)
+                generation = self.generations[fid]
+                try:
+                    state = self._state(c)
+                    with self.route_lock:
+                        if (fid == self._selected(c) and focus == getattr(c, 'focus_generation', 0)
+                                and generation == self.generations[fid]):
+                            c.send_json(dict(t='state', **state))
+                except Exception as exc:
+                    c.send_json(dict(t='state', error=str(exc)[:300]))
 
     def status(self, public=False):
         with self.route_lock:
