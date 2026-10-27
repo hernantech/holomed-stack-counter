@@ -157,6 +157,12 @@ class CloudRelayTests(unittest.TestCase):
         self.assertEqual(view.video_info()['w'],64)
         self.assertEqual(view.state()['source']['width'],1280)
         self.assertTrue(portal.portal_state()['pending'])
+        full=portal.portal_state();full['feeds'][0].update(toggles=dict(overlay=False,points=False),
+            recording=dict(on=True),last_snapshot='edge-snapshot')
+        portal.set_portal_state(full)
+        self.assertFalse(view.state()['toggles']['overlay'])
+        self.assertTrue(view.state()['recording']['on'])
+        self.assertEqual(view.state()['last_snapshot'],'edge-snapshot')
         self.assertEqual(portal.command('realsense','portal',{}),dict(pending=True))
         record=dict(labels(),**au_meta('realsense'),v=1,frame=dict(width=1920,height=1080))
         portal.on_message(dict(type='result',result=record));self.assertIsNotNone(view.latest_labels())

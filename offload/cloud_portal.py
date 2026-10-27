@@ -66,9 +66,10 @@ class FeedView:
                 video=self.video_info(),runtime=dict(self.worker.get('runtime') or {},connected=self.portal.connected,
                     ready=bool(self.worker.get('ready')),error=error),models=copy.deepcopy(self.worker.get('models') or {}),
                 power=copy.deepcopy(self.worker.get('power') or dict(state=settings['power'])),
-                toggles=copy.deepcopy(self.worker.get('toggles') or dict(counter=settings['counter'],masks=settings['masks'])),
+                toggles=dict(copy.deepcopy(self.worker.get('toggles') or dict(counter=settings['counter'],masks=settings['masks'])),
+                             **copy.deepcopy(roster.get('toggles') or {})),
                 inference_enabled=self.stream.get('inference_enabled',True),result=copy.deepcopy(self.labels),portal=portal,
-                recording=dict(on=False),last_snapshot=None)
+                recording=copy.deepcopy(roster.get('recording') or dict(on=False)),last_snapshot=roster.get('last_snapshot'))
 
     def add_video(self, meta, au):
         with self.lock:
