@@ -546,6 +546,8 @@ class Backend(QObject):
 
 # ==================================================================== first run: the setup screen
 FETCH = os.path.join(macshim.DEPLOYMENT, 'tools', 'fetch_models.py')
+sys.path.insert(0, os.path.dirname(FETCH))
+import model_bundle as MB  # noqa: E402
 
 
 def fetch_command():
@@ -554,8 +556,9 @@ def fetch_command():
         cmd = shlex.quote(os.path.join(os.path.dirname(os.path.dirname(macshim.DEPLOYMENT)), 'MacOS', 'fetch-models'))
         default = macshim.APP_SUPPORT
     else:
-        cmd = f'cd {shlex.quote(macshim.DEPLOYMENT)} && python tools/fetch_models.py --group app'
+        cmd = f'cd {shlex.quote(macshim.DEPLOYMENT)} && python tools/fetch_models.py'
         default = macshim.DEPLOYMENT
+    cmd += ' --bundle'
     if os.path.realpath(macshim.ROOT) != os.path.realpath(default):
         cmd += ' --dest ' + shlex.quote(macshim.ROOT)
     return cmd
@@ -563,20 +566,19 @@ def fetch_command():
 
 class Setup(QObject):
     """qml/Setup.qml: which weights are missing and where they go, the fetch command, and Fetch models, which runs
-    tools/fetch_models.py --group app --dest <data root> and shows its output. Once nothing is missing, on_ready() opens the
-    main window. The fetch runs in its own process group, so quitting stops it and the aws / rsync it started."""
+    tools/fetch_models.py --bundle --dest <data root> and shows its progress. Once the complete runtime set is verified,
+    on_ready() opens the main window. Quitting stops the worker and removes its download and staging files."""
     changed = Signal()
-    INTRO = ('The counter needs its model weights: the default mask model and the pool v1 counter, about 1.7 GB. They are not '
-             'part of the app download. Fetch them into the data folder below; the counter opens when they are all there.')
-    SOURCES = ('Tried in order: dev-workstation over ssh (user@dev.example), S3 with the aws command line tool (AWS_PROFILE=holomed), '
-               'and Hugging Face for bert-base-uncased. Each file is checked against its sha256. You can also copy the files to the '
-               'paths above by hand. The other mask models in the Models tab are optional: add --group phase1.')
+    INTRO = ('Setting up the models for first use: all six mask models and the pool v1 counter. '
+             'The counter opens automatically when setup finishes. Later launches use the saved models.')
+    SOURCES = ('The models download from a public release archive. No account or access key is needed. '
+               'Setup checks the archive and every model, installs them in the data folder, then removes the download and temporary files.')
 
     def __init__(self, missing, on_ready, parent=None):
         super().__init__(parent)
         self.on_ready, self._rows = on_ready, RowsModel(('label', 'path'), self)
         self._proc, self._lines, self._lock, self._t0, self._w = None, [], threading.Lock(), 0.0, {}
-        self._c = dict(statusText='Nothing fetched yet.', statusTint=V.FAINT, logText='', logOpacity=0.0, fetchText='Fetch models',
+        self._c = dict(statusText='Preparing model setup…', statusTint=V.FAINT, logText='', logOpacity=0.0, fetchText='Download models',
                        fetchEnabled=True, fetchOpacity=1.0, missingTitle='')
         self._timer = QTimer(self)
         self._timer.setInterval(500)
@@ -605,7 +607,7 @@ class Setup(QObject):
 
     def _show(self, missing):
         self._rows.setRows([dict(label=m['label'], path=os.path.relpath(m['path'], macshim.ROOT)) for m in missing])
-        self._set(missingTitle=f'Missing: {len(missing)} of {len(macshim.required_weights())}' if missing else 'Nothing missing')
+        self._set(missingTitle=f'Required models missing: {len(missing)}' if missing else 'Verifying the runtime model set')
 
     def bind(self, root):
         self._root = root
@@ -626,10 +628,15 @@ class Setup(QObject):
 
     def check(self):
         """Look again; open the main window if everything is there."""
+        if self._proc is not None:
+            return False
         missing = macshim.missing_weights()
         self._show(missing)
         if missing:
             self._set(statusText=f'Still missing {len(missing)}.', statusTint=V.WARN)
+            return False
+        if not MB.installed(macshim.ROOT):
+            self._set(statusText='Runtime models still need verification. Retry model setup.', statusTint=V.WARN)
             return False
         self._set(statusText='All models are in place. Opening the counter…', statusTint=V.ACCENT)
         QTimer.singleShot(700, self.on_ready)
@@ -639,14 +646,18 @@ class Setup(QObject):
         if self._proc is not None:
             return
         os.makedirs(macshim.ROOT, exist_ok=True)
-        cmd = [sys.executable, '-u', FETCH, '--group', 'app', '--dest', macshim.ROOT]
+        cmd = [sys.executable, '-u', FETCH, '--bundle', '--dest', macshim.ROOT]
         S.log('fetch: ' + ' '.join(shlex.quote(c) for c in cmd))
         self._lines = ['$ ' + fetch_command()]
-        self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                      start_new_session=True, env=dict(os.environ, PYTHONNOUSERSITE='1'))
+        try:
+            self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                          start_new_session=True, env=dict(os.environ, PYTHONNOUSERSITE='1'))
+        except OSError as e:
+            self._set(statusText=f'Could not start model setup: {e}. Retry to continue.', statusTint=V.BAD)
+            return
         threading.Thread(target=self._read, args=(self._proc,), daemon=True).start()
         self._t0 = time.monotonic()
-        self._set(fetchText='Fetching…', fetchEnabled=False, fetchOpacity=0.45, logOpacity=1.0, statusTint=V.WARN)
+        self._set(fetchText='Setting up…', fetchEnabled=False, fetchOpacity=0.45, logOpacity=1.0, statusTint=V.WARN)
         self._timer.start()
         self._tick()
 
@@ -664,15 +675,14 @@ class Setup(QObject):
         t = int(time.monotonic() - self._t0)
         code = p.poll()
         if code is None:
-            self._set(logText=log, statusText=f'Fetching into the data folder, {t // 60} min {t % 60:02d} s so far. Large files show no '
-                                              'progress until they are done.')
+            self._set(logText=log, statusText=f'Model setup: {t // 60} min {t % 60:02d} s. ' + (log.splitlines()[-1] if log else 'Preparing…'))
             return
         self._timer.stop()
         self._proc = None
-        self._set(logText=log, fetchText='Fetch again', fetchEnabled=True, fetchOpacity=1.0)
-        if not self.check():
-            self._set(statusText=f'The fetch ended (exit {code}) with {self._rows.rowCount()} still missing. The log above says '
-                                 'which source failed; fix that and fetch again, or copy the files by hand.', statusTint=V.BAD)
+        self._set(logText=log, fetchText='Retry setup', fetchEnabled=True, fetchOpacity=1.0)
+        if code != 0 or not self.check():
+            self._set(statusText=f'Model setup did not finish (exit {code}). Check your connection and free disk space, '
+                                 'then retry. Downloaded temporary files are removed automatically.', statusTint=V.BAD)
 
     def stop(self):
         """Quitting: stop a running fetch and everything it started."""
@@ -680,6 +690,10 @@ class Setup(QObject):
         if p is not None and p.poll() is None:
             try:
                 os.killpg(p.pid, signal.SIGTERM)
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
             except OSError:
                 pass
 
@@ -697,9 +711,10 @@ class Ui:
 
     def start(self):
         missing = self.needed()
-        if missing:
+        if missing or (macshim.BUNDLED and not MB.installed(macshim.ROOT)):
             S.log(f'{len(missing)} required weight files missing under {macshim.ROOT}: setup screen')
             self.show_setup(missing)
+            QTimer.singleShot(0, self.setup.fetch)
         else:
             self.show_main()
 
@@ -782,6 +797,7 @@ class IdlePipeline(P.Pipeline):
         self.entries, _ = modelzoo.load_registry(a.registry, self.classes)
         self.mm = modelzoo.MaskerManager(self.entries)
         self.switch, self.stream_ts, self.n_updates, self.marks, self.last_snapshot, self.lc = None, [], 0, [], None, None
+        self.link = None
         self.rec = REC.Recorder(os.path.join(macshim.OUT, 'recordings'), ffmpeg=S.FFMPEG, backend=a.record_backend, log=S.log)
         self.rec.configure(res=a.record_res, fps=a.record_fps, raw=a.record_raw, video=a.record_video)
         self.power, self.run_ev, self._unload_req, self._power_t0, self._raw = 'running', threading.Event(), False, None, None

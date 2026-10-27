@@ -82,8 +82,17 @@ Class-agnostic models group stacks on class `instrument`.
 ## Releases (macOS app)
 
 The Qt app ships as `HolomedStackCounter.app` for Apple-silicon Macs, attached to a GitHub Release as
-`HolomedStackCounter-<version>-macos-arm64.zip` plus its `.sha256`. **The app holds no weights**: on first launch it shows a
-"Models needed" screen with the fetch command and a **Fetch models** button.
+`HolomedStackCounter-<version>-macos-arm64.zip` plus its `.sha256`. **The app holds no weights**: v0.3 automatically downloads
+the public model archive on first launch, verifies it, unpacks all six mask models and the complete counter into the data
+folder, removes the archive and staging files, then opens and loads the counter. No AWS account, key or SSH is needed.
+The archive is 2.09 GiB (2.24 GB), installed models about 2.45 GB; allow 4.8 GB free during setup. Progress and a retry
+button appear on the setup screen. Closing the app cancels setup and cleans temporary files; relaunching retries safely.
+Subsequent launches use the installed models without downloading again. Existing matching models are verified and reused.
+
+The immutable release URL and checksums are pinned in [`models-bundle.json`](models-bundle.json). The public archive is
+[holomed-models-0.3.0.tar.gz](https://MODELS_BUCKET.s3.us-west-2.amazonaws.com/releases/0.3.0/holomed-models-0.3.0.tar.gz).
+It contains only `phase1` + `phase2` runtime files from `models.json`. Training checkpoints and evaluation data stay out.
+The dedicated release bucket grants anonymous GET only for the three published release objects; the data bucket stays private.
 
 **Cut a release:** push a version tag. `.github/workflows/release-mac.yml` builds the app on an Apple-silicon runner, runs the
 headless smoke test and publishes the Release named after the tag (a tag with a `-`, like `v1.2.0-rc1`, becomes a
@@ -140,15 +149,28 @@ test). The full steps are in the release notes
 checkout behaves exactly as before). Fill it with the app's own fetcher:
 
 ```bash
-/Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models            # --group app into the data root (~1.7 GB)
+/Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models            # public runtime bundle, no credentials
 /Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models --list     # status only
-/Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models --group phase1   # optional: the other mask models (S3)
+/Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models --bundle    # explicitly install / verify the full runtime set
 HOLOMED_ROOT=~/holomed-data /Applications/HolomedStackCounter.app/Contents/MacOS/HolomedStackCounter --source file:/path/to/frames
 ```
 
 `HolomedStackCounter --selftest` (works with `QT_QPA_PLATFORM=offscreen`) imports every module, parses the CoLSR config and
 loads both screens, then exits 0. The live cameras also need `ffmpeg` on the PATH (`brew install ffmpeg`; the launcher adds
 `/opt/homebrew/bin` and `/usr/local/bin`) and the AGX tunnel; video files and frame folders do not.
+
+To rebuild the model release from the local runtime weights (checks all source checksums before packing):
+
+```bash
+python3 tools/model_bundle.py build --version 0.3.0 --url https://MODELS_BUCKET.s3.us-west-2.amazonaws.com/releases/0.3.0/holomed-models-0.3.0.tar.gz
+python3 tools/fetch_models.py --bundle --dest /path/to/data-root
+python3 -m unittest discover -s tools -p 'test_model_bundle.py'
+```
+
+Publish new model sets under a new versioned key, then ship the generated `models-bundle.json` with the app. Never replace
+the existing version's archive: apps pin its size, archive SHA-256 and each member's SHA-256. The manifest is bundled
+with the code; installation does not trust a remotely downloaded manifest. `docs/iam/public-model-bundle.json` records
+the current anonymous-read policy. Legacy per-file fetching (`--group`, `--source`, AWS credentials) remains available.
 
 ## Things to know
 

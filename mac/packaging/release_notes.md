@@ -1,8 +1,15 @@
 Holomed stack counter {{VERSION}} for Apple-silicon Macs (macOS {{MIN_OS}} or newer). Built from {{SHA}}.
 
 The Qt app counts the instruments in each stack on a tray, live from the PTZ cameras or from a video or folder of frames.
-**The download holds the app only, no model weights.** On first launch it shows which weights are missing and how to fetch
-them (about 1.7 GB).
+**The download holds the app only.** First launch automatically downloads and installs the models (2.24 GB download).
+
+## What's new in 0.3.0
+
+- Automatic first-run model setup from a public S3 release archive; no AWS key or SSH needed.
+- All six mask models, CoLSR, BERT and the six counting heads match the local app's runtime set.
+- Download, verification and unpacking progress, with retry after a failure.
+- Archive and per-model SHA-256 checks before loading; downloaded archive and temporary files removed after installation.
+- Closing the app cancels setup and cleans up. Later launches reuse installed models, including offline.
 
 ## What's new in 0.2.1
 
@@ -97,21 +104,17 @@ Things to know:
 
 ## Fetch the models (once, about 1.9 GB)
 
-The first launch opens a "Models needed" screen with a **Fetch models** button. Or, from Terminal, with your org AWS key
-(an admin issues it with the read-only policy in `docs/iam/`):
+The first launch opens a setup screen and downloads the public model bundle automatically. Allow about 4.8 GB free
+while it downloads and unpacks. If the connection fails, use **Retry setup**. To set up the models from Terminal:
 
 ```bash
 A=/Applications/HolomedStackCounter.app/Contents/MacOS
-$A/fetch-models --setup-s3          # paste your AWS access key + secret once (saved to ~/.aws/credentials, chmod 600)
-$A/fetch-models --no-ssh            # download and sha256-check everything from S3
+$A/fetch-models --bundle            # public archive; no credentials
 $A/fetch-models --list              # what is there, nothing transferred
-$A/fetch-models --group phase1 --no-ssh   # optional: the other mask models (Models tab)
 ```
 
-Sources are tried in this order:
-1. dev-workstation over ssh (team machines only; `--no-ssh` skips it);
-2. the org S3 bucket (the aws CLI if installed, otherwise the app's built-in client);
-3. Hugging Face, only as a last resort for `bert-base-uncased`.
+The release's URL and checksums are bundled with the app. Models are retained for later launches; the downloaded archive
+and temporary files are removed. Legacy per-file downloads with an org key remain available through `--source s3`.
 
 Weights go to `~/Library/Application Support/HolomedStackCounter`; set `HOLOMED_ROOT=/some/folder` to use another place.
 Snapshots and resource logs go to `<data root>/out/gui/`.

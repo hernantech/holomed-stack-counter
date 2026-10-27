@@ -23,6 +23,9 @@ top_model_serving/onnx/
 *.tar
 *.tar.gz
 *.tgz
+.models-bundle-installed.json
+.models-bundle.lock
+.models-bundle-work-*/
 
 # Eval frames: tools/fetch_models.py --group eval (the 214 real_v2 1080p PNGs, ~830 MB)
 data/real_v2/frames1080/

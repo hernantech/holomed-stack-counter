@@ -12,7 +12,7 @@ ApplicationWindow {
     minimumWidth: 680
     minimumHeight: 760
     visible: true
-    title: "Stack counter: models needed"
+    title: "Stack counter: model setup"
     color: Theme.bg
 
     palette {
@@ -33,7 +33,7 @@ ApplicationWindow {
         anchors.margins: 32
         spacing: 14
 
-        Text { text: "Models needed"; color: Theme.text; font.pixelSize: 22; font.weight: Font.DemiBold }
+        Text { text: "Setting up models"; color: Theme.text; font.pixelSize: 22; font.weight: Font.DemiBold }
         Text { text: setup.intro; color: Theme.muted; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
 
         Divider { Layout.topMargin: 4 }
@@ -66,7 +66,7 @@ ApplicationWindow {
         }
 
         Divider { Layout.topMargin: 4 }
-        Heading { text: "Fetch them" }
+        Heading { text: "Download and install" }
         Text { text: setup.sourcesNote; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
         Rectangle {
             Layout.fillWidth: true

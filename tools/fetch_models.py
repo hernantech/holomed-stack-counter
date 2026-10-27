@@ -20,19 +20,21 @@ Usage:
   python tools/fetch_models.py --source s3           # force one source kind (mirror | dev-workstation | s3 | hf | export)
   python tools/fetch_models.py --dest DIR            # fetch into another root (default: $HOLOMED_ROOT, else this checkout)
   python tools/fetch_models.py --group app           # only what the Qt app needs: seg7_432 + phase2 (~1.7 GB)
+  python tools/fetch_models.py --bundle              # all runtime models from the public release archive, no credentials
 S3 with your own org AWS key (no aws CLI or boto3 needed):
   python tools/fetch_models.py --setup-s3            # paste your access key once -> ~/.aws/credentials [holomed] (chmod 600)
   python tools/fetch_models.py --check-s3            # which S3 objects your key can read (HEAD only, nothing downloaded)
   python tools/fetch_models.py --source s3           # fetch only from S3 objects (bert-base-uncased: --source s3-files)
   python tools/fetch_models.py --print-iam-policy    # the read-only IAM policy an admin attaches to org users
-Inside the packaged app (HolomedStackCounter.app/Contents/MacOS/fetch-models) the defaults are --group app and
+Inside the packaged app (HolomedStackCounter.app/Contents/MacOS/fetch-models) the defaults are --bundle and
 --dest ~/Library/Application Support/HolomedStackCounter (or $HOLOMED_ROOT), the app's data root.
 Stdlib only. Never overwrites a file whose sha256 already matches; a mismatching file is moved aside to <name>.bad.
 """
-import argparse, configparser, getpass, hashlib, json, os, shutil, subprocess, sys, tarfile, tempfile
+import argparse, configparser, getpass, hashlib, json, os, shutil, signal, subprocess, sys, tarfile, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import s3lite  # noqa: E402
+import model_bundle  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANIFEST = os.path.join(ROOT, 'models.json')
@@ -295,9 +297,10 @@ def iam_policy(items, M):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--group', action='append', help='phase1 | phase2 | app (seg7_432 + phase2) | eval | train | extra | all '
-                    '(default phase1 + phase2; app inside the packaged app)')
+                    '(default phase1 + phase2; public bundle inside the packaged app)')
     ap.add_argument('--only', default='', help='comma list of item ids')
     ap.add_argument('--list', action='store_true')
+    ap.add_argument('--bundle', action='store_true', help='install all runtime models from the public release archive; no AWS key or SSH needed')
     ap.add_argument('--source', default='auto', choices=('auto',) + ORDER)
     ap.add_argument('--mirror', default='', help='another checkout to copy from (same layout)')
     ap.add_argument('--remote', default='user@dev.example')
@@ -319,6 +322,14 @@ def main():
         ids = set(a.only.split(','))
         items = [it for it in M['items'] if it['id'] in ids]
     dest = os.path.abspath(os.path.expanduser(a.dest))
+    if a.bundle or (BUNDLED and a.source == 'auto' and not any((a.group, a.only, a.list, a.setup_s3, a.check_s3, a.print_iam_policy))):
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+        try:
+            model_bundle.install(dest, log=lambda line: print(line, flush=True))
+        except (OSError, ValueError, tarfile.TarError) as e:
+            print(f'Model setup failed: {e}. Retry to download a fresh archive.', file=sys.stderr, flush=True)
+            sys.exit(1)
+        return
     if a.print_iam_policy:
         print(json.dumps(iam_policy(items, M), indent=2))
         return
