@@ -60,6 +60,28 @@ class PortalTests(unittest.TestCase):
             time.sleep(.01)
         self.fail(str(self.portal.portal_state()))
 
+    def wait_settled(self):
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            state = self.portal.portal_state()
+            if not state['pending']: return state
+            for source in list(self.sources.values()):
+                if not source.closed: source.emit()
+            time.sleep(.01)
+        self.fail(str(self.portal.portal_state()))
+
+    def assert_still_publishing(self, descriptors):
+        start = len(self.worker.published)
+        # Allow the reduced profile's sampler to accept a post-failure frame.
+        time.sleep(.14)
+        for fid in descriptors: self.sources[fid].emit()
+        emitted = {meta['stream_id']: (meta, au) for meta, au in self.worker.published[start:]}
+        self.assertEqual(set(emitted), set(descriptors))
+        for fid, descriptor in descriptors.items():
+            meta, au = emitted[fid]
+            for key in ('session_id', 'config_epoch'): self.assertEqual(meta[key], descriptor[key])
+            self.assertIn(b'native' if descriptor['forwarding']['profile'] == 'native' else b'reduced', au)
+
     def test_three_modes_local_native_and_remote_profiles(self):
         ack = self.portal.command('ptz5x', 'portal', {'mode': 'priority'})
         self.assertTrue(ack['pending'])
@@ -93,6 +115,7 @@ class PortalTests(unittest.TestCase):
 
     def test_encoder_failure_never_claims_requested_quality_applied(self):
         old_policy = copy.deepcopy(self.portal.policy)
+        old_descriptors = copy.deepcopy(self.worker.streams)
         def broken(*args, **kwargs): raise RuntimeError('fixture encoder unavailable')
         self.portal.encoder_factory = broken
         self.portal.command('ptz5x', 'portal', {'primary_profile': '720p'})
@@ -103,6 +126,67 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(state['policy'], old_policy)
         self.assertEqual(state['requested']['primary_profile'], '720p')
         self.assertEqual(self.worker.streams['ptz5x']['forwarding']['profile'], 'native')
+        self.assert_still_publishing(old_descriptors)
+
+    def test_later_encoder_failure_preserves_all_previous_paths(self):
+        self.portal.command('ptz5x', 'portal', {'mode': 'priority'})
+        self.wait_policy('priority')
+        old_descriptors = copy.deepcopy(self.worker.streams)
+        old_encoders = {fid: self.portal.gateways[fid].rendition.encoder
+                        for fid in ('realsense', 'ptz20x')}
+        def factory(*args, **kwargs):
+            if len(created) == 2: raise RuntimeError('last encoder unavailable')
+            encoder = Encoder(*args, **kwargs); created.append(encoder); return encoder
+        created = []
+        self.portal.encoder_factory = factory
+        self.portal.command('ptz5x', 'portal', {'primary_profile': '720p', 'preview_profile': '720p'})
+        self.assertIn('last encoder unavailable', self.wait_settled()['error'])
+        self.assertEqual(self.worker.streams, old_descriptors)
+        self.assert_still_publishing(old_descriptors)
+        self.assertTrue(all(not encoder.closed for encoder in old_encoders.values()))
+        self.assertTrue(all(encoder.closed for encoder in created))
+
+    def test_failed_addition_then_revert_closes_abandoned_source_and_encoder(self):
+        created = []
+        def encoder_factory(*args, **kwargs):
+            encoder = Encoder(*args, **kwargs); created.append(encoder); return encoder
+        def source_factory(fid, spec):
+            if fid == 'ptz20x': raise RuntimeError('camera unavailable')
+            self.sources[fid] = Source(); return self.sources[fid]
+        self.portal.encoder_factory = encoder_factory
+        self.portal.source_factory = source_factory
+        self.portal.command('ptz5x', 'portal', {'mode': 'priority'})
+        self.assertIn('camera unavailable', self.wait_settled()['error'])
+        abandoned = self.sources['realsense']
+        self.assertTrue(abandoned.closed)
+        self.assertTrue(created)
+        self.assertTrue(all(encoder.closed for encoder in created))
+        self.portal.command('ptz5x', 'portal', {'mode': 'single'})
+        self.wait_policy('single')
+        self.assertIsNone(self.portal.gateways['realsense'].src)
+        self.assertIsNone(self.portal.gateways['realsense'].rendition)
+        self.assert_still_publishing(self.worker.streams)
+
+    def test_superseded_preparation_closes_unused_sources_and_encoders(self):
+        class WaitingEncoder(Encoder):
+            def push(self, *args): pass
+        created = []
+        def factory(*args, **kwargs):
+            encoder = WaitingEncoder(*args, **kwargs); created.append(encoder); return encoder
+        self.portal.encoder_factory = factory
+        self.portal.command('ptz5x', 'portal', {'mode': 'priority'})
+        deadline = time.monotonic() + 2
+        while len(created) < 2 and time.monotonic() < deadline: time.sleep(.01)
+        self.assertEqual(len(created), 2)
+        self.assertTrue(self.portal.portal_state()['pending'])
+        self.assert_still_publishing(self.worker.streams)
+        abandoned = [self.sources[fid] for fid in ('realsense', 'ptz20x')]
+        self.portal.command('ptz5x', 'portal', {'mode': 'single'})
+        self.wait_policy('single')
+        self.assertTrue(all(source.closed for source in abandoned))
+        self.assertTrue(all(encoder.closed for encoder in created))
+        self.assertIsNone(self.portal.gateways['realsense'].src)
+        self.assertIsNone(self.portal.gateways['ptz20x'].src)
 
     def test_local_native_video_is_separate_from_reduced_cloud(self):
         local = []

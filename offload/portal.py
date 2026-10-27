@@ -1,6 +1,7 @@
 """Three-feed site portal: independent local focus, global uplink/compute policy."""
 import argparse
 import collections
+from contextlib import ExitStack
 import copy
 from pathlib import Path
 import signal
@@ -37,11 +38,42 @@ class _LocalViewer:
         self.feed.portal.wake.set()
 
 
+class _PreparedPath:
+    """Candidate uplink with its own identity/cache; the applied path stays live."""
+    def __init__(self, feed, desired, base):
+        self.feed, self.desired, self.base = feed, desired, base
+        self.descriptor = copy.deepcopy(base)
+        if feed.path_signature != desired: self.descriptor['config_epoch'] += 1
+        self.rendition, self.closed = None, False
+        self.gop, self.gop_bytes = collections.deque(), 0
+
+    def encoded(self, seq, capture, key, au, decode_seq):
+        feed = self.feed
+        with feed.lock:
+            if self.closed: return
+            if feed.preparation is self:
+                meta = {k: self.descriptor[k] for k in ('stream_id', 'session_id', 'config_epoch')}
+                meta.update(seq=seq, capture_monotonic_us=capture, keyframe=key, decode_seq=decode_seq)
+                if key: self.gop.clear(); self.gop_bytes = 0
+                if key or self.gop:
+                    self.gop.append((meta, au)); self.gop_bytes += len(au)
+                    if len(self.gop) > 200 or self.gop_bytes > 16 * 1024 * 1024:
+                        self.gop.clear(); self.gop_bytes = 0
+            elif feed.rendition is self.rendition:
+                feed.encoded(identity(self.descriptor), seq, capture, key, au, decode_seq)
+        feed.portal.wake.set()
+
+    def close(self):
+        with self.feed.lock: self.closed = True
+        if self.rendition: self.rendition.close()
+
+
 class PortalFeed(EdgeGateway):
     def __init__(self, portal, feed_id, spec):
         self.portal, self.feed_id, self.spec = portal, feed_id, spec
         self.profile, self.inference_enabled, self.path_signature = None, False, None
         self.rendition, self.rendition_identity = None, None
+        self.preparation = None
         self.cloud_gop, self.gop_bytes = collections.deque(), 0
         self.source_error, self.needs_view_reset = None, False
         super().__init__(_WorkerProxy(portal), folder=str(portal.folder / feed_id), stale_after=portal.stale_after)
@@ -70,9 +102,11 @@ class PortalFeed(EdgeGateway):
         while len(self.provenance) > 1024: self.provenance.popitem(last=False)
 
     def on_frame(self, frame, receipt, source):
-        rendition = self.rendition
-        if source is self.src and rendition is not None:
-            rendition.push(frame, source.seq, int(receipt * 1e6))
+        if source is self.src:
+            rendition, preparation = self.rendition, self.preparation
+            if rendition is not None: rendition.push(frame, source.seq, int(receipt * 1e6))
+            if preparation is not None and preparation.rendition is not None:
+                preparation.rendition.push(frame, source.seq, int(receipt * 1e6))
         self.portal.wake.set()
 
     def encoded(self, expected, seq, capture, key, au, decode_seq):
@@ -95,7 +129,12 @@ class PortalFeed(EdgeGateway):
             self.cloud_gop.clear(); self.gop_bytes = 0
         if old: old.close()
 
+    def discard_preparation(self):
+        with self.lock: old, self.preparation = self.preparation, None
+        if old: old.close()
+
     def detach(self):
+        self.discard_preparation()
         self.close_rendition()
         if self.rec.on: self.rec.stop()
         old = self.src
@@ -177,6 +216,7 @@ class PortalController:
         self.thread = threading.Thread(target=self._run, daemon=True, name='portal-orchestrator')
         self.request_started = time.monotonic()
         self.last_telemetry = 0
+        self.preparing_target = None
 
     def start(self):
         self.thread.start(); self.wake.set(); return self
@@ -238,39 +278,48 @@ class PortalController:
                 raise
         if getattr(feed.src, 'error', None): raise ValueError(str(feed.src.error))
         desired = profile_for(policy, feed.feed_id), feed.feed_id in policy['inference_feeds']
-        if feed.path_signature != desired:
-            feed.close_rendition()
-            with feed.lock:
-                feed.profile, feed.inference_enabled = desired
-                feed.path_signature = desired
-                feed.config_epoch += 1
-                feed._invalidate()
         current = feed.descriptor()
         st = getattr(feed.src, 'stream', {}) or {}
         if not st.get('width') or not st.get('height'): return None
-        if feed.profile == 'native':
+        replace = feed.path_signature != desired or (desired[0] != 'native' and
+                    feed.rendition_identity != identity(current))
+        preparation = feed.preparation
+        if preparation and (not replace or preparation.base != current or preparation.desired != desired):
+            feed.discard_preparation(); preparation = None
+        if replace and preparation is None:
+            preparation = _PreparedPath(feed, desired, current)
+            with feed.lock: feed.preparation = preparation
+            if desired[0] != 'native':
+                preparation.rendition = UplinkRendition(desired[0], st['width'], st['height'], current['fps'],
+                    preparation.encoded, mode=self.encoder_mode, encoder_factory=self.encoder_factory)
+                frame, seq, capture = feed.src.latest()
+                if frame is not None: preparation.rendition.push(frame, seq, int(capture * 1e6))
+        if preparation: current = copy.deepcopy(preparation.descriptor)
+        if desired[0] == 'native':
             if not feed.fanout.relay.since_key(): return None
             current['forwarding'] = dict(profile='native', width=st['width'], height=st['height'],
                 fps=current['fps'], bitrate=None, encoder='passthrough')
         else:
-            if feed.rendition_identity != identity(current):
-                feed.close_rendition()
-                expected = identity(current)
-                rendition = UplinkRendition(feed.profile, st['width'], st['height'], current['fps'],
-                    lambda *args: feed.encoded(expected, *args), mode=self.encoder_mode, encoder_factory=self.encoder_factory)
-                feed.rendition, feed.rendition_identity = rendition, expected
-                frame, seq, capture = feed.src.latest()
-                if frame is not None: rendition.push(frame, seq, int(capture * 1e6))
-            quality = feed.rendition.status()
+            rendition = preparation.rendition if preparation else feed.rendition
+            quality = rendition.status()
             if quality['error']: raise ValueError(quality['error'])
             if not quality['ready']: return None
             current.update(codec='h264', width=quality['width'], height=quality['height'], fps=quality['fps'])
             current['forwarding'] = {k: quality[k] for k in ('profile', 'width', 'height', 'fps', 'bitrate', 'encoder')}
-        current['inference_enabled'] = feed.inference_enabled
+        current['inference_enabled'] = desired[1]
         return current
+
+    def _abandon_preparations(self):
+        for fid, feed in self.gateways.items():
+            feed.discard_preparation()
+            if fid not in self.active_descriptors and feed.src is not None: feed.detach()
+        self.preparing_target = None
 
     def _reconcile(self):
         with self.lock: target = copy.deepcopy(self.requested)
+        if target != self.preparing_target:
+            self._abandon_preparations()
+            self.preparing_target = target
         descriptors, failures = {}, []
         for feed_id in forwarded_feeds(target):
             feed = self.gateways[feed_id]
@@ -280,33 +329,67 @@ class PortalController:
             except Exception as exc:
                 feed.source_error = str(exc)[:400]
                 failures.append(feed_id + ': ' + feed.source_error)
+        with self.lock: superseded = target != self.requested
+        if superseded:
+            self._abandon_preparations(); return
         if failures:
-            with self.lock: self.pending, self.error = False, '; '.join(failures)
+            self._abandon_preparations()
+            with self.lock:
+                if target == self.requested: self.pending, self.error = False, '; '.join(failures)
             self._send_state(); return
         if set(descriptors) != set(forwarded_feeds(target)):
             if time.monotonic() - self.request_started > 20:
-                with self.lock: self.pending, self.error = False, 'source/encoder readiness timeout'
+                self._abandon_preparations()
+                with self.lock:
+                    if target == self.requested: self.pending, self.error = False, 'source/encoder readiness timeout'
                 self._send_state()
             return
-        with self.lock:
+        retired = []
+        with self.lock, ExitStack() as locks:
             if target != self.requested: return
+            for fid in descriptors: locks.enter_context(self.gateways[fid].lock)
+            # Source reconnects/settings commands can invalidate a candidate while
+            # the orchestrator waits on another feed. Re-prepare before committing.
+            for fid, descriptor in descriptors.items():
+                feed = self.gateways[fid]
+                base = feed.preparation.base if feed.preparation else descriptor
+                if identity(base) != identity(feed.descriptor()): return
             previous = self.active_descriptors
             self.worker.set_streams(descriptors, target)
+            replay_by_feed = {}
+            for fid, descriptor in descriptors.items():
+                feed = self.gateways[fid]
+                if descriptor == previous.get(fid): continue
+                native = feed.fanout.relay.since_key()
+                preparation = feed.preparation
+                if preparation:
+                    if feed.rendition: retired.append(feed.rendition)
+                    feed.profile, feed.inference_enabled = preparation.desired
+                    feed.path_signature = preparation.desired
+                    feed.config_epoch = descriptor['config_epoch']
+                    feed._invalidate()
+                    feed.rendition = preparation.rendition
+                    feed.rendition_identity = identity(descriptor) if feed.rendition else None
+                    feed.cloud_gop, feed.gop_bytes = preparation.gop, preparation.gop_bytes
+                    feed.preparation = None
+                if feed.profile == 'native':
+                    replay_by_feed[fid] = [(dict(stream_id=fid, session_id=descriptor['session_id'],
+                        config_epoch=descriptor['config_epoch'], seq=seq, capture_monotonic_us=pts, keyframe=key), au)
+                        for seq, pts, key, au in native]
+                else: replay_by_feed[fid] = list(feed.cloud_gop)
             self.active_descriptors = descriptors
             self.policy, self.pending, self.error, self.applied_once = target, False, None, True
-        for fid, descriptor in descriptors.items():
-            feed = self.gateways[fid]
-            if descriptor != previous.get(fid):
+            for fid, replay in replay_by_feed.items():
+                feed = self.gateways[fid]
                 feed.needs_view_reset = True
-                with feed.lock:
-                    feed.need_key = True
-                    if feed.profile == 'native':
-                        replay = [(dict(stream_id=fid, session_id=descriptor['session_id'], config_epoch=descriptor['config_epoch'],
-                                        seq=seq, capture_monotonic_us=pts, keyframe=key), au)
-                                  for seq, pts, key, au in feed.fanout.relay.since_key()]
-                    else: replay = list(feed.cloud_gop)
-                    for meta, au in replay: feed._cloud_publish(meta, au)
-        for fid in set(previous) - set(descriptors): self.gateways[fid].detach()
+                feed.need_key = True
+                for meta, au in replay: feed._cloud_publish(meta, au)
+        for rendition in retired: rendition.close()
+        for fid, feed in self.gateways.items():
+            if fid not in descriptors:
+                if feed.src is not None: feed.detach()
+                feed.source_error = None
+        self.preparing_target = None
         self._send_state()
 
     def refresh_health(self):
@@ -333,6 +416,7 @@ class PortalController:
                 if pending: self._reconcile()
                 if time.monotonic() - self.last_telemetry >= 1: self.refresh_health()
             except Exception as exc:
+                self._abandon_preparations()
                 with self.lock: self.pending, self.error = False, str(exc)[:500]
                 self._send_state()
 
@@ -376,7 +460,7 @@ class PortalController:
         if self.thread.is_alive(): self.thread.join(timeout=5)
         self.active_descriptors = {}
         for feed in self.gateways.values():
-            feed.close_rendition(); feed.stop()
+            feed.discard_preparation(); feed.close_rendition(); feed.stop()
 
 
 def parser():
