@@ -148,6 +148,15 @@ def validate_stream(stream):
     return copy.deepcopy(stream)
 
 
+def _finite_number(value):
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
+def _coordinate(value):
+    # The shared renderer converts polygons to OpenCV's signed int32 points.
+    return _finite_number(value) and -(2**31) <= value <= 2**31-1
+
+
 def validate_result(result):
     _identity(result); _int(result, 'seq'); _int(result, 'capture_monotonic_us')
     if type(result.get('v')) is not int or result['v'] != 1: raise ValueError('invalid version')
@@ -165,15 +174,26 @@ def validate_result(result):
         if not isinstance(rows, list) or len(rows) > 10000: raise ValueError('invalid '+key)
         for row in rows:
             if not isinstance(row, dict): raise ValueError('invalid '+key+' entry')
-            if 'polys' in row:
-                polys = row['polys']
-                if not isinstance(polys, list) or len(polys) > 10000: raise ValueError('invalid polygons')
-                for polygon in polys:
-                    if not isinstance(polygon, list) or len(polygon) > 100000: raise ValueError('invalid polygon')
-                    for pair in polygon:
-                        if not isinstance(pair, list) or len(pair) != 2: raise ValueError('invalid polygon coordinate')
-                        if any(type(x) not in (int, float) or not math.isfinite(x) for x in pair):
-                            raise ValueError('invalid polygon coordinate')
+            if key == 'instances':
+                _int(row, 'class_id', 0, 2**31-1)
+                _text(row, 'name')
+                if not _finite_number(row.get('score')): raise ValueError('invalid instance score')
+                box = row.get('xyxy')
+                if not isinstance(box, list) or len(box) != 4 or any(not _coordinate(x) for x in box):
+                    raise ValueError('invalid instance xyxy')
+            else:
+                _int(row, 'track')
+                for flag in ('skipped', 'occluded'):
+                    if flag in row and type(row[flag]) is not bool: raise ValueError('invalid stack '+flag)
+                if row.get('shown') is not None and not _finite_number(row['shown']):
+                    raise ValueError('invalid stack shown')
+            polys = row.get('polys')
+            if not isinstance(polys, list) or len(polys) > 10000: raise ValueError('invalid polygons')
+            for polygon in polys:
+                if not isinstance(polygon, list) or len(polygon) > 100000: raise ValueError('invalid polygon')
+                for pair in polygon:
+                    if not isinstance(pair, list) or len(pair) != 2 or any(not _coordinate(x) for x in pair):
+                        raise ValueError('invalid polygon coordinate')
     _json(result, MAX_JSON)
     return result
 

@@ -122,3 +122,38 @@ class LabelValidationTests(unittest.TestCase):
                        dict(counter=1),dict(mask_model=''),dict(uid=[]),
                        dict(stacks=[dict(polys=[[[0,1,2]]])])):
             with self.assertRaises(ValueError,msg=str(change)): P.validate_result(dict(result,**change))
+
+    def test_requires_renderer_fields_on_nonempty_label_rows(self):
+        result=dict(meta(),v=1,frame=dict(width=1920,height=1080),stacks=[],instances=[],classes={},t_ms={},
+                    n_inst=1,counter=True,mask_model='seg7_432',counter_heads='pool_v1',uid=1)
+        polygon=[[[1,1],[12,1],[12,12],[1,12]]]
+        instance=dict(class_id=2,name='forcep',score=.8,xyxy=[1,1,12,12],polys=polygon)
+        stack=dict(track=1,shown=3,occluded=False,skipped=False,polys=polygon)
+        valid=dict(result,instances=[instance],stacks=[stack])
+        self.assertIs(P.validate_result(valid),valid)
+        malformed_instances=[{}]
+        for field in ('class_id','name','score','xyxy','polys'):
+            malformed_instances.append({k:v for k,v in instance.items() if k!=field})
+        for change in (dict(class_id=True),dict(class_id='2'),dict(class_id=-1),dict(name=[]),dict(name=''),
+                       dict(score='0.8'),dict(score=True),dict(score=float('inf')),dict(xyxy=[1,2,3]),
+                       dict(xyxy=[1,2,3,False]),dict(xyxy=[1,2,3,float('nan')]),dict(xyxy=[1,2,3,1e300]),dict(polys=None),
+                       dict(polys=[[[1e300,0]]])):
+            malformed_instances.append(dict(instance,**change))
+        for row in malformed_instances:
+            with self.subTest(instance=row), self.assertRaises(ValueError):
+                P.validate_result(dict(result,instances=[row]))
+        for row in ({},dict(polys=polygon),dict(stack,track='1'),dict(stack,track=True),dict(stack,track=-1),
+                    dict(stack,skipped='false'),dict(stack,occluded=[]),dict(stack,shown={})):
+            with self.subTest(stack=row), self.assertRaises(ValueError):
+                P.validate_result(dict(result,stacks=[row]))
+        # Empty arrays remain valid for synthetic/reset records.
+        P.validate_result(dict(result,n_inst=0))
+        import os
+        import sys
+        gui=os.path.join(os.path.dirname(os.path.dirname(__file__)),'mac','gui')
+        if gui not in sys.path: sys.path.insert(0,gui)
+        import overlay_draw
+        layer,mask,heat,tags=overlay_draw.render_record(valid,1920,1080,{'instances','outlines','counts'})
+        self.assertEqual(layer.shape,(1080,1920,3))
+        self.assertTrue(mask.any())
+        self.assertEqual(tags[0]['text'],'3')
