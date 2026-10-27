@@ -106,5 +106,195 @@ class ViewerTests(unittest.TestCase):
 
 
 
+class EdgeTests(unittest.TestCase):
+    def setUp(self):
+        from offload.edge import EdgeGateway
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        class Worker:
+            def __init__(self):
+                self.streams, self.aus = [], []
+            def set_stream(self, stream):
+                self.streams.append(stream)
+            def publish(self, meta, au):
+                self.aus.append((meta, au))
+            def status(self):
+                return {'connected': False}
+        class Viewer:
+            def __init__(self):
+                self.labels, self.video, self.resets = [], [], []
+            def on_result(self, r):
+                self.labels.append(r)
+            def _on_au(self, *args):
+                self.video.append(args)
+            def reset_stream(self, r):
+                self.resets.append(r)
+        self.worker, self.viewer = Worker(), Viewer()
+        self.edge = EdgeGateway(self.worker, self.viewer, self.tmp.name, stale_after=.5, result_validator=lambda r: r)
+        self.addCleanup(self.edge.stop)
+        self.source = SimpleNamespace(passthrough_codec='h264', stream={'width': 320, 'height': 240},
+                                      nominal_fps=10, label='test', status='running', error=None,
+                                      close=lambda: None, ref_of=lambda n: {'index': n})
+        self.edge.attach_source('cam102', self.source)
+
+    def publish(self, seq=1):
+        self.edge.fanout.au(seq, b'\x00\x00\x01\x65test')
+        return dict(self.worker.aus[-1][0], v=1, frame={'width': 1920, 'height': 1080}, stacks=[], instances=[])
+
+    def test_accept_requires_published_identity_increasing_sequence(self):
+        r = self.publish()
+        self.assertFalse(self.edge.on_result(dict(r, capture_monotonic_us=r['capture_monotonic_us'] + 1)))
+        self.assertTrue(self.edge.on_result(r))
+        self.assertFalse(self.edge.on_result(r))
+        newer = self.publish(3)
+        older = self.publish(2)
+        self.assertTrue(self.edge.on_result(newer))
+        self.assertFalse(self.edge.on_result(older))
+        self.assertEqual(self.edge.state()['result']['seq'], 3)
+
+    def test_config_flush_rejects_old_results_and_waits_for_key(self):
+        old = self.publish()
+        self.edge.set_power('paused')
+        self.assertFalse(self.edge.on_result(old))
+        self.edge.fanout.au(2, b'\x00\x00\x01\x41inter')
+        self.assertEqual(len(self.worker.aus), 1)
+        current = self.publish(3)
+        self.assertGreater(current['config_epoch'], old['config_epoch'])
+        self.assertTrue(self.edge.on_result(current))
+
+    def test_restart_rotates_session_and_clears_labels(self):
+        old = self.publish()
+        self.edge.on_result(old)
+        self.edge.fanout.restart(2)
+        self.assertFalse(self.edge.on_result(old))
+        self.assertNotEqual(old['session_id'], self.edge.descriptor()['session_id'])
+        self.assertIsNone(self.edge.state()['result'])
+        self.assertEqual(self.viewer.resets[-1]['stacks'], [])
+
+    def test_stale_and_disconnect_clear_labels_without_stopping_video(self):
+        self.edge.on_result(self.publish())
+        self.edge.check_stale(time.monotonic() + 1)
+        self.assertIsNone(self.edge.state()['result'])
+        self.assertIn('stale', self.edge.state()['runtime']['error'])
+        self.edge.on_result(self.publish(2))
+        self.edge.on_worker_state({'connected': False})
+        self.assertIsNone(self.edge.state()['result'])
+        self.publish(3)
+        self.assertEqual(len(self.viewer.video), 3)
+
+    def test_provenance_is_bounded_and_nonfinite_rejected(self):
+        for seq in range(1030):
+            r = self.publish(seq)
+        self.assertEqual(len(self.edge.provenance), 1024)
+        self.assertFalse(self.edge.on_result(dict(r, invalid=float('nan'))))
+
+    def test_obsolete_worker_state_ignored_and_desired_not_active(self):
+        st = self.edge.state()
+        self.assertIsNone(st['models']['mask']['active'])
+        d = self.edge.descriptor()
+        w = dict(stream_id=d['stream_id'], session_id=d['session_id'], config_epoch=d['config_epoch'],
+                 ready=False, runtime={}, models={'mask': {'active': 'seg7_432'}}, power={}, toggles={}, error='load failed')
+        self.edge.on_worker_state(dict(w, session_id='obsolete'))
+        self.assertIsNone(self.edge.state()['models']['mask']['active'])
+        self.edge.on_worker_state(w)
+        self.assertIn('load failed', self.edge.state()['runtime']['error'])
+
+    def test_disconnect_invalidates_published_results(self):
+        old = self.publish()
+        self.edge.on_worker_state({'connected': False})
+        self.assertFalse(self.edge.on_result(old))
+        self.assertNotEqual(old['session_id'], self.edge.session_id)
+
+    def test_config_discards_partial_au_and_cached_gop(self):
+        self.publish()
+        self.edge.set_power('off')
+        self.assertEqual(self.edge.fanout.relay.since_key(), [])
+
+    def test_controls_reject_invalid_and_display_toggle_keeps_epoch(self):
+        epoch = self.edge.config_epoch
+        self.edge.toggle(points=True)
+        self.assertEqual(epoch, self.edge.config_epoch)
+        for method, value in ((self.edge.set_power, 'bogus'), (self.edge.set_mask_model, 'missing'),
+                              (self.edge.set_counter, 'missing'), (self.edge.set_device, 'cpu')):
+            with self.assertRaises(ValueError):
+                method(value)
+        with self.assertRaises(ValueError):
+            self.edge.record_config(video=True)
+
+    def test_feed_roster_aliases_and_missing_realsense_source(self):
+        self.assertEqual(self.edge.resolve_feed('cam102'), 'ptz5x')
+        self.assertEqual(self.edge.resolve_feed('cam129'), 'ptz20x')
+        self.assertIn('realsense', self.edge.state()['feeds'])
+        with self.assertRaisesRegex(ValueError, 'configure'):
+            self.edge.set_source('realsense')
+
+    def test_feed_credentials_not_exposed_in_viewer_state(self):
+        self.edge.feeds['realsense'].update(configured=True, adapter='rtsp', url='rtsp://user:secret@camera/live')
+        self.assertNotIn('secret', json.dumps(self.edge.state()))
+
+    def test_snapshot_uses_local_frame_and_accepted_labels(self):
+        import numpy as np
+        self.source.latest = lambda: (np.zeros((1080, 1920, 3), dtype=np.uint8), 1, time.monotonic())
+        self.edge.on_result(self.publish())
+        snapshot = self.edge.snapshot()
+        folder = Path(snapshot['dir'])
+        self.assertTrue(all((folder / f).is_file() for f in snapshot['files']))
+        meta = json.loads((folder / snapshot['files'][2]).read_text())
+        self.assertEqual(meta['result']['seq'], 1)
+
+    def test_recording_raw_and_jsonl_have_frame_identity(self):
+        self.edge.record(True)
+        r = self.publish()
+        self.edge.on_result(r)
+        path = Path(self.edge.rec.status()['dir'])
+        self.edge.record(False)
+        self.assertGreater((path / 'raw.h264').stat().st_size, 0)
+        records = [json.loads(x) for x in (path / 'labels.jsonl').read_text().splitlines()]
+        self.assertEqual(records[0]['seq'], r['seq'])
+        self.assertEqual(records[0]['ref']['index'], r['seq'])
+        self.assertTrue((path / 'video.jsonl').is_file())
+
+
+class WireTests(unittest.TestCase):
+    def test_synthetic_two_real_tls_viewers(self):
+        from offload.edge import EdgeGateway, SyntheticSource
+        class Worker:
+            def set_stream(self, stream):
+                pass
+            def publish(self, meta, au):
+                pass
+        with tempfile.TemporaryDirectory() as d:
+            edge = EdgeGateway(Worker(), folder=d)
+            link = TL.TabletLink(edge, host='127.0.0.1', port=0, folder=d + '/viewers',
+                                 max_clients=8, video='passthrough', log=lambda *a: None)
+            edge.viewer = link
+            source = SyntheticSource(1.5)
+            edge.attach_source('cam102', source)
+            link.start()
+            self.addCleanup(link.stop)
+            self.addCleanup(edge.stop)
+            token = link.trust.pair(link.trust.code, 'test', 'test')
+            clients = [TL.Probe('127.0.0.1', link.port, link.trust.fingerprint) for _ in range(2)]
+            for client in clients:
+                self.addCleanup(client.close)
+                client.send({'t': 'hello', 'token': token})
+                while True:
+                    kind, msg = client.recv(3)
+                    if kind == 'json' and msg.get('t') == 'welcome':
+                        break
+            source.start()
+            for client in clients:
+                for _ in range(30):
+                    kind, msg = client.recv(4)
+                    if kind == 'video':
+                        self.assertTrue(msg['key'])
+                        self.assertTrue(TL.has_key('h264', msg['au']))
+                        break
+                else:
+                    self.fail('no synthetic video on real TLS viewer')
+            source.thread.join(4)
+            self.assertIsNone(source.error)
+            self.assertIsNotNone(source.latest()[0])
+
 if __name__ == '__main__':
     unittest.main()
