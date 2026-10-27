@@ -123,6 +123,20 @@ class RealSenseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             RealSenseSource('realsense://', width=63)
 
+    def test_auto_uses_bounded_software_and_rejects_unbounded_native_mode(self):
+        from offload.realsense import make_encoder
+        from unittest.mock import patch
+        native = SimpleNamespace(available=lambda *args: True,
+                                 GstEncoder=lambda *args: self.fail('unbounded native appsrc must not be selected'))
+        with patch.dict(sys.modules, {'sources_linux': native}):
+            encoder = make_encoder(64, 48, 10, lambda *args: None, 'auto')
+            try:
+                self.assertIn('libx264', encoder.encoder)
+            finally:
+                encoder.close()
+            with self.assertRaisesRegex(RuntimeError, 'bounded'):
+                make_encoder(64, 48, 10, lambda *args: None, 'gst')
+
     def test_software_encoder_preserves_sequence_pts_and_decodes_native_size(self):
         import av
         from offload.realsense import SoftwareEncoder

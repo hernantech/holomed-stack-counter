@@ -89,25 +89,13 @@ class SoftwareEncoder:
             raise RuntimeError('RealSense software encoder did not stop')
 
 
-def make_encoder(width, height, fps, on_au, mode='auto'):
-    if mode not in ('auto', 'gst', 'software'):
-        raise ValueError('RealSense encoder must be auto, gst or software')
-    if mode in ('auto', 'gst'):
-        from .edge import tablet_module
-        tablet_module()
-        try:
-            import sources_linux
-            if sources_linux.available('appsrc', 'nvvidconv', 'nvv4l2h264enc', 'appsink'):
-                encoder = sources_linux.GstEncoder(width, height, fps, 'h264', '4M', on_au)
-                if not encoder.alive():
-                    encoder.close()
-                    raise RuntimeError('GStreamer NVENC failed to start')
-                return encoder
-            if mode == 'gst':
-                raise RuntimeError('RealSense gst encoder requires Jetson nvvidconv/nvv4l2h264enc plugins')
-        except Exception:
-            if mode == 'gst':
-                raise
+def make_encoder(width, height, fps, on_au, mode='software'):
+    # Existing GstEncoder uses appsrc max-bytes=0. Until its feeder/native queue
+    # has strict byte bounds and interruptible teardown, USB must not select it.
+    if mode == 'gst':
+        raise RuntimeError('RealSense native encoding is disabled until its appsrc queue is strictly bounded; use software')
+    if mode not in ('auto', 'software'):
+        raise ValueError('RealSense encoder must be software (auto is a compatibility alias)')
     return SoftwareEncoder(width, height, fps, on_au)
 
 
@@ -115,7 +103,7 @@ class RealSenseSource:
     passthrough_codec = 'h264'
     passthrough = None
 
-    def __init__(self, uri='realsense://', width=1280, height=720, fps=30, encoder='auto',
+    def __init__(self, uri='realsense://', width=1280, height=720, fps=30, encoder='software',
                  sdk=None, encoder_factory=None):
         parsed = urlsplit(uri)
         if (parsed.scheme != 'realsense' or parsed.path not in ('', '/') or parsed.query or parsed.fragment

@@ -418,7 +418,7 @@ class EdgeGateway:
                         from .realsense import RealSenseSource
                         source = RealSenseSource(spec['url'], width=spec.get('width', 1280),
                                                  height=spec.get('height', 720), fps=spec.get('fps', 30),
-                                                 encoder=spec.get('encoder', 'auto'))
+                                                 encoder=spec.get('encoder', 'software'))
                     elif spec.get('adapter') == 'camera':
                         source = sources.camera_source(spec['camera'])
                     elif spec.get('adapter') in ('rtsp', 'file'):
@@ -575,8 +575,8 @@ def parser():
     ap.add_argument('--camera-url', action='append', default=[], metavar='FEED=URL', help='feed rtsp://, file://, or USB realsense://SERIAL URL')
     ap.add_argument('--realsense-size', default='1280x720', metavar='WIDTHxHEIGHT', help='USB color profile dimensions')
     ap.add_argument('--realsense-fps', type=int, default=30, help='USB color profile fps')
-    ap.add_argument('--realsense-encoder', default='auto', choices=('auto', 'gst', 'software'),
-                    help='auto uses working Jetson GStreamer NVENC plugins, else explicit libx264/PyAV')
+    ap.add_argument('--realsense-encoder', default='software', choices=('software', 'auto'),
+                    help='bounded libx264/PyAV encoder; auto is a compatibility alias for software')
     ap.add_argument('--synthetic', action='store_true', help='explicit model-free H264 video fixture')
     ap.add_argument('--duration', type=float, help='stop after this many seconds')
     return ap
