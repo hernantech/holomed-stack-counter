@@ -8,6 +8,7 @@ only the worker's atomic heartbeat; it cannot manufacture model/link readiness.
 import argparse
 import ctypes
 import json
+import ipaddress
 import math
 import os
 from pathlib import Path
@@ -40,6 +41,24 @@ def check_config(edge, fingerprint, token_file):
     except (OSError, UnicodeError):
         errors.append('worker token cannot be read')
     return dict(ok=not errors, errors=errors)
+
+
+def check_viewers(port, host, folder, max_clients):
+    errors = []
+    try:
+        port, max_clients = int(port), int(max_clients)
+        if port == 0:
+            return dict(ok=True, enabled=False)
+        if not 1 <= port <= 65535 or not 1 <= max_clients <= 64:
+            errors.append('viewer port must be 1..65535 and max viewers 1..64')
+        ip = ipaddress.ip_address(host)
+        if ip.version != 4 or not (ip.is_loopback or ip in ipaddress.ip_network('100.64.0.0/10')):
+            errors.append('viewer host must be a literal IPv4 loopback or Tailscale IP')
+    except (ValueError, TypeError):
+        errors.append('viewer port/count or host invalid; use a literal loopback or Tailscale IP')
+    if not folder or not Path(folder).is_absolute():
+        errors.append('viewer folder must be an absolute persistent pairing path')
+    return dict(ok=not errors, enabled=True, errors=errors)
 
 
 def check_models(data_root):
@@ -108,6 +127,42 @@ def check_health(status_file, max_age=15):
             details = status.get(section)
             if isinstance(details, dict):
                 errors.append(details.get('error'))
+        feeds = status.get('feeds')
+        if feeds is not None:
+            if not isinstance(feeds, dict) or not feeds:
+                errors.append('no valid feed descriptors')
+                ready, idle = False, False
+            else:
+                policy = status.get('policy') or status.get('portal', {}).get('policy', {})
+                requested = policy.get('inference_feeds')
+                if requested is None:
+                    requested = [fid for fid, feed in feeds.items()
+                                 if isinstance(feed, dict) and feed.get('inference_enabled') is True]
+                if not isinstance(requested, list) or any(fid not in feeds for fid in requested):
+                    errors.append('requested inference feed missing')
+                    requested = list(feeds)
+                    ready, idle = False, False
+                feed_reports = {}
+                for fid, feed in feeds.items():
+                    if not isinstance(feed, dict):
+                        errors.append(f'{fid}: invalid feed descriptor')
+                        feed_reports[fid] = dict(ok=False, ready=False)
+                        continue
+                    ferr = [feed.get('error')]
+                    for section in ('runtime', 'models', 'source'):
+                        details = feed.get(section)
+                        if isinstance(details, dict):
+                            ferr.append(details.get('error'))
+                    ferr = [str(e) for e in ferr if e]
+                    errors.extend(f'{fid}: {e}' for e in ferr)
+                    needed = fid in requested
+                    feed_ready = feed.get('ready') is True
+                    paused = feed.get('power', {}).get('state') in ('paused', 'off')
+                    feed_ok = not ferr and (not needed or feed_ready or paused)
+                    feed_reports[fid] = dict(ok=feed_ok, ready=feed_ready, inference_enabled=needed)
+                ready = bool(requested) and all(feed_reports.get(fid, {}).get('ready') for fid in requested)
+                idle = all(feed_reports.get(fid, {}).get('ok') for fid in feeds)
+                report['feeds'] = feed_reports
         errors = [str(error) for error in errors if error]
         report.update(process=dict(alive=alive, heartbeat_age_seconds=round(age, 1)),
                       link=dict(connected=alive and connected), models=dict(ready=alive and ready),
@@ -133,6 +188,11 @@ def main():
         report['config'] = check_config(os.environ.get('HOLOMED_EDGE', ''),
                                         os.environ.get('HOLOMED_FINGERPRINT', ''),
                                         os.environ.get('HOLOMED_TOKEN_FILE', '/run/secrets/worker_token'))
+    if args.config:
+        report['viewers'] = check_viewers(os.environ.get('HOLOMED_VIEWERS', '0'),
+                                          os.environ.get('HOLOMED_VIEWER_HOST', '127.0.0.1'),
+                                          os.environ.get('HOLOMED_VIEWER_FOLDER', '/data/viewers'),
+                                          os.environ.get('HOLOMED_MAX_VIEWERS', '8'))
     if args.runtime:
         report['runtime'] = check_runtime()
     if args.models:

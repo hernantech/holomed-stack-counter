@@ -26,6 +26,10 @@ services:
       HOLOMED_WORKER_ID: ${HOLOMED_WORKER_ID:-cloud-worker}
       HOLOMED_THREADS: ${HOLOMED_THREADS:-4}
       HOLOMED_STATUS_FILE: /run/holomed/status.json
+      HOLOMED_VIEWERS: ${HOLOMED_VIEWERS:-0}
+      HOLOMED_VIEWER_HOST: ${HOLOMED_VIEWER_HOST:-127.0.0.1}
+      HOLOMED_VIEWER_FOLDER: /data/viewers
+      HOLOMED_MAX_VIEWERS: ${HOLOMED_MAX_VIEWERS:-8}
       NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
     volumes:
       - type: bind

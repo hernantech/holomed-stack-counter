@@ -24,7 +24,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 ARG HOLOMED_UID=10001
 ARG HOLOMED_GID=10001
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-venv ca-certificates libglib2.0-0 libgl1 libgomp1 \
+    python3 python3-venv openssl ca-certificates libglib2.0-0 libgl1 libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid ${HOLOMED_GID} holomed \
     && useradd --uid ${HOLOMED_UID} --gid ${HOLOMED_GID} --create-home holomed \

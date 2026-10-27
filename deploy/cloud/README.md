@@ -1,12 +1,15 @@
 # Cloud inference worker
 
-Run the cloud worker on **Linux amd64, GCP H100 or RTX PRO 6000 Blackwell**. The Jetson owns cameras, recordings,
-viewer pairing and video. This container connects outward to the Jetson over the host's Tailscale interface and returns
-metadata. It has no inbound listener, encoder, MJPEG server or published ports. Jetson ARM/JetPack deployment is separate.
+Run the cloud worker on **Linux amd64, GCP H100 or RTX PRO 6000 Blackwell**. The Jetson owns cameras and recordings.
+This container connects outward to the Jetson over the host's Tailscale interface and returns metadata. An optional
+paired viewer listener relays the uploaded compressed video, with separate cloud pairing credentials and persistent
+storage. It defaults off; when enabled, bind explicitly to loopback or the cloud host's Tailscale IPv4 address.
+The cloud does no video encoding and Compose publishes no ports. Jetson ARM/JetPack deployment is separate.
 
 The worker decodes complete H.264/HEVC access units in software with PyAV and resizes decoded BGR frames to
 1920×1080 with `INTER_AREA`. Inference remains fp32, TF32 disabled, with the existing counting/tracking math.
-It continuously decodes, keeping one inference in flight and only the newest pending frame.
+It isolates decoder and inference history per feed, serializes inference fairly, and keeps only the newest pending
+frame per inference-enabled feed. Video-only feeds relay compressed bytes without loading inference models.
 
 ## Pinned stack and compatibility
 
@@ -52,7 +55,8 @@ containers, so schedule those host operations with the host owner.
 After installing the toolkit, the operator configures Docker with `sudo nvidia-ctk runtime configure --runtime=docker`
 and restarts Docker during the agreed maintenance window. Join the host with `sudo tailscale up`; keep Tailscale state
 and credentials on the host. Tailnet policy should allow the cloud identity to reach only the chosen Jetson worker
-port. The container uses host networking and needs no `/dev/net/tun`, Tailscale token or public cloud firewall ingress.
+port. If cloud viewers are enabled, also allow authorized viewer identities to reach the cloud viewer port.
+The container uses host networking and needs no `/dev/net/tun`, Tailscale token or public cloud firewall ingress.
 GPU access uses the [Compose device reservation](https://docs.docker.com/compose/how-tos/gpu-support/) and
 [`compute,utility,video` driver capabilities](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/docker-specialized.html).
 
@@ -142,6 +146,10 @@ HOLOMED_TOKEN_PATH=/etc/holomed/worker_token
 HOLOMED_DATA_DIR=/srv/holomed-cloud/data
 HOLOMED_WORKER_ID=gcp-h100
 HOLOMED_THREADS=4
+# Optional remote viewers (0 disables; default). Use the CLOUD host's actual Tailscale IP:
+HOLOMED_VIEWERS=0
+HOLOMED_VIEWER_HOST=127.0.0.1
+HOLOMED_MAX_VIEWERS=8
 ```
 
 Change worker ID for the Blackwell host. To use another numeric UID/GID, set `HOLOMED_UID` and `HOLOMED_GID`, rebuild
@@ -179,7 +187,8 @@ docker compose --env-file /etc/holomed/cloud.env -f deploy/cloud/compose.yaml up
 `preflight` flags are independent. `--config` checks pin syntax, token permissions and endpoint without connecting;
 `--runtime` imports torch, ORT, PyAV and CUDA ops, checks software codecs and performs one tiny CUDA allocation;
 `--models` checks the existing verified bundle receipt, without downloads; `--health` reads the worker's atomic status
-file. A runtime probe alone does not establish that a real ORT model session can run on the GPU.
+file. Configuration also rejects wildcard/LAN viewer listeners and invalid viewer limits. A runtime probe alone does
+not establish that a real ORT model session can run on the GPU.
 
 ```bash
 docker compose --env-file /etc/holomed/cloud.env -f deploy/cloud/compose.yaml exec worker \
@@ -188,8 +197,10 @@ docker compose --env-file /etc/holomed/cloud.env -f deploy/cloud/compose.yaml ps
 ```
 
 The heartbeat at `/run/holomed/status.json` distinguishes fresh process activity, authenticated link connectivity and
-requested model readiness. A receipt older than 15 seconds cannot be healthy. Running mode needs all three; deliberately
-paused/off mode may be healthy with `models.ready=false`. No heartbeat, an unavailable model, or a disconnected worker
+requested model readiness, including a `feeds` map. A receipt older than 15 seconds cannot be healthy. Every requested
+inference feed must be ready or intentionally paused/off without errors; a later healthy feed cannot conceal another
+feed's failure. Video-only policy is healthy with a live link and valid nonempty feed descriptors, without claiming
+models ready. Source/runtime errors also fail health on preview feeds. No heartbeat, an unavailable model, or a disconnected worker
 never becomes healthy solely because Python is running. The edge's state distinguishes selected models from loaded
 models and continues video while inference is unavailable. Health failure does not itself restart the container;
 the worker retries transport with capped backoff, and process exit is covered by `restart: unless-stopped`.
@@ -205,22 +216,84 @@ It cannot validate real model accuracy or CUDA readiness. The image can decode s
 generates it using its local FFmpeg/libx264. A second worker on the same gateway is rejected; stop the regular worker
 before this probe or use a separate edge/token/ports/config. Never run synthetic inference on production viewer ports.
 
-## Camera and viewers
+## Three-feed portal, forwarding and inference
 
-After the test link passes, restart the edge with `--source cam102` or `--source cam129` (or switch source from a paired
-viewer). Pair the existing Qt tablet client or its Mac desktop build with the **viewer** host/port and on-edge pairing
-code. Each viewer has its own viewer credential; all see the same selected camera and global controls. Default capacity
-is eight (`--max-viewers`). No per-viewer model or camera connection is created. Viewer credentials cannot submit cloud
-results through the dedicated worker endpoint. The existing MediaMTX RTSP relay remains available separately.
+The original `python -m offload.edge --source cam102` / `cam129` single-stream entrypoint remains available.
+For simultaneous RealSense, PTZ 5x and PTZ 20x use the advanced portal on the Jetson:
 
-Reconnect, source restart and config changes invalidate old identities, clear queued inference/history, and recover at
-a keyframe. Results must match edge-published sequence/timestamp provenance. A slow worker/viewer is disconnected or
-resumes at a keyframe; it cannot build an unlimited backlog. Stale/disconnected inference clears counts/overlays while
-local video continues. Default result freshness is 10 seconds (`--stale-after`). The edge records raw compressed video
-and accepted JSONL labels and handles snapshots. Burned-in offload recording may explicitly report unsupported; existing
-local inference recording remains available. Multiple independent cameras use separate edge processes, ports, tokens
-and pairing folders. Lower resolution inputs are resized to the unchanged 1080p inference input; assess their accuracy
-separately before adopting them.
+```bash
+python3 -m offload.portal \
+  --worker-host orin.example --worker-port 8871 \
+  --worker-token-file "$HOME/.config/holomed/cloud-link/worker_token" \
+  --folder "$HOME/.config/holomed/cloud-link" \
+  --viewer-host orin.example --viewer-port 8870 --max-viewers 8 \
+  --camera-url realsense=realsense://SERIAL --realsense-size 1280x720 --realsense-fps 15 \
+  --mode priority --priority-feed ptz5x --primary-profile native --preview-profile 480p
+```
+
+Use `--camera-url realsense=rtsp://HOST/PATH` for an existing RealSense RTSP publisher instead of USB;
+`--camera-url ptz5x=rtsp://HOST/PATH` and `ptz20x=...` override the existing PTZ sources. Keep camera credentials in
+protected local configuration, outside copied command logs. Canonical IDs are `realsense`, `ptz5x`, `ptz20x`;
+`cam102` / `cam129` are accepted camera aliases. RealSense is unavailable until configured. Native resolution is the
+actual camera profile: a USB 1280×720 source stays 720p.
+
+| Mode | Forwarded video | Default inference |
+|---|---|---|
+| `single` | Priority feed only, primary quality | Priority feed |
+| `priority` | Priority at primary quality; others at preview quality | Priority feed |
+| `all` | All three at primary quality | All three |
+
+An explicit inference selection can include any forwarded subset, including none. The CLI accepts repeatable
+`--infer-feed FEED`; paired clients can choose an empty subset with all inference switches off. Changing mode or priority
+without an explicit inference subset restores that preset's default inference selection. Per-feed power, model, display,
+recording and snapshot controls target the viewer's selected feed; unsupported operations return errors.
+
+| Uplink profile | Maximum dimensions | Sample rate | Target bitrate |
+|---|---|---|---|
+| `native` | Actual source, unchanged compressed AUs | Source | Source; no cap promised |
+| `1080p` | 1920×1080 | 12 fps | 3 Mbps |
+| `720p` | 1280×720 | 10 fps | 1.5 Mbps |
+| `480p` | 854×480 | 8 fps | 800 kbps |
+
+Primary choices are native/1080p/720p; preview choices are 720p/480p. Reduced profiles preserve aspect ratio and even
+dimensions, never upscale. These are encoder targets rather than guaranteed network bandwidth ceilings. Native local
+viewers retain source video while cloud viewers receive the configured uplink rendition. Source and forwarded dimensions,
+fps, profile and errors are reported separately. Reduced inputs are resized to existing 1080p inference coordinates;
+assess their accuracy separately. Encoder failure appears as a pending/error or failed feed, never an applied quality claim.
+
+## Local and cloud viewers
+
+Pair the existing Qt tablet client or its Mac desktop build with either the Jetson viewer host/port or the optional cloud
+viewer host/port. Each host has its own pairing code, certificate and viewer tokens. Viewer tokens cannot submit results
+on the worker endpoint. The portal controls appear only for portal-capable server state; legacy servers retain their UI.
+
+Each viewer chooses **View feed** independently. Changing this choice never changes another viewer, forwarding policy
+or inference policy. Forwarding, priority, quality and inference controls apply globally; the UI shows applied selections,
+pending changes and errors. `single` mode does not upload unselected feeds merely because someone focuses them.
+**One uploaded copy per forwarded feed** reaches the cloud and fans out there; extra remote viewers do not add Jetson
+uploads. There is one selected video stream per viewer connection, with a fresh decoder/keyframe and cleared overlays on
+switch. No simultaneous three-tile decoder is required. The existing MediaMTX RTSP relay remains available separately.
+
+To enable cloud viewers, set `HOLOMED_VIEWERS=8770` and `HOLOMED_VIEWER_HOST=CLOUD_TAILSCALE_IPV4` in `cloud.env`,
+then recreate the worker. Use `127.0.0.1` for loopback-only access. Wildcard addresses are rejected. The entrypoint passes
+`--viewers PORT --viewer-host IP --viewer-folder /data/viewers --max-viewers N`; `/data/viewers` persists on the existing
+writable `/data` bind mount. The image includes `openssl` for first-use viewer TLS creation. Keep this folder private
+(mode 0700) and retain it across container replacement so paired clients keep trusting the same certificate.
+Read the pairing code from worker startup logs; verify the complete cloud certificate fingerprint over trusted host access:
+
+```bash
+openssl x509 -in /srv/holomed-cloud/data/viewers/link_cert.pem -noout -fingerprint -sha256
+```
+
+Cloud viewer pairing is independent of the dedicated cloud-to-edge token/pin. Do not copy edge TLS private keys into the
+cloud pairing folder. The service is still outbound-only when viewers are disabled (default).
+
+Reconnect, source restart and config changes invalidate affected feed identities and histories and recover at a keyframe.
+Results match original edge-published sequence/timestamp provenance even when a reduced profile samples source frames.
+A slow worker/viewer is disconnected or resumes at a keyframe; it cannot build an unlimited backlog or stall another
+viewer. Stale/disconnected inference clears counts/overlays. Default result freshness is 10 seconds (`--stale-after`).
+The edge records raw compressed video and accepted JSONL labels and handles snapshots. Burned-in offload recording
+may explicitly report unsupported; existing local inference recording remains available.
 
 ## Rollback and remaining acceptance checks
 

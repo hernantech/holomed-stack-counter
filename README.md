@@ -21,6 +21,10 @@ downloads them from S3 or dev-workstation and checks each file's sha256.
 
 For a model-free Jetson gateway with a GCP H100 or RTX PRO 6000 Blackwell worker, see the
 [cloud container and offload deployment guide](deploy/cloud/README.md) (`python -m offload.edge` / `python -m offload.worker`).
+The advanced `python -m offload.portal` serves RealSense, PTZ 5x and PTZ 20x with single/priority/all forwarding,
+independent inference subsets, reduced uplink profiles and per-viewer feed selection. The optional cloud viewer listener
+fans out one uploaded copy per forwarded feed; pairing storage persists on the cloud data volume. See the same guide
+for explicit loopback/Tailscale binding and requested/applied/error status.
 
 ## Quick start (Apple silicon Mac)
 

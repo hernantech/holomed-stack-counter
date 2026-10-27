@@ -27,6 +27,14 @@ if [ "$synthetic" = false ]; then
     python /opt/holomed/deploy/cloud/preflight.py --models
 fi
 
+# Optional viewer service binds only to the explicitly configured loopback/tailnet IP.
+# Pairing certificates and tokens live on the persistent data volume.
+if [ "${HOLOMED_VIEWERS:-0}" != 0 ]; then
+    set -- --viewers "$HOLOMED_VIEWERS" --viewer-host "${HOLOMED_VIEWER_HOST:-127.0.0.1}" \
+        --viewer-folder "${HOLOMED_VIEWER_FOLDER:-/data/viewers}" \
+        --max-viewers "${HOLOMED_MAX_VIEWERS:-8}" "$@"
+fi
+
 exec python -m offload.worker \
     --edge "$HOLOMED_EDGE" --fingerprint "$HOLOMED_FINGERPRINT" \
     --token-file "$HOLOMED_TOKEN_FILE" --worker-id "${HOLOMED_WORKER_ID:-cloud-worker}" \
