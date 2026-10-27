@@ -24,6 +24,7 @@ class MultiViewerLink:
         self.feeds, self.controller, self.tl = feeds, controller, tablet_link
         self.route_lock = threading.RLock()
         self.generations = collections.defaultdict(int)
+        self.publications = collections.defaultdict(int)
         self._link = tablet_link.TabletLink(
             SimpleNamespace(src=None), host=host, port=port,
             folder=str(folder or Path.home() / '.holomed/viewer_portal'),
@@ -127,12 +128,19 @@ class MultiViewerLink:
             fid = self._selected(c)
             feed = self.feeds.get(fid)
             generation = self.generations[fid], getattr(c, 'focus_generation', 0)
+            publication = self.publications[fid]
             if feed is None or not c.want_video:
                 return
         gop = feed.since_key()
         with self.route_lock:
             if (fid != self._selected(c) or self.feeds.get(fid) is not feed or
                     generation != (self.generations[fid], getattr(c, 'focus_generation', 0))):
+                return
+            if publication != self.publications[fid]:
+                # A live AU arrived after the snapshot boundary. Replacing the
+                # queue would erase it and replay an incomplete reference chain.
+                # Preserve a live GOP if its key arrived; otherwise need_key
+                # remains set and the existing bounded client waits for one.
                 return
             with c.lock:
                 c.vid.clear()
@@ -142,6 +150,7 @@ class MultiViewerLink:
 
     def publish_video(self, feed_id, seq, pts, key, au):
         with self.route_lock:
+            self.publications[feed_id] += 1
             for c in self._authed():
                 if self._selected(c) == feed_id:
                     c.offer_video(seq, pts, key, au)

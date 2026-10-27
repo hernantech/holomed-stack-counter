@@ -112,6 +112,29 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(len(a.vid), 1)
         self.assertTrue(a.vid[0].endswith(b'ptz20x'))
 
+    def test_replay_intervening_live_au_preserves_gop_or_waits_for_key(self):
+        a = self.clients[0]
+        feed = self.feeds['ptz20x']
+        original = feed.since_key
+        for live_key in (False, True):
+            with self.subTest(live_key=live_key):
+                self.link.command(a, {'op': 'source', 'args': {'kind': 'ptz5x'}})
+                def snapshot_then_publish():
+                    snapshot = original()
+                    self.link.publish_video('ptz20x', 2, 200, live_key, b'live2')
+                    return snapshot
+                feed.since_key = snapshot_then_publish
+                self.assertTrue(self.link.command(a, {'op': 'source', 'args': {'kind': 'ptz20x'}})['ok'])
+                self.link.publish_video('ptz20x', 3, 300, False, b'live3')
+                queued = [TL.VHDR.unpack_from(packet)[0] for packet in a.vid]
+                # A live keyframe can establish the replacement GOP; a delta
+                # without its cached key must wait rather than emit [1, 3].
+                self.assertEqual(queued, [2, 3] if live_key else [])
+                self.link.publish_video('ptz20x', 4, 400, True, b'key4')
+                self.link.publish_video('ptz20x', 5, 500, False, b'live5')
+                self.assertEqual([TL.VHDR.unpack_from(packet)[0] for packet in a.vid],
+                                 [2, 3, 4, 5] if live_key else [4, 5])
+
     def test_provider_callbacks_do_not_hold_router_lock(self):
         feed = self.feeds['ptz20x']
         for method in ('state', 'video_info', 'latest_labels', 'since_key'):
