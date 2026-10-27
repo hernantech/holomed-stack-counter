@@ -25,8 +25,9 @@ class AccessUnitDecoder:
     def decode(self, meta, au):
         P.validate_meta(meta)
         seq = meta['seq']
-        if self.last_seq is not None and seq != self.last_seq+1: self.reset()
-        self.last_seq = seq
+        continuity = meta.get('decode_seq', seq)
+        if self.last_seq is not None and continuity != self.last_seq+1: self.reset()
+        self.last_seq = continuity
         if self.wait_keyframe and not meta['keyframe']: return []
         if self.codec is None: self.codec = self._open()
         self.wait_keyframe = False
