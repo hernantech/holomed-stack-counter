@@ -1,0 +1,242 @@
+"""Cloud compressed-video FeedViews and bounded upstream command controller."""
+import collections
+import functools
+import copy
+import threading
+import time
+import uuid
+
+from . import protocol as P
+
+ALIASES = {'cam102':'ptz5x','cam129':'ptz20x'}
+
+
+def canonical(feed): return ALIASES.get(feed,feed)
+
+
+def _serialized(method):
+    @functools.wraps(method)
+    def call(self,*args,**kwargs):
+        with self.dispatch_lock:return method(self,*args,**kwargs)
+    return call
+
+
+class FeedView:
+    def __init__(self, stream, portal):
+        self.lock=threading.RLock()
+        self.portal=portal
+        self.stream=copy.deepcopy(stream)
+        self.worker={}
+        self.labels=None
+        self.labels_time=0.
+        self.result_floor=None
+        self.awaiting_keyframe=False
+        self.gop=collections.deque()
+        self.gop_bytes=0
+        self.ordinal=None
+        self.forwarded=True
+        self.error=None
+
+    def reset(self, stream=None, forwarded=True):
+        with self.lock:
+            if stream is not None:self.stream=copy.deepcopy(stream)
+            self.worker={};self.labels=None;self.gop.clear();self.gop_bytes=0;self.ordinal=None
+            self.result_floor=None;self.awaiting_keyframe=False
+            self.forwarded=forwarded;self.error=None
+
+    def invalidate(self, min_seq):
+        with self.lock:
+            self.labels=None;self.labels_time=0.;self.result_floor=min_seq;self.awaiting_keyframe=True
+            self.gop.clear();self.gop_bytes=0;self.ordinal=None
+
+    def video_info(self):
+        with self.lock:
+            s=self.stream
+            return dict(codec=s['codec'],w=s['width'],h=s['height'],fps=s['fps'],
+                        matrix='bt709',range='limited',passthrough=True)
+
+    def latest_labels(self):
+        with self.lock:return copy.deepcopy(self.labels)
+
+    def since_key(self):
+        with self.lock:return list(self.gop)
+
+    def state(self):
+        portal=self.portal.portal_state()
+        fid=canonical(self.stream['stream_id'])
+        roster=next((f for f in portal.get('feeds',[]) if f.get('id')==fid),{})
+        with self.lock:
+            settings=self.stream['settings']
+            error=self.error or self.worker.get('error') or roster.get('error')
+            if not self.portal.connected:error='edge worker link disconnected'
+            return dict(source=dict(roster.get('source') or {},kind=fid,feed_id=fid,
+                        label=roster.get('label',fid),status=roster.get('status','forwarded' if self.forwarded else 'not forwarded'),error=error),
+                video=self.video_info(),runtime=dict(self.worker.get('runtime') or {},connected=self.portal.connected,
+                    ready=bool(self.worker.get('ready')),error=error),models=copy.deepcopy(self.worker.get('models') or {}),
+                power=copy.deepcopy(self.worker.get('power') or dict(state=settings['power'])),
+                toggles=dict(copy.deepcopy(self.worker.get('toggles') or dict(counter=settings['counter'],masks=settings['masks'])),
+                             **copy.deepcopy(roster.get('toggles') or {})),
+                inference_enabled=self.stream.get('inference_enabled',True),result=copy.deepcopy(self.labels),portal=portal,
+                recording=copy.deepcopy(roster.get('recording') or dict(on=False)),last_snapshot=roster.get('last_snapshot'))
+
+    def add_video(self, meta, au):
+        with self.lock:
+            ordinal=meta.get('decode_seq',meta['seq'])
+            gap=self.ordinal is not None and ordinal!=self.ordinal+1
+            if gap:self.invalidate(meta['seq'])
+            self.ordinal=ordinal
+            if meta['keyframe']:
+                self.gop.clear();self.gop_bytes=0
+                if self.awaiting_keyframe:self.result_floor=meta['seq']
+                self.awaiting_keyframe=False
+            if not meta['keyframe'] and not self.gop:return False,gap
+            if len(self.gop)>=P.MAX_GOP_AUS or self.gop_bytes+len(au)>P.MAX_GOP_BYTES:
+                self.invalidate(meta['seq'])
+                return False,True
+            self.gop.append((meta['seq'],meta['capture_monotonic_us'],meta['keyframe'],au));self.gop_bytes+=len(au)
+            return True,gap
+
+
+class CloudPortal:
+    def __init__(self, command_proxy):
+        self.lock=threading.RLock()
+        self.dispatch_lock=threading.RLock()
+        self.feeds={}
+        self.streams={}
+        self.policy={}
+        self.full_state={}
+        self.connected=False
+        self.link=None
+        self.command_proxy=command_proxy
+        self.on_reset=lambda feed:None
+
+    def portal_state(self):
+        with self.lock:
+            state=copy.deepcopy(self.full_state)
+            state.setdefault('policy',copy.deepcopy(self.policy))
+            state.setdefault('requested',copy.deepcopy(self.policy))
+            state.setdefault('pending',False)
+            state.setdefault('error',None)
+            state.setdefault('revision',self.policy.get('revision',0))
+            state.setdefault('feeds',[dict(id=canonical(fid),configured=True,forwarded=True,
+                inference=s.get('inference_enabled',True),source={},video=dict(codec=s['codec'],w=s['width'],h=s['height'],fps=s['fps']))
+                for fid,s in self.streams.items()])
+            state['connected']=self.connected
+            views=dict(self.feeds)
+        for row in state.get('feeds',[]):
+            view=views.get(row.get('id'))
+            if view is None:continue
+            with view.lock:
+                row['ready']=bool(view.worker.get('ready'))
+                row['counts']=[stack.get('shown') for stack in (view.labels or {}).get('stacks',[]) if not stack.get('skipped')]
+                row['runtime_error']=view.error or view.worker.get('error')
+        return state
+
+    @_serialized
+    def set_portal_state(self,state):
+        if not isinstance(state,dict):raise ValueError('invalid portal state')
+        P._json(state,P.MAX_JSON)
+        with self.lock:self.full_state=copy.deepcopy(state)
+
+    @_serialized
+    def set_streams(self,streams,policy):
+        streams=P.validate_streams(streams)
+        with self.lock:
+            changed={fid for fid in self.streams.keys()|streams.keys() if self.streams.get(fid)!=streams.get(fid)}
+            for fid in changed:
+                view=self.feeds.get(canonical(fid))
+                if fid in streams:
+                    if view:view.reset(streams[fid])
+                    else:self.feeds[canonical(fid)]=FeedView(streams[fid],self)
+                elif view:view.reset(forwarded=False)
+            self.streams=streams;self.policy=copy.deepcopy(policy)
+        if self.link:
+            for fid in changed:self.link.reset_feed(canonical(fid))
+        return changed
+
+    @_serialized
+    def set_connected(self,connected):
+        with self.lock:
+            self.connected=connected;views=list(self.feeds.items())
+            if not connected:self.streams={}
+        if not connected:
+            for fid,view in views:
+                view.reset(forwarded=False)
+                if self.link:self.link.reset_feed(fid)
+
+    def command(self,feed_id,op,args):
+        if not self.connected:raise ValueError('edge worker link disconnected')
+        with self.lock:
+            actual=next((fid for fid in self.streams if canonical(fid)==feed_id),feed_id)
+        result=self.command_proxy(actual,op,args)
+        return {k:v for k,v in result.items() if k not in ('t','id','ok','error')}
+
+    @_serialized
+    def on_message(self,message):
+        kind=message['type']
+        if kind not in ('state','result'):return
+        value=message['state' if kind=='state' else 'result']
+        fid=value['stream_id']
+        with self.lock:
+            stream=self.streams.get(fid);view=self.feeds.get(canonical(fid))
+            if stream is None or P.identity(stream)!=P.identity(value):return False
+        with view.lock:
+            if kind=='state':view.worker=copy.deepcopy(value)
+            else:
+                if view.awaiting_keyframe or (view.result_floor is not None and value['seq']<view.result_floor):return False
+                view.labels=copy.deepcopy(value);view.labels_time=time.monotonic();view.error=None
+        if kind=='result' and self.link:self.link.publish_labels(canonical(fid),value)
+        return True
+
+    @_serialized
+    def reset_feed(self, meta):
+        fid=meta['stream_id']
+        with self.lock:
+            view=self.feeds.get(canonical(fid));stream=self.streams.get(fid)
+            if stream is None or P.identity(stream)!=P.identity(meta):return
+        view.invalidate(meta['seq'])
+        self.on_reset(fid)
+        if self.link:self.link.reset_feed(canonical(fid))
+
+    @_serialized
+    def publish_video(self,meta,au):
+        fid=meta['stream_id']
+        with self.lock:
+            stream=self.streams.get(fid);view=self.feeds.get(canonical(fid))
+            if stream is None or P.identity(stream)!=P.identity(meta):return
+        accepted,gap=view.add_video(meta,au)
+        if gap:
+            self.on_reset(fid)
+            if self.link:self.link.reset_feed(canonical(fid))
+        if accepted and self.link:self.link.publish_video(canonical(fid),meta['seq'],meta['capture_monotonic_us'],meta['keyframe'],au)
+
+    @_serialized
+    def tick(self):
+        with self.lock:views=list(self.feeds.items())
+        for fid,view in views:
+            with view.lock:
+                if view.labels is None or time.monotonic()-view.labels_time<=10:continue
+                view.labels=None;view.error='worker results stale'
+                empty=dict(uid='stale-'+str(uuid.uuid4()),seq=0,stacks=[],instances=[])
+            if self.link:self.link.publish_labels(fid,empty)
+
+    def health(self,health):
+        with self.lock:
+            portal=self.portal_state();streams=copy.deepcopy(self.streams);policy=copy.deepcopy(self.policy)
+        health=dict(health,portal=portal,policy=policy)
+        errors=[]
+        for feed in policy.get('inference_feeds',[]):
+            if feed not in streams:errors.append(f'{feed}: inference stream unavailable')
+        for row in portal.get('feeds',[]):
+            if row.get('error') or (row.get('source') or {}).get('error'):
+                error=row.get('error') or row['source']['error'];errors.append(f"{row.get('id')}: {error}")
+                fid=row.get('id')
+                if fid in health['feeds']:health['feeds'][fid]['error']=str(error)
+        with self.lock:views=list(self.feeds.items())
+        for fid,view in views:
+            with view.lock:error=view.error
+            if error and fid in health['feeds']:
+                health['feeds'][fid]['error']=error;errors.append(f'{fid}: {error}')
+        if portal.get('error'):errors.append(str(portal['error']))
+        if errors:health.update(ready=False,error='; '.join(errors)[:1000])
+        return health

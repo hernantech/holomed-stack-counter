@@ -146,23 +146,230 @@ class WorkerRuntime:
         self.thread.join(timeout=1.)
 
 
+class MultiWorkerRuntime:
+    """Fair latest-frame scheduler; all feed model operations run on one thread."""
+    def __init__(self, engine_factory, emit):
+        self.engine_factory, self.emit = engine_factory, emit
+        self.cv = threading.Condition()
+        self.contexts, self.retired = {}, []
+        self.counter, self.cursor, self.stopped = 0, 0, False
+        self.thread = threading.Thread(target=self._run, daemon=True, name='multi-cloud-inference')
+        self.thread.start()
+
+    @staticmethod
+    def initial_state(stream):
+        s, enabled = stream['settings'], stream.get('inference_enabled', True)
+        return dict(stream_id=stream['stream_id'], session_id=stream['session_id'], config_epoch=stream['config_epoch'],
+            inference_enabled=enabled, ready=not enabled, error=None,
+            runtime=dict(masker='loading' if enabled else 'unused', counter='pending' if enabled and s['counter'] else 'off',
+                         decoder='software' if enabled else 'passthrough'),
+            models=dict(mask=dict(selected=s['mask_model'],active=None,options=[]),
+                        counter=dict(selected=s['counter_heads'],active=None,options=[]),
+                        device=dict(selected='cuda',running=None,options=[])),
+            power=dict(state=s['power']),toggles=dict(counter=enabled and s['counter'],masks=enabled and s['masks']))
+
+    def set_streams(self, streams):
+        streams = P.validate_streams(streams)
+        with self.cv:
+            for feed in list(self.contexts)+[f for f in streams if f not in self.contexts]:
+                previous = self.contexts.get(feed)
+                stream = streams.get(feed)
+                if previous and previous['stream'] == stream: continue
+                if previous and previous.get('engine'): self.retired.append(previous['engine'])
+                if stream is None:
+                    self.contexts.pop(feed,None); continue
+                self.counter += 1
+                state = self.initial_state(stream)
+                self.contexts[feed] = dict(stream=stream,generation=self.counter,pending=None,engine=None,
+                    configure=stream.get('inference_enabled',True),next_infer=0.,state=state)
+                self.emit(dict(type='state',state=state))
+            self.cv.notify_all()
+
+    def set_error(self,feed,error):
+        with self.cv:
+            c=self.contexts.get(feed)
+            if not c:return
+            c['external_error']=error
+            c['state']=dict(c['state'],ready=False,error=error)
+            self.emit(dict(type='state',state=c['state']))
+
+    def reset_feed(self, feed):
+        with self.cv:
+            if feed not in self.contexts: return
+            streams = {f: c['stream'] for f,c in self.contexts.items()}
+            context = self.contexts.pop(feed)
+            if context.get('engine'): self.retired.append(context['engine'])
+        self.set_streams(streams)
+
+    @property
+    def pending_count(self):
+        with self.cv:return sum(c['pending'] is not None for c in self.contexts.values())
+
+    def submit(self, meta, bgr):
+        with self.cv:
+            c = self.contexts.get(meta['stream_id'])
+            if not c or not c['stream'].get('inference_enabled',True) or P.identity(meta)!=P.identity(c['stream']):return
+            c['pending'] = (dict(meta),bgr)
+            self.cv.notify_all()
+
+    def states(self):
+        import copy
+        with self.cv:return {feed:copy.deepcopy(c['state']) for feed,c in self.contexts.items()}
+
+    def health(self, connected):
+        feeds = self.states()
+        ready = connected and bool(feeds) and all(not s.get('error') and
+            (not s.get('inference_enabled',True) or s['ready'] or s['power'].get('state') in ('paused','off'))
+            for s in feeds.values())
+        return dict(ready=bool(ready),feeds=feeds,power=dict(state='running'),
+                    error=next((s['error'] for s in feeds.values() if s.get('error')),None))
+
+    def _current(self, feed, context):
+        return self.contexts.get(feed) is context and not self.stopped
+
+    def _run(self):
+        try:
+            while True:
+                with self.cv:
+                    while True:
+                        if self.stopped:return
+                        if self.retired:
+                            engine=self.retired.pop(0);job=('close',engine);break
+                        items=list(self.contexts.items())
+                        eligible=[]
+                        for offset in range(len(items)):
+                            index=(self.cursor+offset)%len(items)
+                            feed,c=items[index]
+                            if c['configure'] or (c['pending'] is not None and time.monotonic()>=c['next_infer']):
+                                eligible.append((index,feed,c))
+                        if eligible:
+                            index,feed,c=eligible[0];self.cursor=(index+1)%len(items)
+                            if c['configure']:c['configure']=False;job=('configure',feed,c)
+                            else:
+                                pending,c['pending']=c['pending'],None
+                                job=('infer',feed,c,pending)
+                            break
+                        self.cv.wait(.05)
+                if job[0]=='close':
+                    try:job[1].close()
+                    except Exception:pass
+                    continue
+                _,feed,c,*rest=job
+                stream=c['stream']
+                try:
+                    if job[0]=='configure':
+                        engine=self.engine_factory(feed)
+                        with self.cv:
+                            if not self._current(feed,c):self.retired.append(engine);continue
+                            c['engine']=engine
+                        engine.configure(stream)
+                        state=dict(engine.state(),inference_enabled=True)
+                        state.update({k:stream[k] for k in ('stream_id','session_id','config_epoch')})
+                        with self.cv:
+                            if c.get('external_error'):state.update(ready=False,error=c['external_error'])
+                            if self._current(feed,c):c['state']=state;self.emit(dict(type='state',state=state))
+                    else:
+                        meta,bgr=rest[0]
+                        if not c['state']['ready']:continue
+                        started=time.monotonic()
+                        record=c['engine'].infer(bgr,meta)
+                        s=stream['settings'];c['next_infer']=started+(s['count_period'] if s['counter'] else s['mask_period'])
+                        if record is None:continue
+                        record=dict(record,v=1,frame=dict(width=1920,height=1080))
+                        record.update({k:meta[k] for k in ('stream_id','session_id','config_epoch','seq','capture_monotonic_us')})
+                        P.validate_result(record)
+                        with self.cv:
+                            if self._current(feed,c):self.emit(dict(type='result',result=record))
+                except Exception as e:
+                    with self.cv:
+                        if self._current(feed,c):
+                            c['state']=dict(c['state'],ready=False,error=f'{type(e).__name__}: {e}'[:500])
+                            self.emit(dict(type='state',state=c['state']))
+        finally:
+            engines=self.retired+[c['engine'] for c in self.contexts.values() if c.get('engine')]
+            for engine in engines:
+                try:engine.close()
+                except Exception:pass
+
+    def close(self):
+        with self.cv:self.stopped=True;self.cv.notify_all()
+        self.thread.join(timeout=1.)
+
+
 class _Outbox:
     def __init__(self):
         self.cv = threading.Condition()
         self.connected = False
-        self.closed = False
-        self.items = {}
+        self.items, self.pending, self.streams = {}, {}, {}
+        self.result_versions={}
+        self.version=0
         self.latest_state = None
+        self.health = lambda: self.latest_state
+
+    def set_streams(self, streams):
+        with self.cv:
+            self.version+=1
+            self.result_versions={feed:self.result_versions.get(feed,self.version)
+                if self.streams.get(feed)==stream else self.version for feed,stream in streams.items()}
+            self.streams = streams
+            self.items = {key:message for key,message in self.items.items() if self._current(message)}
+
+    def _current(self, message):
+        if message['type'] not in ('state','result'):return True
+        value=message[message['type']]
+        stream=self.streams.get(value['stream_id'])
+        return stream is not None and P.identity(stream)==P.identity(value)
 
     def emit(self, message):
         with self.cv:
-            if not self.connected: return
-            self.items[message['type']] = message  # bounded/coalesced results and state
+            if not self.connected or not self._current(message): return
+            value=message.get('state') or message.get('result') or {}
+            key=(message['type'],value.get('stream_id'))
+            self.items[key] = message
             if message['type'] == 'state': self.latest_state = message['state']
             self.cv.notify_all()
 
+    def invalidate_feed(self, feed):
+        with self.cv:
+            self.version+=1
+            if feed in self.streams:self.result_versions[feed]=self.version
+            self.items.pop(('result',feed),None)
+
+    def request(self, feed, op, args, timeout=3.):
+        command=P.validate_command(dict(type='command',id=str(uuid.uuid4()),feed_id=feed,op=op,args=args))
+        waiter=dict(event=threading.Event(),reply=None)
+        with self.cv:
+            if not self.connected:raise ValueError('edge worker link disconnected')
+            if len(self.pending)>=8:raise ValueError('too many pending edge commands')
+            self.pending[command['id']]=waiter
+            self.items[('command',command['id'])]=command
+            self.cv.notify_all()
+        try:
+            if not waiter['event'].wait(timeout):raise ValueError('edge command timed out')
+            reply=waiter['reply']
+            if not reply.get('ok'):raise ValueError(reply.get('error') or 'edge command rejected')
+            return reply.get('result') or {}
+        finally:
+            with self.cv:
+                self.pending.pop(command['id'],None)
+                self.items.pop(('command',command['id']),None)
+
+    def reply(self, message):
+        if type(message.get('ok')) is not bool:raise ValueError('invalid command reply')
+        if message['ok'] and not isinstance(message.get('result'),dict):raise ValueError('invalid command result')
+        command_id=message.get('id')
+        if not isinstance(command_id,(str,int)):raise ValueError('invalid command reply id')
+        with self.cv:
+            waiter=self.pending.get(command_id)
+            if waiter:waiter['reply']=message;waiter['event'].set()
+
     def invalidate(self):
-        with self.cv: self.items.clear(); self.latest_state = None
+        with self.cv:
+            self.items.clear(); self.latest_state = None;self.streams={}
+            self.result_versions.clear()
+            for waiter in self.pending.values():
+                waiter['reply']=dict(ok=False,error='edge worker link disconnected');waiter['event'].set()
+            self.cv.notify_all()
 
     def write(self, sock, stop):
         try:
@@ -170,10 +377,20 @@ class _Outbox:
                 with self.cv:
                     self.cv.wait_for(lambda: self.items or stop.is_set(), 2.)
                     if stop.is_set(): return
-                    messages = list(self.items.values()); self.items.clear()
-                for message in messages: P.send_message(sock, message)
+                    messages = [(message,self.result_versions.get((message.get('result') or {}).get('stream_id')))
+                        for message in self.items.values()]; self.items.clear()
+                for message,version in messages:
+                    with self.cv:
+                        current=self._current(message) and (message['type']!='result' or
+                            version==self.result_versions.get(message['result']['stream_id']))
+                        if current and message['type']=='result':
+                            # Keep validation and bounded socket publication in the
+                            # same critical section as per-feed invalidation.
+                            P.send_message(sock,message)
+                            continue
+                    if current:P.send_message(sock,message)
                 if not messages: P.send_message(sock, dict(type='ping'))
-                write_status(self.connected, self.latest_state)
+                write_status(self.connected, self.health())
         except (OSError, ValueError, ConnectionError):
             stop.set()
             try: sock.shutdown(socket.SHUT_RDWR)
@@ -193,9 +410,19 @@ def write_status(connected, state=None):
         if os.path.exists(tmp): os.unlink(tmp)
 
 
-def run(args, engine=None, stop=None):
+def validate_viewer_host(host):
+    import ipaddress
+    try:address=ipaddress.ip_address(host)
+    except ValueError as e:raise ValueError('viewer host must be a literal loopback or Tailscale IP') from e
+    if not address.is_loopback and address not in ipaddress.ip_network('100.64.0.0/10'):
+        raise ValueError('viewer host must be loopback or Tailscale IP')
+    return host
+
+
+def run(args, engine=None, stop=None, engine_factory=None):
     from .media import AccessUnitDecoder
     from .inference import InferenceEngine
+    from .cloud_portal import CloudPortal
     token = P.load_token(args.token_file)
     fingerprint = normalize_fingerprint(args.fingerprint)
     host, sep, port = args.edge.rpartition(':')
@@ -204,7 +431,29 @@ def run(args, engine=None, stop=None):
     stop = stop or threading.Event()
     deadline = time.monotonic()+args.duration if args.duration else None
     outbox = _Outbox()
-    runtime = WorkerRuntime(engine or InferenceEngine(args.synthetic, args.threads), outbox.emit)
+    portal = CloudPortal(outbox.request)
+    portal.on_reset=outbox.invalidate_feed
+    supplied=[]
+    def factory(feed):
+        if engine_factory:return engine_factory(feed)
+        if engine is not None:
+            if supplied:raise ValueError('injected multi-feed inference requires engine_factory')
+            supplied.append(True);return engine
+        return InferenceEngine(args.synthetic,args.threads)
+    def emit(message):
+        with portal.dispatch_lock:
+            if portal.on_message(message):outbox.emit(message)
+    runtime = MultiWorkerRuntime(factory, emit)
+    def health():
+        portal.tick()
+        return portal.health(runtime.health(outbox.connected))
+    outbox.health=health
+    viewers=getattr(args,'viewers',0)
+    if viewers:
+        from .viewer_portal import MultiViewerLink
+        validate_viewer_host(getattr(args,'viewer_host','127.0.0.1'))
+        portal.link=MultiViewerLink(portal.feeds,portal,host=getattr(args,'viewer_host','127.0.0.1'),port=viewers,
+            folder=getattr(args,'viewer_folder',None),max_clients=getattr(args,'max_viewers',8),server_name='Holomed cloud portal').start()
     if deadline:
         timer = threading.Timer(args.duration, stop.set); timer.daemon=True; timer.start()
     backoff = .25
@@ -214,16 +463,15 @@ def run(args, engine=None, stop=None):
             session_stop = threading.Event()
             writer = None
             try:
-                write_status(False)
+                write_status(False,health())
                 sock = pinned_connect(host, port, fingerprint)
                 P.send_message(sock, dict(type='hello', v=1, token=token, worker_id=args.worker_id))
                 kind, welcome = P.recv_message(sock)
                 if kind != 'json' or welcome.get('type') != 'welcome' or welcome.get('v') != 1:
                     raise ValueError('edge rejected worker authentication')
-                outbox.connected = True
-                write_status(True)
+                outbox.connected = True;portal.set_connected(True)
+                write_status(True,health())
                 writer = threading.Thread(target=outbox.write, args=(sock, session_stop), daemon=True, name='cloud-writer'); writer.start()
-                # Duration/stop can interrupt a blocked socket read immediately.
                 def cancel_socket(watched_sock=sock, watched_stop=session_stop):
                     while not watched_stop.wait(.1):
                         if stop.is_set():
@@ -231,39 +479,61 @@ def run(args, engine=None, stop=None):
                             except OSError: pass
                             return
                 watcher = threading.Thread(target=cancel_socket, daemon=True); watcher.start()
-                decoder, stream = None, None
+                decoders, streams, decode_errors = {}, {}, set()
                 backoff = .25
                 while not stop.is_set() and not session_stop.is_set():
                     kind, payload = P.recv_message(sock)
                     if kind == 'json':
                         typ = payload.get('type')
-                        if typ == 'stream':
-                            stream = P.validate_stream(payload['stream']) if payload.get('stream') is not None else None
-                            outbox.invalidate(); runtime.set_stream(stream)
-                            decoder = AccessUnitDecoder(stream['codec']) if stream else None
+                        if typ in ('stream','streams'):
+                            if typ=='stream':
+                                stream=P.validate_stream(payload['stream']) if payload.get('stream') is not None else None
+                                new={stream['stream_id']:stream} if stream else {};policy={}
+                            else:
+                                new=P.validate_streams(payload.get('streams'));policy=payload.get('policy')
+                                if not isinstance(policy,dict):raise ValueError('invalid stream policy')
+                            changed={feed for feed in streams.keys()|new.keys() if streams.get(feed)!=new.get(feed)}
+                            outbox.set_streams(new);portal.set_streams(new,policy)
+                            runtime.set_streams(new)
+                            for feed in changed:
+                                decoders.pop(feed,None);decode_errors.discard(feed)
+                                if feed in new and new[feed].get('inference_enabled',True):
+                                    decoders[feed]=AccessUnitDecoder(new[feed]['codec'])
+                            streams=new
+                        elif typ=='portal':portal.set_portal_state(payload.get('state'))
+                        elif typ=='reply':outbox.reply(payload)
                         elif typ == 'ping': outbox.emit(dict(type='pong'))
                         elif typ != 'pong': raise ValueError('unexpected edge message')
                     else:
                         meta, au = payload
-                        if decoder is None or P.identity(meta) != P.identity(stream): continue
+                        stream=streams.get(meta['stream_id'])
+                        if stream is None or P.identity(meta)!=P.identity(stream):continue
+                        decoder=decoders.get(meta['stream_id'])
+                        if decoder is None:
+                            portal.publish_video(meta,au)
+                            continue  # preview/video-only feeds are never decoded or modeled
                         previous_reset = decoder.reset_count
+                        error=None;frames=[]
                         try:
                             frames = decoder.decode(meta, au)
                         except Exception as e:
-                            outbox.emit(dict(type='state', state=dict(stream_id=stream['stream_id'], session_id=stream['session_id'],
-                                config_epoch=stream['config_epoch'], ready=False, runtime=dict(decoder='software'), models={},
-                                power={}, toggles={}, error=f'decode failed: {type(e).__name__}' )))
-                            runtime.set_stream(stream)
-                            continue
-                        if decoder.reset_count != previous_reset:
-                            outbox.invalidate(); runtime.set_stream(stream)
-                        for metadata, bgr in frames: runtime.submit(metadata, bgr)
+                            error=f'decode failed: {type(e).__name__}'
+                            decode_errors.add(meta['stream_id'])
+                        # Runtime emits hold this same condition. Invalidate the old
+                        # context, cached labels and queued results before any new emit.
+                        with runtime.cv:
+                            if error or decoder.reset_count != previous_reset or (frames and meta['stream_id'] in decode_errors):
+                                runtime.reset_feed(meta['stream_id']);portal.reset_feed(meta)
+                                if not error:decode_errors.discard(meta['stream_id'])
+                            portal.publish_video(meta,au)
+                            if error:runtime.set_error(meta['stream_id'],error)
+                            else:
+                                for metadata, bgr in frames: runtime.submit(metadata,bgr)
             except (OSError, ValueError, ConnectionError):
-                # No credentials or endpoint URLs are logged.
-                pass
+                pass  # no credentials or source URLs in logs
             finally:
                 outbox.connected = False
-                runtime.set_stream(None); outbox.invalidate()
+                runtime.set_streams({});outbox.invalidate();portal.set_connected(False)
                 session_stop.set()
                 with outbox.cv: outbox.cv.notify_all()
                 if sock:
@@ -271,13 +541,14 @@ def run(args, engine=None, stop=None):
                     except OSError: pass
                     sock.close()
                 if writer: writer.join(timeout=1.)
-                write_status(False)
+                write_status(False,health())
             if deadline and time.monotonic() >= deadline: break
             stop.wait(backoff); backoff = min(backoff*2, 10.)
     finally:
         runtime.close()
+        if portal.link:portal.link.stop()
         if deadline: timer.cancel()
-        write_status(False)
+        write_status(False,health())
 
 
 def main(argv=None):
@@ -290,7 +561,16 @@ def main(argv=None):
     parser.add_argument('--threads', type=int)
     parser.add_argument('--synthetic', action='store_true', help='explicit empty synthetic inference; loads no models')
     parser.add_argument('--duration', type=float)
+    parser.add_argument('--viewers',type=int,default=0,metavar='PORT',help='optional cloud viewer listener; default disabled')
+    parser.add_argument('--viewer-host',default='127.0.0.1')
+    parser.add_argument('--viewer-folder')
+    parser.add_argument('--max-viewers',type=int,default=8)
     args = parser.parse_args(argv)
+    if not 0<=args.viewers<=65535:parser.error('--viewers requires a port from 0 to65535')
+    if args.max_viewers<1 or args.max_viewers>128:parser.error('--max-viewers must be1..128')
+    if args.viewers:
+        try:validate_viewer_host(args.viewer_host)
+        except ValueError as e:parser.error(str(e))
     if args.threads is not None and args.threads < 1: parser.error('--threads must be positive')
     if args.duration is not None and args.duration <= 0: parser.error('--duration must be positive')
     stop = threading.Event()

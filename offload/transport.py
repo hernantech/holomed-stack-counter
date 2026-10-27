@@ -1,5 +1,7 @@
 """Dedicated authenticated worker server. Camera callbacks only enqueue bounded data."""
 import collections
+import copy
+import queue
 import hmac
 import socket
 import threading
@@ -38,6 +40,28 @@ class _Connection:
                 self.video.append((meta, au)); self.nbytes += len(au)
             self.cv.notify()
 
+    def streams(self, streams, policy, changed, replay=()):
+        with self.cv:
+            self.video = collections.deque((m, au) for m, au in self.video if m['stream_id'] not in changed)
+            self.nbytes = sum(len(au) for _, au in self.video)
+            self.control = collections.deque(x for x in self.control if x.get('type') not in ('stream', 'streams'))
+            self.control.append(dict(type='streams', streams=streams, policy=policy))
+            groups = {}
+            for meta, au in replay: groups.setdefault(meta['stream_id'], []).append((meta, au))
+            for packets in groups.values():
+                size = sum(len(au) for _, au in packets)
+                # Replay each complete GOP or wait for that feed's next keyframe.
+                if len(self.video)+len(packets) > P.MAX_AUS or self.nbytes+size > P.MAX_QUEUE_BYTES: continue
+                self.video.extend(packets); self.nbytes += size
+            self.cv.notify()
+
+    def coalesce(self, message):
+        with self.cv:
+            self.control = collections.deque(x for x in self.control if x.get('type') != message['type'])
+            if len(self.control) >= 16: return False
+            self.control.append(message); self.cv.notify()
+            return True
+
     def publish(self, meta, au):
         with self.cv:
             if self.closed: return False
@@ -69,7 +93,7 @@ class _Connection:
 
 
 class WorkerServer:
-    def __init__(self, host, port, ssl_context, token, on_result, on_state=None, log=None):
+    def __init__(self, host, port, ssl_context, token, on_result, on_state=None, log=None, on_command=None):
         self.host, self.port, self.context = host, port, ssl_context
         self.token = P.validate_token(token)
         self.on_result, self.on_state, self.log = on_result, on_state or (lambda s: None), log or (lambda s: None)
@@ -79,6 +103,11 @@ class WorkerServer:
         self.gop, self.gop_bytes, self.last_seq = collections.deque(), 0, None
         self.threads, self.pending = [], set()
         self.listener = None
+        self.on_command = on_command
+        self.streams, self.policy, self.portal_state = {}, {}, None
+        self.gops, self.gop_sizes, self.last_seqs = {}, {}, {}
+        self.multiplex = False
+        self.commands = queue.Queue(maxsize=8)
 
     def start(self):
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -86,6 +115,8 @@ class WorkerServer:
         self.listener.bind((self.host, self.port)); self.listener.listen(4); self.listener.settimeout(.25)
         self.port = self.listener.getsockname()[1]
         t = threading.Thread(target=self._accept, daemon=True, name='worker-accept')
+        self.threads.append(t); t.start()
+        t = threading.Thread(target=self._commands, daemon=True, name='worker-commands')
         self.threads.append(t); t.start()
         return self
 
@@ -109,26 +140,74 @@ class WorkerServer:
     def set_stream(self, stream_or_none):
         stream = P.validate_stream(stream_or_none) if stream_or_none is not None else None
         with self.lock:
+            self.multiplex = False
             self.stream = stream
-            self.gop.clear(); self.gop_bytes = 0; self.last_seq = None
+            self.streams = {stream['stream_id']: stream} if stream else {}
+            self.gops = {feed: collections.deque() for feed in self.streams}
+            self.gop_sizes = {feed: 0 for feed in self.streams}
+            self.last_seqs.clear()
             if self.conn: self.conn.stream(stream)
+
+    def set_streams(self, streams, policy):
+        streams = P.validate_streams(streams)
+        if not isinstance(policy, dict): raise ValueError('invalid policy')
+        P._json(policy, P.MAX_METADATA)
+        policy = copy.deepcopy(policy)
+        with self.lock:
+            changed = {feed for feed in self.streams.keys() | streams.keys()
+                       if self.streams.get(feed) != streams.get(feed)}
+            self.multiplex = True
+            self.stream, self.streams, self.policy = None, streams, policy
+            for feed in changed:
+                self.gops.pop(feed, None); self.gop_sizes.pop(feed, None); self.last_seqs.pop(feed, None)
+            for feed in streams:
+                self.gops.setdefault(feed, collections.deque()); self.gop_sizes.setdefault(feed, 0)
+            if self.conn: self.conn.streams(streams, policy, changed)
+
+    def set_portal_state(self, state):
+        if not isinstance(state, dict): raise ValueError('invalid portal state')
+        P._json(state, P.MAX_JSON)
+        with self.lock:
+            self.portal_state = copy.deepcopy(state)
+            if self.conn and not self.conn.coalesce(dict(type='portal', state=self.portal_state)): self.conn.close()
 
     def publish(self, meta, au):
         P.validate_meta(meta)
         if not isinstance(au, bytes) or not 0 < len(au) <= P.MAX_AU: raise ValueError('invalid AU')
         meta = dict(meta)
         with self.lock:
-            if not self.stream or P.identity(meta) != P.identity(self.stream): return
-            if meta['keyframe'] or (self.last_seq is not None and meta['seq'] != self.last_seq+1):
-                self.gop.clear(); self.gop_bytes = 0
-            self.last_seq = meta['seq']
-            if meta['keyframe'] or self.gop:
-                if len(self.gop) >= P.MAX_GOP_AUS or self.gop_bytes+len(au) > P.MAX_GOP_BYTES:
-                    self.gop.clear(); self.gop_bytes = 0
+            feed = meta['stream_id']
+            stream = self.streams.get(feed)
+            if not stream or P.identity(meta) != P.identity(stream): return
+            ordinal = meta.get('decode_seq', meta['seq'])
+            gop = self.gops[feed]
+            if meta['keyframe'] or (feed in self.last_seqs and ordinal != self.last_seqs[feed]+1):
+                gop.clear(); self.gop_sizes[feed] = 0
+            self.last_seqs[feed] = ordinal
+            if meta['keyframe'] or gop:
+                if len(gop) >= P.MAX_GOP_AUS or self.gop_sizes[feed]+len(au) > P.MAX_GOP_BYTES:
+                    gop.clear(); self.gop_sizes[feed] = 0
                 else:
-                    self.gop.append((meta, au)); self.gop_bytes += len(au)
+                    gop.append((meta, au)); self.gop_sizes[feed] += len(au)
             c = self.conn
             if c and not c.publish(meta, au): c.close()
+
+    def _commands(self):
+        while not self.stop_event.is_set():
+            try: conn, message = self.commands.get(timeout=.2)
+            except queue.Empty: continue
+            with self.lock: current = self.conn is conn and not conn.closed
+            if not current: continue
+            reply = dict(type='reply', id=message['id'])
+            try:
+                if self.on_command is None: raise ValueError('edge commands unavailable')
+                result = self.on_command(message['feed_id'], message['op'], message['args'])
+                if not isinstance(result, dict): raise ValueError('invalid command response')
+                P._json(result, P.MAX_METADATA)
+                reply.update(ok=True, result=result)
+            except Exception as e:
+                reply.update(ok=False, error=str(e)[:500])
+            if not conn.control_message(reply): conn.close()
 
     def _accept(self):
         while not self.stop_event.is_set():
@@ -163,7 +242,13 @@ class WorkerServer:
                 if self.conn is not None or self.stop_event.is_set(): raise ValueError('worker already connected')
                 conn = _Connection(sock, worker_id)
                 conn.control.append(dict(type='welcome', v=1))
-                conn.stream(self.stream, tuple(self.gop))
+                if self.multiplex:
+                    replay = [(m, au) for gop in self.gops.values() for m, au in gop]
+                    conn.streams(self.streams, self.policy, set(self.streams), replay)
+                else:
+                    replay = tuple(next(iter(self.gops.values()), ()))
+                    conn.stream(self.stream, replay)
+                if self.portal_state is not None: conn.coalesce(dict(type='portal', state=self.portal_state))
                 self.conn = conn
             self.on_state(dict(connected=True, worker_id=worker_id))
             writer = threading.Thread(target=conn.write, daemon=True, name='worker-writer'); writer.start()
@@ -179,6 +264,12 @@ class WorkerServer:
                     state = P.validate_state(message.get('state'))
                     with self.lock: current = self.conn is conn and not conn.closed
                     if current: self.on_state(state)
+                elif typ == 'command':
+                    command = P.validate_command(message)
+                    try: self.commands.put_nowait((conn, command))
+                    except queue.Full:
+                        if not conn.control_message(dict(type='reply', id=command['id'], ok=False, error='command queue full')):
+                            raise ValueError('control overflow')
                 elif typ == 'ping':
                     if not conn.control_message(dict(type='pong')): raise ValueError('control overflow')
                 elif typ != 'pong': raise ValueError('unexpected worker message')

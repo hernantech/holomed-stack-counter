@@ -122,6 +122,7 @@ def _identity(d):
 
 def validate_meta(meta):
     _identity(meta); _int(meta, 'seq'); _int(meta, 'capture_monotonic_us')
+    if 'decode_seq' in meta: _int(meta, 'decode_seq')
     if type(meta.get('keyframe')) is not bool: raise ValueError('invalid keyframe')
     _json(meta, MAX_METADATA)
     return meta
@@ -144,6 +145,9 @@ def validate_stream(stream):
     for k in ('count_period', 'mask_period'):
         v = s.get(k)
         if type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 3600: raise ValueError('invalid '+k)
+    if 'inference_enabled' in stream and type(stream['inference_enabled']) is not bool:
+        raise ValueError('invalid inference_enabled')
+    if 'forwarding' in stream and not isinstance(stream['forwarding'], dict): raise ValueError('invalid forwarding')
     _json(stream, MAX_JSON)
     return copy.deepcopy(stream)
 
@@ -206,3 +210,31 @@ def validate_state(state):
     if state.get('error') is not None and not isinstance(state['error'], str): raise ValueError('invalid state error')
     _json(state, MAX_JSON)
     return state
+
+
+def validate_streams(streams):
+    if not isinstance(streams, dict) or len(streams) > 3: raise ValueError('at most three streams are allowed')
+    result = {}
+    for feed, stream in streams.items():
+        checked = validate_stream(stream)
+        if feed != checked['stream_id']: raise ValueError('stream key must equal stream_id')
+        result[feed] = checked
+    _json(result, MAX_JSON)
+    return result
+
+
+COMMAND_OPS = frozenset(('portal', 'power', 'toggle', 'counter', 'mask_model', 'device', 'record',
+                         'record_config', 'snapshot', 'video', 'state'))
+
+
+def validate_command(message):
+    if not isinstance(message, dict): raise ValueError('invalid command')
+    command_id = message.get('id')
+    if not ((type(command_id) is int and 0 <= command_id < 2**63) or
+            (isinstance(command_id, str) and 0 < len(command_id) <= 128)):
+        raise ValueError('invalid command id')
+    _text(message, 'feed_id')
+    if not isinstance(message.get('op'), str) or message['op'] not in COMMAND_OPS: raise ValueError('unsupported command')
+    if not isinstance(message.get('args'), dict): raise ValueError('invalid command args')
+    _json(message, MAX_METADATA)
+    return copy.deepcopy(message)
