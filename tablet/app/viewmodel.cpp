@@ -87,6 +87,8 @@ QList<QVariantMap> stackRows(const QJsonObject &st)
 
 QString emptyNote(const QJsonObject &st)
 {
+    if (st.value(QStringLiteral("inference_enabled")) == QJsonValue(false))
+        return QStringLiteral("Cloud inference is disabled for this feed. Choose inference feeds in Layers.");
     const QJsonObject tg = obj(st, "toggles"), r = obj(st, "result");
     const QString power = obj(st, "power").value(QStringLiteral("state")).toString(QStringLiteral("running"));
     if (tg.value(QStringLiteral("masks")) == QJsonValue(false))
@@ -152,6 +154,10 @@ QVariantMap chrome(const QJsonObject &st)
         ut = !tg.value(QStringLiteral("counter")).toBool() ? QStringLiteral("Counter off") : QStringLiteral("Waiting for the first count");
         if (power != QLatin1String("running"))
             ut = power == QLatin1String("paused") ? QStringLiteral("Paused") : QStringLiteral("Models off");
+    }
+    if (st.value(QStringLiteral("inference_enabled")) == QJsonValue(false)) {
+        ut = QStringLiteral("Inference disabled for this feed");
+        utint = MUTED;
     }
     m[QStringLiteral("updateText")] = ut;
     m[QStringLiteral("updateTint")] = utint;

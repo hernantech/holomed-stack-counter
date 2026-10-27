@@ -159,6 +159,12 @@ class RouterTests(unittest.TestCase):
 
 
 class TabletStructureTests(unittest.TestCase):
+    def test_video_only_state_has_explicit_inference_disabled_copy(self):
+        root = Path(__file__).resolve().parents[1]
+        cpp = (root / 'tablet/app/viewmodel.cpp').read_text()
+        self.assertIn('Inference disabled for this feed', cpp)
+        self.assertIn('Cloud inference is disabled for this feed', cpp)
+
     def test_portal_controls_are_declarative_and_cpp_bound(self):
         root = Path(__file__).resolve().parents[1]
         qml = (root / 'tablet/app/qml/MainView.qml').read_text()
