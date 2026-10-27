@@ -28,7 +28,9 @@ class FeedView:
         self.stream=copy.deepcopy(stream)
         self.worker={}
         self.labels=None
-        self.labels_time=0.
+        self.labels_deadline=0.
+        self.provenance=collections.OrderedDict()
+        self.pending_results=collections.OrderedDict();self.pending_bytes=0;self.last_result_seq=-1
         self.result_floor=None
         self.awaiting_keyframe=False
         self.gop=collections.deque()
@@ -42,11 +44,15 @@ class FeedView:
             if stream is not None:self.stream=copy.deepcopy(stream)
             self.worker={};self.labels=None;self.gop.clear();self.gop_bytes=0;self.ordinal=None
             self.result_floor=None;self.awaiting_keyframe=False
+            self.labels_deadline=0.;self.provenance.clear()
+            self.pending_results.clear();self.pending_bytes=0;self.last_result_seq=-1
             self.forwarded=forwarded;self.error=None
 
     def invalidate(self, min_seq):
         with self.lock:
-            self.labels=None;self.labels_time=0.;self.result_floor=min_seq;self.awaiting_keyframe=True
+            self.labels=None;self.labels_deadline=0.;self.provenance.clear()
+            self.pending_results.clear();self.pending_bytes=0;self.last_result_seq=-1
+            self.result_floor=min_seq;self.awaiting_keyframe=True
             self.gop.clear();self.gop_bytes=0;self.ordinal=None
 
     def video_info(self):
@@ -93,6 +99,8 @@ class FeedView:
             if len(self.gop)>=P.MAX_GOP_AUS or self.gop_bytes+len(au)>P.MAX_GOP_BYTES:
                 self.invalidate(meta['seq'])
                 return False,True
+            self.provenance[meta['seq']]=(meta['capture_monotonic_us'],time.monotonic())
+            while len(self.provenance)>1024:self.provenance.popitem(last=False)
             self.gop.append((meta['seq'],meta['capture_monotonic_us'],meta['keyframe'],au));self.gop_bytes+=len(au)
             return True,gap
 
@@ -184,8 +192,47 @@ class CloudPortal:
             if kind=='state':view.worker=copy.deepcopy(value)
             else:
                 if view.awaiting_keyframe or (view.result_floor is not None and value['seq']<view.result_floor):return False
-                view.labels=copy.deepcopy(value);view.labels_time=time.monotonic();view.error=None
-        if kind=='result' and self.link:self.link.publish_labels(canonical(fid),value)
+                provenance=view.provenance.get(value['seq'])
+                now=time.monotonic()
+                if provenance is None or provenance[0]!=value['capture_monotonic_us']:return False
+                if now-provenance[1]>stream.get('stale_after',10.):return False
+                if value['seq']<=view.last_result_seq:return False
+                size=len(P._json(value,P.MAX_JSON))
+                old=view.pending_results.pop(value['seq'],None)
+                if old:view.pending_bytes-=old[3]
+                view.pending_results[value['seq']]=(copy.deepcopy(value),now,provenance[1],size)
+                view.pending_bytes+=size
+                # A bounded history admits in-flight ACKs even if inference is faster
+                # than the network; unsent/coalesced candidates cannot grow forever.
+                while len(view.pending_results)>P.MAX_AUS or view.pending_bytes>P.MAX_QUEUE_BYTES:
+                    _,old=view.pending_results.popitem(last=False);view.pending_bytes-=old[3]
+        return True
+
+    @_serialized
+    def on_result_ack(self,ack):
+        P.validate_result_ack(ack)
+        fid=ack['stream_id']
+        with self.lock:
+            stream=self.streams.get(fid);view=self.feeds.get(canonical(fid))
+            if stream is None or P.identity(stream)!=P.identity(ack):return False
+        with view.lock:
+            pending=view.pending_results.get(ack['seq'])
+            if pending is None:return False
+            value,queued,ingress,size=pending
+            if any(value[k]!=ack[k] for k in ('seq','capture_monotonic_us','uid')):return False
+            view.pending_results.pop(ack['seq']);view.pending_bytes-=size
+            if view.provenance.get(value['seq'])!=(value['capture_monotonic_us'],ingress):return False
+            if value['seq']<=view.last_result_seq or not ack['accepted'] or view.awaiting_keyframe or (view.result_floor is not None and value['seq']<view.result_floor):return False
+            window=stream.get('stale_after',10.)
+            # queued precedes edge acceptance. Charging the entire local round trip
+            # makes this conservative even with delayed ACKs and unrelated host clocks.
+            deadline=min(ingress+window,queued+min(window,ack['remaining_seconds']))
+            if time.monotonic()>=deadline:return False
+            view.labels=copy.deepcopy(value);view.labels_deadline=deadline;view.error=None
+            view.last_result_seq=value['seq']
+            for seq in list(view.pending_results):
+                if seq<=view.last_result_seq:view.pending_bytes-=view.pending_results.pop(seq)[3]
+        if self.link:self.link.publish_labels(canonical(fid),value)
         return True
 
     @_serialized
@@ -215,7 +262,11 @@ class CloudPortal:
         with self.lock:views=list(self.feeds.items())
         for fid,view in views:
             with view.lock:
-                if view.labels is None or time.monotonic()-view.labels_time<=10:continue
+                now=time.monotonic()
+                for seq,pending in list(view.pending_results.items()):
+                    if now>=pending[2]+view.stream.get('stale_after',10.):
+                        view.pending_bytes-=view.pending_results.pop(seq)[3]
+                if view.labels is None or time.monotonic()<view.labels_deadline:continue
                 view.labels=None;view.error='worker results stale'
                 empty=dict(uid='stale-'+str(uuid.uuid4()),seq=0,stacks=[],instances=[])
             if self.link:self.link.publish_labels(fid,empty)

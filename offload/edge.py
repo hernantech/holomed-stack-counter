@@ -204,7 +204,7 @@ class EdgeGateway:
                         codec=getattr(self.src, 'passthrough_codec', 'h264'),
                         width=st.get('width') or 3840, height=st.get('height') or 2160,
                         fps=getattr(self.src, 'nominal_fps', 20) or 20,
-                        frame=dict(width=1920, height=1080), settings=dict(self.settings))
+                        frame=dict(width=1920, height=1080), settings=dict(self.settings), stale_after=self.stale_after)
 
     def empty_labels(self):
         return dict(v=1, uid=uuid.uuid4().hex, type='update', seq=0, stream_id=self.src_kind,

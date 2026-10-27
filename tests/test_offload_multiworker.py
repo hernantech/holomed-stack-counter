@@ -29,6 +29,13 @@ def labels():
                 mask_model='fixture',counter_heads='fixture')
 
 
+def confirmed_result(portal,message):
+    if not portal.on_message(message):return False
+    record=message['result']
+    ack={k:record[k] for k in ('stream_id','session_id','config_epoch','seq','capture_monotonic_us','uid')}
+    return portal.on_result_ack(dict(ack,accepted=True,remaining_seconds=10.))
+
+
 def until(predicate):
     end=time.monotonic()+3
     while not predicate() and time.monotonic()<end:time.sleep(.005)
@@ -165,7 +172,7 @@ class CloudRelayTests(unittest.TestCase):
         self.assertEqual(view.state()['last_snapshot'],'edge-snapshot')
         self.assertEqual(portal.command('realsense','portal',{}),dict(pending=True))
         record=dict(labels(),**au_meta('realsense'),v=1,frame=dict(width=1920,height=1080))
-        portal.on_message(dict(type='result',result=record));self.assertIsNotNone(view.latest_labels())
+        confirmed_result(portal,dict(type='result',result=record));self.assertIsNotNone(view.latest_labels())
         portal.set_connected(False);self.assertIsNone(view.latest_labels());self.assertEqual(view.since_key(),[])
         self.assertFalse(view.state()['runtime']['connected'])
         portal.set_connected(True);portal.set_streams(streams,dict(inference_feeds=[]))
@@ -266,6 +273,9 @@ class RealMultiplexTLS(unittest.TestCase):
             capture_output=True,check=True,timeout=5).stdout
         packets=[(p.is_keyframe,bytes(p)) for p in av.open(io.BytesIO(video),format='h264').demux(video=0) if p.size]
         configured=[];portals=[];results=[];commands=[];decoder_calls=[]
+        capture_base=int(time.monotonic()*1e6)
+        def live_meta(feed,seq=0,decode_seq=None):
+            return dict(au_meta(feed,seq,decode_seq),capture_monotonic_us=capture_base+seq)
         class Engine(InferenceEngine):
             def __init__(self,feed):super().__init__(synthetic=True);self.feed=feed
             def configure(self,s):configured.append(self.feed);super().configure(s)
@@ -279,7 +289,7 @@ class RealMultiplexTLS(unittest.TestCase):
             token=folder+'/token'
             with open(token,'w') as f:f.write('a'*64)
             os.chmod(token,0o600)
-            server=WorkerServer('127.0.0.1',0,trust.context(),'a'*64,results.append,on_command=command).start()
+            server=WorkerServer('127.0.0.1',0,trust.context(),'a'*64,lambda r: (results.append(r) or True),on_command=command).start()
             policy=dict(revision=1,mode='priority',priority_feed='ptz5x',inference_feeds=['ptz5x'])
             streams=descriptors();server.set_streams(streams,policy)
             server.set_portal_state(dict(policy=policy,requested=policy,pending=False,error=None,revision=1,
@@ -298,25 +308,25 @@ class RealMultiplexTLS(unittest.TestCase):
                     until(lambda:server.status()['connected'] and portals and len(portals[0].streams)==3)
                     for index,(key,au) in enumerate(packets):
                         for feed in FEEDS:
-                            server.publish(dict(au_meta(feed,index*3,index),keyframe=key),au)
+                            server.publish(dict(live_meta(feed,index*3,index),keyframe=key),au)
                         time.sleep(.025)
                     until(lambda:bool(results))
                     self.assertEqual(configured,['ptz5x'])
                     self.assertEqual(len(decoder_calls),1)
                     self.assertEqual({r['stream_id'] for r in results},{'ptz5x'})
-                    self.assertTrue(all(r['seq']%3==0 and r['capture_monotonic_us']==1000+r['seq'] for r in results))
+                    self.assertTrue(all(r['seq']%3==0 and r['capture_monotonic_us']==capture_base+r['seq'] for r in results))
                     self.assertTrue(all(portals[0].feeds[f].since_key() for f in FEEDS))
                     unaffected={f:portals[0].feeds[f].since_key() for f in ('realsense','ptz20x')}
                     # A real AU loss resets only its inference/overlay history,
                     # then the next keyframe admits results with source seq intact.
-                    server.publish(dict(au_meta('ptz5x',21,7),keyframe=False),packets[1][1])
+                    server.publish(dict(live_meta('ptz5x',21,7),keyframe=False),packets[1][1])
                     until(lambda:portals[0].feeds['ptz5x'].latest_labels() is None)
                     until(lambda:configured.count('ptz5x')==2)
                     self.assertEqual(portals[0].feeds['ptz5x'].since_key(),[])
                     self.assertEqual({f:portals[0].feeds[f].since_key() for f in unaffected},unaffected)
-                    server.publish(dict(au_meta('ptz5x',24,8),keyframe=True),packets[0][1])
+                    server.publish(dict(live_meta('ptz5x',24,8),keyframe=True),packets[0][1])
                     until(lambda:any(r['seq']==24 for r in results))
-                    self.assertEqual(portals[0].feeds['ptz5x'].latest_labels()['seq'],24)
+                    until(lambda:(portals[0].feeds['ptz5x'].latest_labels() or {}).get('seq')==24)
                     if with_viewers:
                         link=portals[0].link;viewer_token=link.trust.pair(link.trust.code,'fixture','fixture')
                         def receive_until(probe,predicate):
@@ -363,7 +373,7 @@ class OverlayResetRegressionTests(unittest.TestCase):
         for feed in ('ptz5x','ptz20x'):
             portal.publish_video(au_meta(feed,0,0),b'key')
             message=dict(type='result',result=self.record(feed,'before-gap-'+feed))
-            portal.on_message(message);outbox.emit(message)
+            confirmed_result(portal,message);outbox.emit(message)
         resets=[]
         class Link:
             def reset_feed(self,feed):resets.append(feed)
@@ -380,12 +390,12 @@ class OverlayResetRegressionTests(unittest.TestCase):
         self.assertIn(('result','ptz20x'),outbox.items)
         self.assertEqual(resets,['ptz5x'])
         # A result already completing from the previous history cannot repopulate it.
-        portal.on_message(dict(type='result',result=self.record('ptz5x','late-pre-gap',seq=3)))
+        confirmed_result(portal,dict(type='result',result=self.record('ptz5x','late-pre-gap',seq=3)))
         self.assertIsNone(portal.feeds['ptz5x'].latest_labels())
         portal.publish_video(dict(au_meta('ptz5x',9,3),keyframe=True),b'recovery-key')
-        portal.on_message(dict(type='result',result=self.record('ptz5x','recovered',seq=9)))
+        confirmed_result(portal,dict(type='result',result=self.record('ptz5x','recovered',seq=9)))
         self.assertEqual(portal.feeds['ptz5x'].latest_labels()['uid'],'recovered')
-        portal.on_message(dict(type='result',result=self.record('ptz5x','late-after-recovery',seq=3)))
+        confirmed_result(portal,dict(type='result',result=self.record('ptz5x','late-after-recovery',seq=3)))
         self.assertEqual(portal.feeds['ptz5x'].latest_labels()['uid'],'recovered')
 
     def test_gap_invalidates_result_already_taken_by_socket_writer(self):
@@ -441,21 +451,23 @@ class OverlayResetRegressionTests(unittest.TestCase):
         portal.publish_video(au_meta('ptz5x',6,2),b'gap-interframe')
         portal.publish_video(dict(au_meta('ptz5x',9,3),keyframe=True),b'recovery-key')
         portal.publish_video(dict(au_meta('ptz5x',12,4),keyframe=True),b'next-contiguous-key')
-        accepted=portal.on_message(dict(type='result',result=self.record('ptz5x','slow-recovered',seq=9)))
+        accepted=confirmed_result(portal,dict(type='result',result=self.record('ptz5x','slow-recovered',seq=9)))
         self.assertTrue(accepted)
         self.assertEqual(portal.feeds['ptz5x'].latest_labels()['uid'],'slow-recovered')
-        self.assertFalse(portal.on_message(dict(type='result',result=self.record('ptz5x','pre-gap',seq=3))))
+        self.assertFalse(confirmed_result(portal,dict(type='result',result=self.record('ptz5x','pre-gap',seq=3))))
         self.assertEqual(portal.feeds['ptz5x'].latest_labels()['uid'],'slow-recovered')
 
     def test_stale_clear_cannot_publish_after_new_config_result(self):
         from offload.cloud_portal import CloudPortal
         portal=CloudPortal(lambda *a:{})
         streams=descriptors();portal.set_streams(streams,{})
-        portal.on_message(dict(type='result',result=self.record('ptz5x','old')))
-        portal.feeds['ptz5x'].labels_time=time.monotonic()-11
+        portal.publish_video(au_meta('ptz5x'),b'key')
+        confirmed_result(portal,dict(type='result',result=self.record('ptz5x','old')))
+        portal.feeds['ptz5x'].labels_deadline=time.monotonic()-1
         blocked=threading.Event();release=threading.Event();configured=threading.Event();wire=[]
         class Link:
             def reset_feed(self,feed):pass
+            def publish_video(self,*args):pass
             def publish_labels(self,feed,record):
                 if str(record['uid']).startswith('stale-'):blocked.set();release.wait(2)
                 wire.append(record['uid'])
@@ -464,7 +476,8 @@ class OverlayResetRegressionTests(unittest.TestCase):
         def configure_and_publish():
             changed=copy.deepcopy(streams);changed['ptz5x']['config_epoch']=1
             portal.set_streams(changed,{})
-            portal.on_message(dict(type='result',result=self.record('ptz5x','fresh-config',seq=1,epoch=1)))
+            portal.publish_video(dict(au_meta('ptz5x',1),config_epoch=1,keyframe=True),b'key')
+            confirmed_result(portal,dict(type='result',result=self.record('ptz5x','fresh-config',seq=1,epoch=1)))
             configured.set()
         fresh=threading.Thread(target=configure_and_publish);fresh.start()
         try:self.assertFalse(configured.wait(.05),'new config published while stale clear remained in flight')

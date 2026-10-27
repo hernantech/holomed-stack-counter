@@ -465,7 +465,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
             try:
                 write_status(False,health())
                 sock = pinned_connect(host, port, fingerprint)
-                P.send_message(sock, dict(type='hello', v=1, token=token, worker_id=args.worker_id))
+                P.send_message(sock, dict(type='hello', v=1, token=token, worker_id=args.worker_id, result_ack=True))
                 kind, welcome = P.recv_message(sock)
                 if kind != 'json' or welcome.get('type') != 'welcome' or welcome.get('v') != 1:
                     raise ValueError('edge rejected worker authentication')
@@ -501,6 +501,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
                                     decoders[feed]=AccessUnitDecoder(new[feed]['codec'])
                             streams=new
                         elif typ=='portal':portal.set_portal_state(payload.get('state'))
+                        elif typ=='result_ack':portal.on_result_ack(payload)
                         elif typ=='reply':outbox.reply(payload)
                         elif typ == 'ping': outbox.emit(dict(type='pong'))
                         elif typ != 'pong': raise ValueError('unexpected edge message')

@@ -291,7 +291,12 @@ cloud pairing folder. The service is still outbound-only when viewers are disabl
 Reconnect, source restart and config changes invalidate affected feed identities and histories and recover at a keyframe.
 Results match original edge-published sequence/timestamp provenance even when a reduced profile samples source frames.
 A slow worker/viewer is disconnected or resumes at a keyframe; it cannot build an unlimited backlog or stall another
-viewer. Stale/disconnected inference clears counts/overlays. Default result freshness is 10 seconds (`--stale-after`).
+viewer. Stale/disconnected inference clears counts/overlays. Default result freshness is 10 seconds (`--stale-after`),
+measured from the captured frame rather than inference completion, including a configured nondefault window. Cloud
+viewers display only results acknowledged as accepted by the edge, conservatively charging the result round trip against
+the edge's remaining freshness budget. Long inference or network delay can therefore suppress a remote overlay earlier
+than a local one. Update both edge and worker for remote counts: an older edge without result acknowledgments still
+relays video but cannot authorize cloud count overlays. Legacy workers continue to work with the updated edge.
 The edge records raw compressed video and accepted JSONL labels and handles snapshots. Burned-in offload recording
 may explicitly report unsupported; existing local inference recording remains available.
 
