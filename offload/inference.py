@@ -24,6 +24,7 @@ class InferenceEngine:
         self.stream = None
         self.error = None
         self.ready = False
+        self.track_nid = 0
 
     def configure(self, stream):
         self.stream = P.validate_stream(stream)
@@ -103,6 +104,7 @@ class InferenceEngine:
         p.counter_on, p.masks_on = settings['counter'], settings['masks']
         p.power = settings['power']; p.power_info.update(state=p.power, since=time.time())
         p.gen += 1; p.result = None; p._raw = None
+        self.track_nid = 0
         p.tracks, p.track_gen, p.rate = [], None, []
         p.res_t, p.lat_s = [], []
         if p.power == 'off':
@@ -158,8 +160,19 @@ class InferenceEngine:
         bgr = cv2.resize(bgr, (1920, 1080), interpolation=cv2.INTER_AREA)
         p.src = SimpleNamespace(label=self.stream['stream_id'], epoch=p.gen, seq=meta['seq'], ref_of=lambda seq: None)
         with p.compute:
-            p.result = None
-            p._update(p.src, p.gen, bgr, meta['seq'])
+            # Track.nid belongs to live_feed's module, rather than a Pipeline.
+            # Model operations are serialized by MultiWorkerRuntime; restore each
+            # feed's allocator around the shared update and leave other users intact.
+            track = getattr(getattr(p, 'LF', None), 'Track', None)
+            previous = track.nid if track is not None else None
+            if track is not None: track.nid = self.track_nid
+            try:
+                p.result = None
+                p._update(p.src, p.gen, bgr, meta['seq'])
+            finally:
+                if track is not None:
+                    self.track_nid = track.nid
+                    track.nid = previous
         return module.clean(recorder.label_record(p.result)) if p.result is not None else None
 
     def close(self):

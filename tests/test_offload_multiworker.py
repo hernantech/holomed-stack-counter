@@ -90,3 +90,242 @@ class MultiplexTransportTests(unittest.TestCase):
             self.assertEqual(reply,dict(type='reply',id='one',ok=True,result={'pending':True}))
             self.assertEqual(calls,[('ptz5x','portal',{'mode':'all'})])
         finally:sock.close();server.stop()
+
+class MultiplexRuntimeTests(unittest.TestCase):
+    def test_fair_serialized_latest_only_contexts_and_preview_skip(self):
+        from offload.worker import MultiWorkerRuntime
+        calls=[];configured=[];out=[];active=[0];overlap=[]
+        gate=threading.Event();entered=threading.Event()
+        class Engine:
+            def __init__(self,feed):self.feed=feed;self.count=0
+            def configure(self,s):configured.append(self.feed)
+            def state(self):return dict(ready=True,runtime={},models={},power={},toggles={},error=None)
+            def infer(self,frame,m):
+                active[0]+=1;overlap.append(active[0]);self.count+=1
+                calls.append((self.feed,m['seq'],self.count));entered.set();gate.wait(2)
+                active[0]-=1;return labels()
+            def close(self):pass
+        runtime=MultiWorkerRuntime(Engine,out.append)
+        try:
+            runtime.set_streams(descriptors(infer=FEEDS))
+            until(lambda: len(configured)==3)
+            runtime.submit(au_meta('realsense'),None);self.assertTrue(entered.wait(2))
+            for f in FEEDS:
+                runtime.submit(au_meta(f,1),None);runtime.submit(au_meta(f,2),None)
+            self.assertEqual(runtime.pending_count,3)
+            gate.set();until(lambda: len(calls)>=4)
+            self.assertEqual(max(overlap),1)
+            self.assertEqual([c[0] for c in calls[:4]],['realsense','ptz5x','ptz20x','realsense'])
+            runtime.set_streams(descriptors(infer=('ptz5x',)))
+            until(lambda: all(not s.get('inference_enabled') or s.get('ready') for s in runtime.states().values()))
+            before=len(calls);runtime.submit(au_meta('realsense',3),None);time.sleep(.03)
+            self.assertEqual(len(calls),before)
+        finally:gate.set();runtime.close()
+
+    def test_changed_feed_invalidates_late_result_without_resetting_other_history(self):
+        from offload.worker import MultiWorkerRuntime
+        gate=threading.Event();entered=threading.Event();out=[];configured=[]
+        class Engine:
+            def __init__(self,feed):self.feed=feed
+            def configure(self,s):configured.append((self.feed,s['config_epoch']))
+            def state(self):return dict(ready=True,runtime={},models={},power={},toggles={},error=None)
+            def infer(self,frame,m):entered.set();gate.wait(2);return labels()
+            def close(self):pass
+        runtime=MultiWorkerRuntime(Engine,out.append)
+        try:
+            streams=descriptors(infer=FEEDS);runtime.set_streams(streams);until(lambda:len(configured)==3)
+            runtime.submit(au_meta('ptz5x'),None);self.assertTrue(entered.wait(2))
+            changed=copy.deepcopy(streams);changed['ptz5x']['config_epoch']=1
+            runtime.set_streams(changed);gate.set();until(lambda:len(configured)==4)
+            self.assertEqual(configured.count(('realsense',0)),1)
+            self.assertFalse(any(x['type']=='result' for x in out))
+            self.assertTrue(runtime.health(True)['ready'])
+            with runtime.cv:runtime.contexts['ptz20x']['state']['error']='fixture failure'
+            self.assertFalse(runtime.health(True)['ready'])
+        finally:gate.set();runtime.close()
+
+class CloudRelayTests(unittest.TestCase):
+    def test_preview_bytes_full_portal_state_and_disconnect_overlay_clear(self):
+        from offload.cloud_portal import CloudPortal
+        portal=CloudPortal(lambda feed,op,args:dict(pending=True));portal.set_connected(True)
+        streams=descriptors(infer=());portal.set_streams(streams,dict(inference_feeds=[]))
+        portal.set_portal_state(dict(policy=dict(mode='priority'),requested=dict(mode='all'),pending=True,error=None,
+                                    feeds=[dict(id='realsense',source=dict(width=1280,height=720),status='live')]))
+        portal.publish_video(au_meta('realsense'),b'encoded-preview')
+        view=portal.feeds['realsense']
+        self.assertEqual(view.since_key(),[(0,1000,True,b'encoded-preview')])
+        self.assertEqual(view.video_info()['w'],64)
+        self.assertEqual(view.state()['source']['width'],1280)
+        self.assertTrue(portal.portal_state()['pending'])
+        self.assertEqual(portal.command('realsense','portal',{}),dict(pending=True))
+        record=dict(labels(),**au_meta('realsense'),v=1,frame=dict(width=1920,height=1080))
+        portal.on_message(dict(type='result',result=record));self.assertIsNotNone(view.latest_labels())
+        portal.set_connected(False);self.assertIsNone(view.latest_labels());self.assertEqual(view.since_key(),[])
+        self.assertFalse(view.state()['runtime']['connected'])
+        portal.set_connected(True);portal.set_streams(streams,dict(inference_feeds=[]))
+        self.assertTrue(view.forwarded)
+
+    def test_outbox_coalesces_each_feed_and_proxies_without_reader_blocking(self):
+        from offload.worker import _Outbox
+        outbox=_Outbox();outbox.connected=True;outbox.set_streams(descriptors())
+        for fid in FEEDS:
+            for seq in range(4):
+                state=dict(stream_id=fid,session_id=stream()['session_id'],config_epoch=0,ready=True)
+                outbox.emit(dict(type='state',state=state))
+        self.assertEqual(len(outbox.items),3)
+        result=[]
+        caller=threading.Thread(target=lambda:result.append(outbox.request('ptz5x','portal',{'mode':'all'})))
+        caller.start();until(lambda:len(outbox.pending)==1)
+        command_id=next(iter(outbox.pending))
+        outbox.reply(dict(type='reply',id=command_id,ok=True,result=dict(pending=True)))
+        caller.join(1);self.assertEqual(result,[dict(pending=True)])
+        with self.assertRaises(ValueError):outbox.request('ptz5x','portal',{},timeout=.001)
+        self.assertFalse(outbox.pending)
+
+    def test_health_preserves_failure_in_any_feed_and_missing_requested_stream(self):
+        from offload.worker import MultiWorkerRuntime
+        from offload.cloud_portal import CloudPortal
+        runtime=MultiWorkerRuntime(lambda _:None,lambda _:None)
+        portal=CloudPortal(lambda *a:{})
+        try:
+            streams=descriptors(infer=());runtime.set_streams(streams)
+            portal.set_streams(streams,dict(inference_feeds=[]))
+            self.assertTrue(portal.health(runtime.health(True))['ready'])
+            portal.set_portal_state(dict(feeds=[dict(id='realsense',error='USB unavailable')]))
+            self.assertFalse(portal.health(runtime.health(True))['ready'])
+            portal.set_portal_state(dict(feeds=[]))
+            portal.set_streams({},dict(inference_feeds=['ptz5x']))
+            self.assertFalse(portal.health(runtime.health(True))['ready'])
+        finally:runtime.close()
+
+class GlobalHookTests(unittest.TestCase):
+    def test_track_allocator_is_restored_and_isolated_per_engine(self):
+        import sys
+        from types import SimpleNamespace
+        import numpy as np
+        from offload.inference import InferenceEngine
+        class Track:nid=900
+        engines=[]
+        for _ in range(2):
+            engine=InferenceEngine();engine.ready=True;engine.stream=stream()
+            p=SimpleNamespace(gen=1,LF=SimpleNamespace(Track=Track),compute=threading.Lock(),result=None)
+            def update(source,gen,bgr,seq,p=p):Track.nid+=1;p.result=Track.nid
+            p._update=update;engine.pipeline=p;engines.append(engine)
+        rec=SimpleNamespace(label_record=lambda r:dict(labels(),uid=r))
+        module=SimpleNamespace(clean=lambda r:r)
+        with patch.dict(sys.modules,recorder=rec,pipeline=module):
+            ids=[engines[i].infer(np.zeros((4,4,3),np.uint8),meta())['uid'] for i in (0,1,0)]
+        self.assertEqual(ids,[1,1,2]);self.assertEqual(Track.nid,900)
+
+class DecodeHealthTests(unittest.TestCase):
+    def test_decoder_failure_survives_model_configuration_until_recovery(self):
+        from offload.worker import MultiWorkerRuntime
+        gate=threading.Event();entered=threading.Event()
+        class Engine:
+            def configure(self,s):entered.set();gate.wait(2)
+            def state(self):return dict(ready=True,runtime={},models={},power={},toggles={},error=None)
+            def close(self):pass
+        runtime=MultiWorkerRuntime(lambda _:Engine(),lambda _:None)
+        try:
+            runtime.set_streams({'ptz5x':descriptors()['ptz5x']});self.assertTrue(entered.wait(2))
+            runtime.set_error('ptz5x','decode failed: fixture');gate.set();time.sleep(.03)
+            self.assertFalse(runtime.health(True)['ready'])
+            self.assertIn('decode failed',runtime.states()['ptz5x']['error'])
+            runtime.reset_feed('ptz5x');until(lambda:runtime.health(True)['ready'])
+        finally:gate.set();runtime.close()
+
+class RealMultiplexTLS(unittest.TestCase):
+    def exercise(self,with_viewers=False):
+        import argparse
+        import io
+        import os
+        import shutil
+        import subprocess
+        import sys
+        import tempfile
+        import av
+        from offload.cloud_portal import CloudPortal
+        from offload.inference import InferenceEngine
+        from offload.media import AccessUnitDecoder as RealDecoder
+        from offload.worker import run
+        if not shutil.which('ffmpeg') or not shutil.which('openssl'):self.skipTest('requires local media tools')
+        if with_viewers:
+            try:import offload.viewer_portal
+            except ImportError:self.skipTest('viewer router is integrated on client branch')
+        gui=os.path.join(os.path.dirname(os.path.dirname(__file__)),'mac','gui')
+        if gui not in sys.path:sys.path.insert(0,gui)
+        import tablet_link as TL
+        video=subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=blue:s=64x48:r=5',
+            '-frames:v','6','-c:v','libx264','-threads','1','-tune','zerolatency','-g','2','-f','h264','pipe:1'],
+            capture_output=True,check=True,timeout=5).stdout
+        packets=[(p.is_keyframe,bytes(p)) for p in av.open(io.BytesIO(video),format='h264').demux(video=0) if p.size]
+        configured=[];portals=[];results=[];commands=[];decoder_calls=[]
+        class Engine(InferenceEngine):
+            def __init__(self,feed):super().__init__(synthetic=True);self.feed=feed
+            def configure(self,s):configured.append(self.feed);super().configure(s)
+        def create_portal(*args):
+            p=CloudPortal(*args);portals.append(p);return p
+        def decoder(*args):
+            decoder_calls.append(args);return RealDecoder(*args)
+        def command(feed,op,args):commands.append((feed,op,args));return dict(pending=True)
+        with tempfile.TemporaryDirectory() as folder:
+            trust=TL.Trust(folder+'/edge',log=lambda _:None)
+            token=folder+'/token'
+            with open(token,'w') as f:f.write('a'*64)
+            os.chmod(token,0o600)
+            server=WorkerServer('127.0.0.1',0,trust.context(),'a'*64,results.append,on_command=command).start()
+            policy=dict(revision=1,mode='priority',priority_feed='ptz5x',inference_feeds=['ptz5x'])
+            streams=descriptors();server.set_streams(streams,policy)
+            server.set_portal_state(dict(policy=policy,requested=policy,pending=False,error=None,revision=1,
+                feeds=[dict(id=f,configured=True,forwarded=True,inference=f=='ptz5x',status='live',source=dict(width=1280,height=720,fps=20)) for f in FEEDS]))
+            viewer_port=0
+            if with_viewers:
+                probe=socket.socket();probe.bind(('127.0.0.1',0));viewer_port=probe.getsockname()[1];probe.close()
+            args=argparse.Namespace(edge=f'127.0.0.1:{server.port}',fingerprint=trust.fingerprint,token_file=token,
+                worker_id='multi-fixture',synthetic=True,threads=1,duration=4.,viewers=viewer_port,
+                viewer_host='127.0.0.1',viewer_folder=folder+'/viewers',max_viewers=8)
+            stop=threading.Event();probes=[]
+            with patch('offload.cloud_portal.CloudPortal',side_effect=create_portal), \
+                 patch('offload.media.AccessUnitDecoder',side_effect=decoder):
+                worker=threading.Thread(target=run,args=(args,),kwargs=dict(stop=stop,engine_factory=Engine));worker.start()
+                try:
+                    until(lambda:server.status()['connected'] and portals and len(portals[0].streams)==3)
+                    for index,(key,au) in enumerate(packets):
+                        for feed in FEEDS:
+                            server.publish(dict(au_meta(feed,index*3,index),keyframe=key),au)
+                        time.sleep(.025)
+                    until(lambda:bool(results))
+                    self.assertEqual(configured,['ptz5x'])
+                    self.assertEqual(len(decoder_calls),1)
+                    self.assertEqual({r['stream_id'] for r in results},{'ptz5x'})
+                    self.assertTrue(all(r['seq']%3==0 and r['capture_monotonic_us']==1000+r['seq'] for r in results))
+                    self.assertTrue(all(portals[0].feeds[f].since_key() for f in FEEDS))
+                    if with_viewers:
+                        link=portals[0].link;viewer_token=link.trust.pair(link.trust.code,'fixture','fixture')
+                        def receive_until(probe,predicate):
+                            for _ in range(30):
+                                kind,message=probe.recv(timeout=2)
+                                if predicate(kind,message):return message
+                            self.fail('viewer message missing')
+                        for _ in range(2):
+                            probe=TL.Probe('127.0.0.1',link.port,link.trust.fingerprint);probes.append(probe)
+                            probe.send(dict(t='hello',token=viewer_token))
+                            receive_until(probe,lambda kind,m:kind=='video')
+                        for probe,feed in zip(probes,('realsense','ptz20x')):
+                            probe.send(dict(t='cmd',id=10,op='source',args=dict(kind=feed)))
+                            welcome=receive_until(probe,lambda kind,m:kind=='json' and m.get('t')=='welcome')
+                            self.assertEqual(welcome['feed_id'],feed)
+                            receive_until(probe,lambda kind,m:kind=='video')
+                        self.assertEqual(commands,[])
+                        self.assertEqual({c['feed_id'] for c in link.status()['clients']},{'realsense','ptz20x'})
+                        probes[0].send(dict(t='cmd',id=11,op='portal',args=dict(mode='all')))
+                        reply=receive_until(probes[0],lambda kind,m:kind=='json' and m.get('id')==11)
+                        self.assertTrue(reply['ok'] and reply['pending'])
+                        self.assertEqual(commands,[('realsense','portal',dict(mode='all'))])
+                finally:
+                    for probe in probes:probe.close()
+                    stop.set();worker.join(3);server.stop();self.assertFalse(worker.is_alive())
+
+    def test_three_real_tls_streams_sampled_identity_and_preview_passthrough(self):self.exercise()
+
+    def test_two_remote_viewers_focus_and_global_command_proxy(self):self.exercise(with_viewers=True)
