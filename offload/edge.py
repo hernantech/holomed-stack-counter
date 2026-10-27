@@ -414,7 +414,12 @@ class EdgeGateway:
                 else:
                     tablet_module()
                     import sources
-                    if spec.get('adapter') == 'camera':
+                    if spec.get('adapter') == 'realsense':
+                        from .realsense import RealSenseSource
+                        source = RealSenseSource(spec['url'], width=spec.get('width', 1280),
+                                                 height=spec.get('height', 720), fps=spec.get('fps', 30),
+                                                 encoder=spec.get('encoder', 'auto'))
+                    elif spec.get('adapter') == 'camera':
                         source = sources.camera_source(spec['camera'])
                     elif spec.get('adapter') in ('rtsp', 'file'):
                         if not sources.LINUX:
@@ -567,7 +572,11 @@ def parser():
     ap.add_argument('--folder', default=str(Path.home() / '.config' / 'holomed' / 'cloud-edge'))
     ap.add_argument('--max-viewers', default=8, type=int)
     ap.add_argument('--stale-after', default=10, type=float)
-    ap.add_argument('--camera-url', action='append', default=[], metavar='FEED=URL', help='feed RTSP/file URL; may configure realsense or a new feed id')
+    ap.add_argument('--camera-url', action='append', default=[], metavar='FEED=URL', help='feed rtsp://, file://, or USB realsense://SERIAL URL')
+    ap.add_argument('--realsense-size', default='1280x720', metavar='WIDTHxHEIGHT', help='USB color profile dimensions')
+    ap.add_argument('--realsense-fps', type=int, default=30, help='USB color profile fps')
+    ap.add_argument('--realsense-encoder', default='auto', choices=('auto', 'gst', 'software'),
+                    help='auto uses working Jetson GStreamer NVENC plugins, else explicit libx264/PyAV')
     ap.add_argument('--synthetic', action='store_true', help='explicit model-free H264 video fixture')
     ap.add_argument('--duration', type=float, help='stop after this many seconds')
     return ap
@@ -596,11 +605,19 @@ def main(argv=None):
         import sources
         for override in args.camera_url:
             name, sep, url = override.partition('=')
-            if not sep or not name or not url.startswith(('rtsp://', 'rtsps://', 'file://')):
-                raise ValueError('--camera-url requires FEED=rtsp://... or FEED=file://...')
+            if not sep or not name or not url.startswith(('rtsp://', 'rtsps://', 'file://', 'realsense://')):
+                raise ValueError('--camera-url requires FEED=rtsp://..., file://..., or realsense://SERIAL')
             name = ALIASES.get(name, name)
             spec = edge.feeds.setdefault(name, dict(label=name))
-            spec.update(adapter='file' if url.startswith('file://') else 'rtsp', url=url, configured=True)
+            if url.startswith('realsense://'):
+                try:
+                    width, height = (int(x) for x in args.realsense_size.lower().split('x'))
+                except ValueError as exc:
+                    raise ValueError('--realsense-size requires WIDTHxHEIGHT') from exc
+                spec.update(adapter='realsense', url=url, configured=True, width=width, height=height,
+                            fps=args.realsense_fps, encoder=args.realsense_encoder)
+            else:
+                spec.update(adapter='file' if url.startswith('file://') else 'rtsp', url=url, configured=True)
         worker.start()
         link.start()
         if args.synthetic:
