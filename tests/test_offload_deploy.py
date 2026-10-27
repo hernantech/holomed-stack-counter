@@ -76,6 +76,26 @@ class DeploymentTests(unittest.TestCase):
             self.assertTrue(report['ok'])
             self.assertFalse(report['models']['ready'])
 
+    def test_idle_worker_errors_remain_unhealthy_and_visible(self):
+        failures = ({'error': 'requested CUDA counter unavailable'},
+                    {'runtime': {'counter': 'failed', 'error': 'counter load failed'}},
+                    {'models': {'error': 'requested mask unavailable'}})
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'status.json'
+            for power in ('paused', 'off'):
+                for failure in failures:
+                    with self.subTest(power=power, failure=failure):
+                        path.write_text(json.dumps(dict(updated_monotonic=time.monotonic(),
+                                                        connected=True, ready=False,
+                                                        power={'state': power}, **failure)))
+                        report = self.preflight.check_health(path)
+                        self.assertFalse(report['ok'])
+                        self.assertTrue(report['process']['alive'])
+                        self.assertTrue(report['link']['connected'])
+                        self.assertFalse(report['models']['ready'])
+                        self.assertIn('error', report)
+                        self.assertTrue(report['error'])
+
     def test_default_preflight_never_imports_heavy_runtime(self):
         script = "import runpy,sys; sys.argv=['preflight']; ns=runpy.run_path('deploy/cloud/preflight.py'); assert ns['main']()==0; assert not {'torch','av','onnxruntime'} & sys.modules.keys()"
         result = subprocess.run(['python3', '-c', script], cwd=ROOT, capture_output=True, text=True)

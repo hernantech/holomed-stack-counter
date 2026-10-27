@@ -103,9 +103,17 @@ def check_health(status_file, max_age=15):
         connected = status.get('connected') is True
         ready = status.get('ready') is True
         idle = status.get('power', {}).get('state') in ('paused', 'off')
+        errors = [status.get('error')]
+        for section in ('runtime', 'models'):
+            details = status.get(section)
+            if isinstance(details, dict):
+                errors.append(details.get('error'))
+        errors = [str(error) for error in errors if error]
         report.update(process=dict(alive=alive, heartbeat_age_seconds=round(age, 1)),
                       link=dict(connected=alive and connected), models=dict(ready=alive and ready),
-                      ok=alive and connected and (ready or idle))
+                      ok=alive and connected and not errors and (ready or idle))
+        if errors:
+            report['error'] = '; '.join(dict.fromkeys(errors))
     except (OSError, ValueError, TypeError, KeyError):
         report['detail'] = 'Worker heartbeat missing or invalid; readiness unknown'
     return report
