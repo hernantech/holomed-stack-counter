@@ -1,0 +1,82 @@
+import json
+import os
+import socket
+import struct
+import tempfile
+import threading
+import unittest
+
+from offload import protocol as P
+from offload.transport import WorkerServer
+
+
+def stream(epoch=0):
+    return dict(v=1, stream_id='cam102', session_id='d07c3ea4-6cdc-47d7-9448-604118964128', config_epoch=epoch,
+                codec='h264', width=64, height=48, fps=20, frame=dict(width=1920, height=1080),
+                settings=dict(power='running', mask_model='seg7_432', counter_heads='pool_v1', counter=True,
+                              masks=True, min_rings=4, n=9, count_period=0., mask_period=2., device='cuda'))
+
+
+def meta(seq=0):
+    return dict(stream_id=stream()['stream_id'], session_id=stream()['session_id'], config_epoch=0,
+                seq=seq, capture_monotonic_us=1000+seq, keyframe=seq == 0)
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_partial_read_and_video_roundtrip(self):
+        a, b = socket.socketpair()
+        try:
+            data = json.dumps({'v': 1}).encode()
+            wire = struct.pack('!I', len(data)+1)+b'\x01'+data
+            t = threading.Thread(target=lambda: [a.sendall(bytes([x])) for x in wire]); t.start()
+            self.assertEqual(P.recv_message(b), ('json', {'v': 1})); t.join()
+            P.send_video(a, meta(), b'\0\0\0\1abc')
+            self.assertEqual(P.recv_message(b), ('video', (meta(), b'\0\0\0\1abc')))
+        finally:
+            a.close(); b.close()
+
+    def test_rejects_limits_truncation_and_nonfinite(self):
+        for wire in (struct.pack('!I', P.MAX_AU + P.MAX_METADATA + 99),
+                     struct.pack('!I', 4)+b'\x01{}',
+                     struct.pack('!I', 10)+b'\x01{"x":NaN}'):
+            a, b = socket.socketpair()
+            try:
+                a.sendall(wire); a.shutdown(socket.SHUT_WR)
+                with self.assertRaises((ValueError, ConnectionError)):
+                    P.recv_message(b)
+            finally:
+                a.close(); b.close()
+        with self.assertRaises(ValueError): P.validate_stream(dict(stream(), fps=True))
+        with self.assertRaises(ValueError): P.validate_stream(dict(stream(), settings={}))
+
+    def test_token_permissions_and_length(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'token')
+            with open(path, 'w') as f: f.write('a'*64+'\n')
+            os.chmod(path, 0o600)
+            self.assertEqual(P.load_token(path), 'a'*64)
+            os.chmod(path, 0o644)
+            with self.assertRaises(ValueError): P.load_token(path)
+
+    def test_server_auth_single_worker_and_stream_replay(self):
+        # TLS socket behavior is exercised separately with a real local certificate.
+        class Context:
+            def wrap_socket(self, sock, **kw): return sock
+        events=[]
+        server = WorkerServer('127.0.0.1', 0, Context(), 'a'*64, lambda r: None, events.append).start()
+        server.set_stream(stream()); server.publish(meta(), b'\0\0\0\1abc')
+        a = socket.create_connection(('127.0.0.1', server.port)); a.settimeout(2)
+        b = None
+        try:
+            P.send_message(a, dict(type='hello', v=1, token='a'*64, worker_id='first'))
+            self.assertEqual(P.recv_message(a)[1]['type'], 'welcome')
+            self.assertEqual(P.recv_message(a)[1]['stream'], stream())
+            self.assertEqual(P.recv_message(a)[0], 'video')
+            b = socket.create_connection(('127.0.0.1', server.port)); b.settimeout(2)
+            P.send_message(b, dict(type='hello', v=1, token='a'*64, worker_id='second'))
+            self.assertEqual(P.recv_message(b)[1]['type'], 'error')
+            self.assertEqual(server.status()['worker_id'], 'first')
+        finally:
+            a.close()
+            if b: b.close()
+            server.stop()

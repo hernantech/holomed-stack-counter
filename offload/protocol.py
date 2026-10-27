@@ -1,0 +1,166 @@
+"""Bounded worker framing and validation; intentionally standard-library only."""
+import copy
+import json
+import math
+import os
+import stat
+import struct
+import uuid
+
+MAX_JSON = 4 * 1024 * 1024
+MAX_AU = 16 * 1024 * 1024
+MAX_METADATA = 16 * 1024
+MAX_AUS = 128
+MAX_QUEUE_BYTES = 16 * 1024 * 1024
+MAX_GOP_AUS = 200
+MAX_GOP_BYTES = 16 * 1024 * 1024
+
+
+def _json(obj, limit):
+    try:
+        data = json.dumps(obj, allow_nan=False, separators=(',', ':')).encode('utf-8')
+    except (TypeError, ValueError, OverflowError, RecursionError) as e:
+        raise ValueError('invalid JSON') from e
+    if len(data) > limit: raise ValueError('JSON limit exceeded')
+    return data
+
+
+def _object(data):
+    try:
+        def pairs(items):
+            d = {}
+            for key, value in items:
+                if key in d: raise ValueError('duplicate JSON key')
+                d[key] = value
+            return d
+        obj = json.loads(data.decode('utf-8'), object_pairs_hook=pairs,
+                         parse_constant=lambda _: (_ for _ in ()).throw(ValueError('nonfinite JSON')))
+        _json(obj, MAX_JSON)  # also rejects exponent overflow such as 1e999
+    except (UnicodeError, ValueError, RecursionError) as e:
+        raise ValueError('invalid JSON') from e
+    if not isinstance(obj, dict): raise ValueError('expected JSON object')
+    return obj
+
+
+def _read(sock, size):
+    data = bytearray()
+    while len(data) < size:
+        part = sock.recv(size-len(data))
+        if not part: raise ConnectionError('truncated worker frame')
+        data.extend(part)
+    return bytes(data)
+
+
+def send_message(sock, message):
+    if not isinstance(message, dict): raise ValueError('expected JSON object')
+    data = _json(message, MAX_JSON)
+    sock.sendall(struct.pack('!IB', len(data)+1, 1)+data)
+
+
+def send_video(sock, meta, au):
+    validate_meta(meta)
+    if not isinstance(au, bytes) or not 0 < len(au) <= MAX_AU: raise ValueError('invalid AU size')
+    data = _json(meta, MAX_METADATA)
+    sock.sendall(struct.pack('!IBI', len(data)+len(au)+5, 2, len(data))+data+au)
+
+
+def recv_message(sock):
+    size, = struct.unpack('!I', _read(sock, 4))
+    if size < 2 or size > MAX_AU + MAX_METADATA + 5: raise ValueError('invalid frame length')
+    kind = _read(sock, 1)[0]
+    if kind == 1:
+        if size-1 > MAX_JSON: raise ValueError('JSON limit exceeded')
+        return 'json', _object(_read(sock, size-1))
+    if kind != 2 or size < 7: raise ValueError('invalid frame type')
+    nh, = struct.unpack('!I', _read(sock, 4))
+    na = size-5-nh
+    if not 0 < nh <= MAX_METADATA or not 0 < na <= MAX_AU: raise ValueError('invalid AU lengths')
+    meta = validate_meta(_object(_read(sock, nh)))
+    return 'video', (meta, _read(sock, na))
+
+
+def load_token(path):
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        fd = os.open(path, flags)
+        with os.fdopen(fd, 'r', encoding='utf-8') as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600:
+                raise ValueError('worker token file must be a regular mode-0600 file')
+            token = f.read(4097).strip()
+    except (OSError, UnicodeError) as e:
+        raise ValueError('cannot read worker token file') from e
+    validate_token(token)
+    return token
+
+
+def validate_token(token):
+    if not isinstance(token, str) or not 32 <= len(token.encode('utf-8')) <= 4096 or any(c.isspace() for c in token):
+        raise ValueError('worker token requires at least 32 bytes and no whitespace')
+    return token
+
+
+def _int(d, k, minimum=0, maximum=2**63-1):
+    v = d.get(k)
+    if type(v) is not int or not minimum <= v <= maximum: raise ValueError('invalid '+k)
+
+
+def _text(d, k):
+    if not isinstance(d.get(k), str) or not 0 < len(d[k]) <= 256: raise ValueError('invalid '+k)
+
+
+def identity(d):
+    return d['stream_id'], d['session_id'], d['config_epoch']
+
+
+def _identity(d):
+    if not isinstance(d, dict): raise ValueError('expected object')
+    _text(d, 'stream_id'); _text(d, 'session_id'); _int(d, 'config_epoch')
+    try: uuid.UUID(d['session_id'])
+    except ValueError as e: raise ValueError('invalid session_id') from e
+
+
+def validate_meta(meta):
+    _identity(meta); _int(meta, 'seq'); _int(meta, 'capture_monotonic_us')
+    if type(meta.get('keyframe')) is not bool: raise ValueError('invalid keyframe')
+    _json(meta, MAX_METADATA)
+    return meta
+
+
+def validate_stream(stream):
+    _identity(stream)
+    if type(stream.get('v')) is not int or stream['v'] != 1: raise ValueError('invalid version')
+    if stream.get('codec') not in ('h264', 'hevc'): raise ValueError('invalid codec')
+    _int(stream, 'width', 1, 16384); _int(stream, 'height', 1, 16384)
+    fps = stream.get('fps')
+    if type(fps) not in (int, float) or not math.isfinite(fps) or not 0 < fps <= 1000: raise ValueError('invalid fps')
+    if stream.get('frame') != {'width':1920, 'height':1080}: raise ValueError('invalid inference dimensions')
+    s = stream.get('settings')
+    if not isinstance(s, dict): raise ValueError('invalid settings')
+    if s.get('power') not in ('running', 'paused', 'off') or s.get('device') != 'cuda': raise ValueError('invalid power/device')
+    _text(s, 'mask_model'); _text(s, 'counter_heads'); _int(s, 'min_rings', 0, 1000); _int(s, 'n', 1, 1000)
+    for k in ('counter', 'masks'):
+        if type(s.get(k)) is not bool: raise ValueError('invalid '+k)
+    for k in ('count_period', 'mask_period'):
+        v = s.get(k)
+        if type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 3600: raise ValueError('invalid '+k)
+    _json(stream, MAX_JSON)
+    return copy.deepcopy(stream)
+
+
+def validate_result(result):
+    _identity(result); _int(result, 'seq'); _int(result, 'capture_monotonic_us')
+    if type(result.get('v')) is not int or result['v'] != 1: raise ValueError('invalid version')
+    if result.get('frame') != {'width':1920, 'height':1080}: raise ValueError('invalid frame dimensions')
+    _json(result, MAX_JSON)
+    return result
+
+
+def validate_state(state):
+    _identity(state)
+    if type(state.get('ready')) is not bool: raise ValueError('invalid readiness')
+    for k in ('runtime', 'models', 'power', 'toggles'):
+        if not isinstance(state.get(k), dict): raise ValueError('invalid state '+k)
+    if state.get('error') is not None and not isinstance(state['error'], str): raise ValueError('invalid state error')
+    _json(state, MAX_JSON)
+    return state
