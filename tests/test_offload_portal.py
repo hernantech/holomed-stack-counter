@@ -82,6 +82,92 @@ class PortalTests(unittest.TestCase):
             for key in ('session_id', 'config_epoch'): self.assertEqual(meta[key], descriptor[key])
             self.assertIn(b'native' if descriptor['forwarding']['profile'] == 'native' else b'reduced', au)
 
+    def test_inactive_source_setup_persists_without_changing_policy_or_focus(self):
+        before = copy.deepcopy(self.worker.streams)
+        policy = copy.deepcopy(self.portal.policy)
+        ack = self.portal.command('ptz5x', 'configure_source', dict(feed_id='realsense', type='usb', serial='123', width=640, height=480, fps=15))
+        self.assertTrue(ack['pending'])
+        state = self.wait_settled()
+        self.assertEqual(state['policy'], policy)
+        self.assertEqual(self.worker.streams, before)
+        self.assertNotIn('realsense', self.sources)
+        row = next(row for row in state['feeds'] if row['id'] == 'realsense')
+        self.assertEqual(row['source_config']['type'], 'usb')
+        self.assertFalse(row['source_config']['pending'])
+        self.assertIn('saved', row['source_config']['status'])
+        from offload.portal import PortalController
+        restarted = PortalController(worker=Worker(), folder=self.folder.name)
+        self.addCleanup(restarted.stop)
+        self.assertEqual(restarted.config['realsense']['url'], 'realsense://123')
+
+    def test_active_source_reconfiguration_retires_old_identity_only(self):
+        self.portal.command('ptz5x', 'portal', {'mode': 'all'})
+        self.wait_policy('all')
+        old, before = self.sources['realsense'], copy.deepcopy(self.worker.streams)
+        created = []
+        def factory(fid, spec):
+            if fid == 'realsense': self.assertTrue(old.closed)
+            source = Source(); self.sources[fid] = source; created.append(fid)
+            return source
+        self.portal.source_factory = factory
+        self.portal.command('ptz5x', 'configure_source', dict(feed_id='realsense', type='rtsp', url='rtsp://user:secret@camera/live'))
+        self.wait_policy('all')
+        self.assertEqual(created, ['realsense'])
+        self.assertNotEqual(before['realsense']['session_id'], self.worker.streams['realsense']['session_id'])
+        self.assertEqual(before['ptz5x'], self.worker.streams['ptz5x'])
+        self.assertEqual(before['ptz20x'], self.worker.streams['ptz20x'])
+        self.assertFalse(self.portal.on_result(dict(stream_id='realsense', session_id=before['realsense']['session_id'], config_epoch=before['realsense']['config_epoch'])))
+
+    def test_source_setup_failures_are_visible_without_credentials_or_false_readiness(self):
+        self.portal.command('ptz5x', 'portal', {'mode': 'all'})
+        self.wait_policy('all')
+        before = copy.deepcopy(self.worker.streams)
+        def broken(fid, spec):
+            raise RuntimeError('failed ' + spec['url'] + ' secret user')
+        self.portal.source_factory = broken
+        self.portal.command('ptz5x', 'configure_source', dict(feed_id='realsense', type='rtsp', url='rtsp://user:secret@camera/private'))
+        state = self.wait_settled()
+        self.assertIn('failed', state['error'])
+        import json
+        text = json.dumps(state)
+        for secret in ('secret', 'user:', '/private'): self.assertNotIn(secret, text)
+        self.assertNotIn('realsense', self.worker.streams)
+        self.assertEqual(before['ptz5x'], self.worker.streams['ptz5x'])
+        row = next(row for row in state['feeds'] if row['id'] == 'realsense')
+        self.assertEqual(row['source_config']['status'], 'error')
+        self.assertFalse(row['forwarded'])
+        with self.assertRaises(ValueError):
+            self.portal.command('ptz5x', 'configure_source', dict(feed_id='ptz5x', type='usb'))
+
+    def test_source_setup_close_failure_never_opens_duplicate_session(self):
+        self.portal.command('ptz5x', 'portal', {'mode': 'all'})
+        self.wait_policy('all')
+        old = self.sources['realsense']
+        def fail_close(): raise RuntimeError('old source did not stop')
+        old.close = fail_close
+        attempts = []
+        def factory(fid, spec): attempts.append(fid); return Source()
+        self.portal.source_factory = factory
+        self.portal.command('ptz5x', 'configure_source', dict(type='usb'))
+        state = self.wait_settled()
+        self.assertIn('did not stop', state['error'])
+        self.assertEqual(attempts, [])
+        self.assertNotIn('realsense', self.worker.streams)
+        old.close = lambda: setattr(old, 'closed', True)
+        self.portal.command('ptz5x', 'configure_source', dict(type='usb', serial='replacement'))
+        self.wait_policy('all')
+        self.assertEqual(attempts, ['realsense'])
+        self.assertEqual(self.portal.gateways['realsense'].spec['url'], 'realsense://replacement')
+
+    def test_cloud_proxy_setup_targets_inactive_realsense_without_view_switch(self):
+        from offload.cloud_portal import CloudPortal
+        proxy = CloudPortal(self.portal.command)
+        proxy.set_connected(True)
+        ack = proxy.command('ptz5x', 'configure_source', dict(feed_id='realsense', type='usb'))
+        self.assertTrue(ack['pending'])
+        self.wait_policy('single')
+        self.assertEqual(set(self.worker.streams), {'ptz5x'})
+
     def test_three_modes_local_native_and_remote_profiles(self):
         ack = self.portal.command('ptz5x', 'portal', {'mode': 'priority'})
         self.assertTrue(ack['pending'])
