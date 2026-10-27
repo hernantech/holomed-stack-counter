@@ -383,6 +383,11 @@ class _Outbox:
                     with self.cv:
                         current=self._current(message) and (message['type']!='result' or
                             version==self.result_versions.get(message['result']['stream_id']))
+                        if current and message['type']=='result':
+                            # Keep validation and bounded socket publication in the
+                            # same critical section as per-feed invalidation.
+                            P.send_message(sock,message)
+                            continue
                     if current:P.send_message(sock,message)
                 if not messages: P.send_message(sock, dict(type='ping'))
                 write_status(self.connected, self.health())

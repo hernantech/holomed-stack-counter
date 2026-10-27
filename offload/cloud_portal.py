@@ -87,8 +87,8 @@ class FeedView:
             self.ordinal=ordinal
             if meta['keyframe']:
                 self.gop.clear();self.gop_bytes=0
+                if self.awaiting_keyframe:self.result_floor=meta['seq']
                 self.awaiting_keyframe=False
-                if self.result_floor is not None:self.result_floor=meta['seq']
             if not meta['keyframe'] and not self.gop:return False,gap
             if len(self.gop)>=P.MAX_GOP_AUS or self.gop_bytes+len(au)>P.MAX_GOP_BYTES:
                 self.invalidate(meta['seq'])

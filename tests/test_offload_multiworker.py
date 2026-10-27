@@ -411,6 +411,42 @@ class OverlayResetRegressionTests(unittest.TestCase):
                 writer.join(1)
         self.assertEqual([m['result']['stream_id'] for m in sent if m['type']=='result'],['ptz20x'])
 
+    def test_gap_invalidation_cannot_complete_between_result_check_and_publication(self):
+        from offload.worker import _Outbox
+        outbox=_Outbox();outbox.connected=True;outbox.set_streams(descriptors())
+        outbox.emit(dict(type='result',result=self.record('ptz5x','checked',seq=9)))
+        entered=threading.Event();release=threading.Event();invalidating=threading.Event()
+        invalidated=threading.Event();stop=threading.Event();order=[]
+        def send(sock,message):
+            # Version/identity checks have finished, but no bytes are published yet.
+            entered.set();release.wait(2);order.append('published');stop.set()
+        def invalidate():
+            invalidating.set();outbox.invalidate_feed('ptz5x')
+            order.append('invalidated');invalidated.set()
+        with patch('offload.worker.P.send_message',side_effect=send),patch('offload.worker.write_status'):
+            writer=threading.Thread(target=outbox.write,args=(None,stop));writer.start()
+            reset=threading.Thread(target=invalidate)
+            try:
+                self.assertTrue(entered.wait(1));reset.start();self.assertTrue(invalidating.wait(1))
+                self.assertFalse(invalidated.wait(.05),'invalidation completed before a checked result began publication')
+            finally:
+                release.set();stop.set();writer.join(1)
+                if reset.ident is not None:reset.join(1)
+        self.assertEqual(order,['published','invalidated'])
+
+    def test_recovery_floor_keeps_valid_inference_across_later_contiguous_keyframe(self):
+        from offload.cloud_portal import CloudPortal
+        portal=CloudPortal(lambda *a:{});portal.set_streams(descriptors(),{})
+        portal.publish_video(au_meta('ptz5x',0,0),b'initial-key')
+        portal.publish_video(au_meta('ptz5x',6,2),b'gap-interframe')
+        portal.publish_video(dict(au_meta('ptz5x',9,3),keyframe=True),b'recovery-key')
+        portal.publish_video(dict(au_meta('ptz5x',12,4),keyframe=True),b'next-contiguous-key')
+        accepted=portal.on_message(dict(type='result',result=self.record('ptz5x','slow-recovered',seq=9)))
+        self.assertTrue(accepted)
+        self.assertEqual(portal.feeds['ptz5x'].latest_labels()['uid'],'slow-recovered')
+        self.assertFalse(portal.on_message(dict(type='result',result=self.record('ptz5x','pre-gap',seq=3))))
+        self.assertEqual(portal.feeds['ptz5x'].latest_labels()['uid'],'slow-recovered')
+
     def test_stale_clear_cannot_publish_after_new_config_result(self):
         from offload.cloud_portal import CloudPortal
         portal=CloudPortal(lambda *a:{})
