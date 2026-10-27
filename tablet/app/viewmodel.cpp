@@ -127,9 +127,9 @@ QVariantMap chrome(const QJsonObject &st)
         m[QStringLiteral("statusText")] = status.left(1).toUpper() + status.mid(1);
         m[QStringLiteral("statusTint")] = BAD;
     }
-    if (kind == QLatin1String("cam102"))
+    if ((kind == QLatin1String("cam102") || kind == QLatin1String("ptz5x")))
         m[QStringLiteral("sourceName")] = QStringLiteral("Wide view"), m[QStringLiteral("sourceDetail")] = QStringLiteral("192.168.1.102");
-    else if (kind == QLatin1String("cam129"))
+    else if ((kind == QLatin1String("cam129") || kind == QLatin1String("ptz20x")))
         m[QStringLiteral("sourceName")] = QStringLiteral("Zoom"), m[QStringLiteral("sourceDetail")] = QStringLiteral("192.168.1.129");
     else
         m[QStringLiteral("sourceName")] = src.value(QStringLiteral("label")).toString(QStringLiteral("No source")).section(QLatin1Char(':'), -1),
@@ -210,8 +210,8 @@ QVariantMap widgetState(const QJsonObject &st)
         {QStringLiteral("tgBoxes"), tg.value(QStringLiteral("boxes")).toBool()},
         {QStringLiteral("tgPoints"), tg.value(QStringLiteral("points")).toBool()},
         {QStringLiteral("tgHeat"), tg.value(QStringLiteral("heat")).toBool()},
-        {QStringLiteral("segCam102"), kind == QLatin1String("cam102")},
-        {QStringLiteral("segCam129"), kind == QLatin1String("cam129")},
+        {QStringLiteral("segCam102"), (kind == QLatin1String("cam102") || kind == QLatin1String("ptz5x"))},
+        {QStringLiteral("segCam129"), (kind == QLatin1String("cam129") || kind == QLatin1String("ptz20x"))},
         {QStringLiteral("pwRun"), power == QLatin1String("running")},
         {QStringLiteral("pwPause"), power == QLatin1String("paused")},
         {QStringLiteral("pwOff"), power == QLatin1String("off")},

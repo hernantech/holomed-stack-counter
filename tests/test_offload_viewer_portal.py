@@ -122,5 +122,21 @@ class RouterTests(unittest.TestCase):
         self.assertEqual([m for m in self.messages(b) if m['t'] == 'labels'][-1]['seq'], 1)
 
 
+class TabletStructureTests(unittest.TestCase):
+    def test_portal_controls_are_declarative_and_cpp_bound(self):
+        root = Path(__file__).resolve().parents[1]
+        qml = (root / 'tablet/app/qml/MainView.qml').read_text()
+        cpp = (root / 'tablet/app/backend.cpp').read_text()
+        for name in ('viewRealSense', 'viewPtz5x', 'viewPtz20x', 'modeSingle', 'modePriority', 'modeAll',
+                     'priorityRealSense', 'priorityPtz5x', 'priorityPtz20x', 'primaryNative', 'primary1080p',
+                     'primary720p', 'preview720p', 'preview480p', 'inferRealSense', 'inferPtz5x', 'inferPtz20x'):
+            self.assertIn('objectName: "' + name + '"', qml)
+            self.assertIn('"' + name + '"', cpp)
+        self.assertIn('visible: backend.ui.portalVisible', qml)
+        self.assertNotRegex(qml, r'on[A-Z]\w*\s*:|function\s*\(')
+        self.assertIn('portalStatus', qml)
+        self.assertIn('portalFeeds', qml)
+
+
 if __name__ == '__main__':
     unittest.main()

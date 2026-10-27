@@ -81,6 +81,11 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("maskNoteTint"), QString::fromLatin1(vm::FAINT));
     m_ui->insert(QStringLiteral("deviceNoteTint"), QString::fromLatin1(vm::FAINT));
     m_ui->insert(QStringLiteral("modelsVisible"), false);
+    m_ui->insert(QStringLiteral("portalVisible"), false);
+    m_ui->insert(QStringLiteral("legacyCameraVisible"), true);
+    m_ui->insert(QStringLiteral("portalStatus"), QString());
+    m_ui->insert(QStringLiteral("portalFeeds"), QString());
+    m_ui->insert(QStringLiteral("portalStatusTint"), QString::fromLatin1(vm::MUTED));
     m_ui->insert(QStringLiteral("toast"), QString());
     m_ui->insert(QStringLiteral("toastTint"), QString::fromLatin1(vm::MUTED));
     m_ui->insert(QStringLiteral("linkText"), QStringLiteral("Not connected"));
@@ -266,6 +271,36 @@ void Backend::bind(QObject *root)
     on("btnSnap", SIGNAL(clicked()), [this] { command(QStringLiteral("snapshot")); });
     on("segCam102", SIGNAL(clicked()), [this] { command(QStringLiteral("source"), {{QStringLiteral("kind"), QStringLiteral("cam102")}}); });
     on("segCam129", SIGNAL(clicked()), [this] { command(QStringLiteral("source"), {{QStringLiteral("kind"), QStringLiteral("cam129")}}); });
+    // All portal commands are handled in C++; QML remains declarative.
+    struct PortalChoice { const char *name; const char *field; const char *value; };
+    const PortalChoice choices[] = {
+        {"viewRealSense", "source", "realsense"}, {"viewPtz5x", "source", "ptz5x"}, {"viewPtz20x", "source", "ptz20x"},
+        {"modeSingle", "mode", "single"}, {"modePriority", "mode", "priority"}, {"modeAll", "mode", "all"},
+        {"priorityRealSense", "priority_feed", "realsense"}, {"priorityPtz5x", "priority_feed", "ptz5x"}, {"priorityPtz20x", "priority_feed", "ptz20x"},
+        {"primaryNative", "primary_profile", "native"}, {"primary1080p", "primary_profile", "1080p"}, {"primary720p", "primary_profile", "720p"},
+        {"preview720p", "preview_profile", "720p"}, {"preview480p", "preview_profile", "480p"}
+    };
+    for (const auto &choice : choices) {
+        const QString field = QString::fromLatin1(choice.field), value = QString::fromLatin1(choice.value);
+        on(choice.name, SIGNAL(clicked()), [this, field, value] {
+            if (field == QLatin1String("source"))
+                command(QStringLiteral("source"), {{QStringLiteral("kind"), value}});
+            else
+                command(QStringLiteral("portal"), {{field, value}});
+        });
+    }
+    for (const auto &[name, feed] : {std::pair{"inferRealSense", "realsense"}, std::pair{"inferPtz5x", "ptz5x"}, std::pair{"inferPtz20x", "ptz20x"}}) {
+        const char *control = name;
+        const QString fid = QString::fromLatin1(feed);
+        on(control, SIGNAL(toggled()), [this, control, fid] {
+            auto policy = m_state.value(QStringLiteral("portal")).toObject().value(QStringLiteral("policy")).toObject();
+            QVariantList feeds = policy.value(QStringLiteral("inference_feeds")).toArray().toVariantList();
+            feeds.removeAll(fid);
+            if (checked(control)) feeds.append(fid);
+            command(QStringLiteral("portal"), {{QStringLiteral("inference_feeds"), feeds}});
+            applyPortal(m_state); // Keep switches on applied state until the server confirms.
+        });
+    }
     on("btnConnect", SIGNAL(clicked()), [this] {
         if (m_wantConnected)
             disconnectServer();
@@ -467,6 +502,8 @@ void Backend::onMessage(const QJsonObject &m)
     } else if (t == QLatin1String("reply")) {
         if (!m.value(QStringLiteral("ok")).toBool())
             toast(m.value(QStringLiteral("error")).toString(), vm::BAD);
+        else if (m.value(QStringLiteral("pending")).toBool())
+            toast(QStringLiteral("Policy accepted; applying on the server…"), vm::WARN);
         else if (m.contains(QStringLiteral("snapshot")))
             toast(QStringLiteral("Snapshot saved on the server"), vm::ACCENT);
     } else if (t == QLatin1String("event") || t == QLatin1String("error")) {
@@ -480,6 +517,7 @@ void Backend::applyState(const QJsonObject &st)
     const QVariantMap c = vm::chrome(st);
     for (auto it = c.cbegin(); it != c.cend(); ++it)
         setUi(it.key(), it.value());
+    applyPortal(st);
     refreshCounts();
     const QString empty = vm::emptyNote(st);
     setUi(QStringLiteral("emptyNote"), empty);
@@ -516,6 +554,68 @@ void Backend::applyState(const QJsonObject &st)
     o.heat = tg.value(QStringLiteral("heat")).toBool(false);
     o.minp = tg.value(QStringLiteral("minp")).toDouble(0.2);
     m_overlay->setOptions(o);
+}
+
+void Backend::applyPortal(const QJsonObject &st)
+{
+    const auto portal = st.value(QStringLiteral("portal")).toObject();
+    const auto policy = portal.value(QStringLiteral("policy")).toObject();
+    const bool present = !portal.isEmpty(), pending = portal.value(QStringLiteral("pending")).toBool();
+    setUi(QStringLiteral("portalVisible"), present);
+    setUi(QStringLiteral("legacyCameraVisible"), !present);
+    const QString error = portal.value(QStringLiteral("error")).toString();
+    QString status = QStringLiteral("Applied: %1 · priority %2 · primary %3 · preview %4")
+        .arg(policy.value(QStringLiteral("mode")).toString(), policy.value(QStringLiteral("priority_feed")).toString(),
+             policy.value(QStringLiteral("primary_profile")).toString(), policy.value(QStringLiteral("preview_profile")).toString());
+    if (pending) status += QStringLiteral(" · Applying requested policy…");
+    if (!error.isEmpty()) status += QStringLiteral(" · Error: ") + error;
+    setUi(QStringLiteral("portalStatus"), status);
+    setUi(QStringLiteral("portalStatusTint"), QString::fromLatin1(!error.isEmpty() ? vm::BAD : pending ? vm::WARN : vm::MUTED));
+    QStringList descriptions;
+    QHash<QString, bool> configured, forwarded;
+    for (const auto &item : portal.value(QStringLiteral("feeds")).toArray()) {
+        const auto feed = item.toObject();
+        const QString fid = feed.value(QStringLiteral("id")).toString();
+        configured[fid] = feed.value(QStringLiteral("configured")).toBool();
+        forwarded[fid] = feed.value(QStringLiteral("forwarded")).toBool();
+        const auto source = feed.value(QStringLiteral("source")).toObject(), video = feed.value(QStringLiteral("video")).toObject();
+        QString line = QStringLiteral("%1: source %2×%3, forwarded %4×%5 at %6 fps (%7)")
+            .arg(feed.value(QStringLiteral("label")).toString(fid)).arg(source.value(QStringLiteral("width")).toInt())
+            .arg(source.value(QStringLiteral("height")).toInt()).arg(video.value(QStringLiteral("w")).toInt())
+            .arg(video.value(QStringLiteral("h")).toInt()).arg(video.value(QStringLiteral("fps")).toDouble())
+            .arg(feed.value(QStringLiteral("status")).toString());
+        const QString feedError = feed.value(QStringLiteral("error")).toString();
+        if (!feedError.isEmpty()) line += QStringLiteral(" · ") + feedError;
+        descriptions << line;
+    }
+    setUi(QStringLiteral("portalFeeds"), descriptions.join(QLatin1Char('\n')));
+    const auto inference = policy.value(QStringLiteral("inference_feeds")).toArray();
+    QString selected = st.value(QStringLiteral("feed_id")).toString(st.value(QStringLiteral("source")).toObject().value(QStringLiteral("kind")).toString());
+    if (selected == QLatin1String("cam102")) selected = QStringLiteral("ptz5x");
+    if (selected == QLatin1String("cam129")) selected = QStringLiteral("ptz20x");
+    struct Choice { const char *name; const char *field; const char *value; };
+    const Choice choices[] = {
+        {"viewRealSense", "view", "realsense"}, {"viewPtz5x", "view", "ptz5x"}, {"viewPtz20x", "view", "ptz20x"},
+        {"modeSingle", "mode", "single"}, {"modePriority", "mode", "priority"}, {"modeAll", "mode", "all"},
+        {"priorityRealSense", "priority_feed", "realsense"}, {"priorityPtz5x", "priority_feed", "ptz5x"}, {"priorityPtz20x", "priority_feed", "ptz20x"},
+        {"primaryNative", "primary_profile", "native"}, {"primary1080p", "primary_profile", "1080p"}, {"primary720p", "primary_profile", "720p"},
+        {"preview720p", "preview_profile", "720p"}, {"preview480p", "preview_profile", "480p"}
+    };
+    for (const auto &choice : choices) {
+        if (QObject *o = m_controls.value(QString::fromLatin1(choice.name))) {
+            const QString field = QString::fromLatin1(choice.field), value = QString::fromLatin1(choice.value);
+            const bool view = field == QLatin1String("view");
+            o->setProperty("active", view ? selected == value : policy.value(field).toString() == value);
+            o->setProperty("enabled", present && (view || !pending));
+        }
+    }
+    for (const auto &[name, feed] : {std::pair{"inferRealSense", "realsense"}, std::pair{"inferPtz5x", "ptz5x"}, std::pair{"inferPtz20x", "ptz20x"}}) {
+        const QString fid = QString::fromLatin1(feed);
+        if (QObject *o = m_controls.value(QString::fromLatin1(name))) {
+            o->setProperty("checked", inference.contains(fid));
+            o->setProperty("enabled", present && !pending && configured.value(fid) && forwarded.value(fid));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------- video

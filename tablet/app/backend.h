@@ -108,6 +108,7 @@ private:
     void clampZoom();
     void resetZoom();
     void applyState(const QJsonObject &st);
+    void applyPortal(const QJsonObject &st);
     void setUi(const QString &k, const QVariant &v);
     void toast(const QString &text, const char *tint = nullptr);
     void on(const char *name, const char *signal, std::function<void()> fn);

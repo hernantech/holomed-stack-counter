@@ -252,8 +252,9 @@ Item {
                                 Chip { objectName: "pChip3"; text: "0.3" }
                                 Chip { objectName: "pChip4"; text: "0.5" }
                             }
-                            Heading { text: "Camera" }
+                            Heading { text: "Camera"; visible: backend.ui.legacyCameraVisible }
                             Pane {
+                                visible: backend.ui.legacyCameraVisible
                                 padding: 3
                                 background: Rectangle { color: Theme.surface; radius: 10; border.color: Theme.line }
                                 contentItem: RowLayout {
@@ -261,6 +262,47 @@ Item {
                                     Seg { objectName: "segCam102"; text: "Wide view" }
                                     Seg { objectName: "segCam129"; text: "Zoom" }
                                 }
+                            }
+                            ColumnLayout {
+                                visible: backend.ui.portalVisible
+                                Layout.fillWidth: true
+                                spacing: 12
+                                Heading { text: "View feed (this device)" }
+                                Flow { Layout.fillWidth: true; spacing: 5
+                                    Seg { objectName: "viewRealSense"; text: "RealSense" }
+                                    Seg { objectName: "viewPtz5x"; text: "PTZ 5x" }
+                                    Seg { objectName: "viewPtz20x"; text: "PTZ 20x" }
+                                }
+                                Heading { text: "Forwarding (all viewers)" }
+                                Flow { Layout.fillWidth: true; spacing: 5
+                                    Seg { objectName: "modeSingle"; text: "Single" }
+                                    Seg { objectName: "modePriority"; text: "Priority + previews" }
+                                    Seg { objectName: "modeAll"; text: "All feeds" }
+                                }
+                                Text { text: "Each choice applies globally. Switching your view does not change forwarding or inference."; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Heading { text: "Priority feed" }
+                                Flow { Layout.fillWidth: true; spacing: 5
+                                    Seg { objectName: "priorityRealSense"; text: "RealSense" }
+                                    Seg { objectName: "priorityPtz5x"; text: "PTZ 5x" }
+                                    Seg { objectName: "priorityPtz20x"; text: "PTZ 20x" }
+                                }
+                                Heading { text: "Primary uplink quality" }
+                                Flow { Layout.fillWidth: true; spacing: 5
+                                    Seg { objectName: "primaryNative"; text: "Native source" }
+                                    Seg { objectName: "primary1080p"; text: "1080p · 12 fps" }
+                                    Seg { objectName: "primary720p"; text: "720p · 10 fps" }
+                                }
+                                Heading { text: "Preview uplink quality" }
+                                Flow { Layout.fillWidth: true; spacing: 5
+                                    Seg { objectName: "preview720p"; text: "720p · 10 fps" }
+                                    Seg { objectName: "preview480p"; text: "480p · 8 fps" }
+                                }
+                                Heading { text: "Cloud inference feeds" }
+                                Toggle { objectName: "inferRealSense"; text: "RealSense" }
+                                Toggle { objectName: "inferPtz5x"; text: "PTZ 5x" }
+                                Toggle { objectName: "inferPtz20x"; text: "PTZ 20x" }
+                                Text { text: backend.ui.portalStatus; color: backend.ui.portalStatusTint; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Text { text: backend.ui.portalFeeds; color: Theme.muted; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
                             }
                             Btn { objectName: "btnSnap"; text: "Snapshot on the server" }
                         }
