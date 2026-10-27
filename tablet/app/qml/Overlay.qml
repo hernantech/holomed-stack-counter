@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Shapes
 
 // The labels over the video, in the video's own rectangle (C++ computes every coordinate, colour and size):
-// density heatmaps, outlines (instances, CoLSR boxes, stacks), the heads' points, then the tags on top.
+// density heatmaps, outlines (CoLSR boxes, stack status, then instrument classes), the heads' points and tags.
 Item {
     clip: true
 
@@ -73,22 +73,12 @@ Item {
         }
     }
 
-    // a count that changed: its outline and tag light up once and fade (created fresh for each change, C++ clears them)
+    // A changed count tag lights up once and fades. Class contours retain their colors throughout.
     Repeater {
         model: backend.pulseModel
         delegate: Item {
             anchors.fill: parent
             NumberAnimation on opacity { from: 1; to: 0; duration: 900; easing.type: Easing.OutCubic }
-            Shape {
-                preferredRendererType: Shape.CurveRenderer
-                ShapePath {
-                    strokeColor: model.color
-                    strokeWidth: model.width
-                    fillColor: "transparent"
-                    joinStyle: ShapePath.RoundJoin
-                    PathMultiline { paths: model.paths }
-                }
-            }
             Rectangle {
                 x: model.x
                 y: model.y

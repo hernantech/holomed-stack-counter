@@ -51,7 +51,7 @@ public:
     RowsModel *heat() const { return m_heat; }       // x, y, w, h, src
     RowsModel *tags() const { return m_tags; }       // x, y, w, h, text, big, color, textColor, bg, fontSize, padX, radius, bw, weight, struck
     RowsModel *glance() const { return m_glance; }   // x, y, w, h, digits, line, color, struck, digitPx, linePx (Glance mode)
-    RowsModel *pulses() const { return m_pulses; }   // paths, color, width, x, y, w, h, radius (one fade when a count changes)
+    RowsModel *pulses() const { return m_pulses; }   // color, x, y, w, h, radius (one count-tag fade when a count changes)
     HeatProvider *provider() const { return m_provider; }   // owned by the QML engine once added
 
     void setLabels(const QJsonObject &rec);

@@ -142,7 +142,7 @@ Overlay::Overlay(QObject *parent)
       m_heat(new RowsModel({"x", "y", "w", "h", "src"}, this)),
       m_tags(new RowsModel({"x", "y", "w", "h", "text", "big", "color", "textColor", "bg", "fontSize", "padX", "radius", "bw", "weight", "struck"}, this)),
       m_glance(new RowsModel({"x", "y", "w", "h", "digits", "line", "color", "textColor", "struck", "digitPx", "linePx"}, this)),
-      m_pulses(new RowsModel({"paths", "color", "width", "x", "y", "w", "h", "radius"}, this)),
+      m_pulses(new RowsModel({"color", "x", "y", "w", "h", "radius"}, this)),
       m_provider(new HeatProvider)
 {
 }
@@ -198,30 +198,21 @@ void Overlay::setGlance(bool on)
 
 void Overlay::pulse(const QList<int> &tracks)
 {
-    // one fade per changed stack: its outline and its tag, drawn once over the rest (the delegates animate on creation)
+    // One fade per changed count tag. Keep the class contours visible during repeated count updates.
     if (tracks.isEmpty() || m_view.isEmpty())
         return;
-    const double s = m_view.width() / m_frame.width(), sy = m_view.height() / m_frame.height(), iz = 1.0 / m_zoom;
     QList<QVariantMap> rows;
     for (const auto &v : m_rec.value(QStringLiteral("stacks")).toArray()) {
         const QJsonObject x = v.toObject();
         const int t = x.value(QStringLiteral("track")).toInt();
         if (!tracks.contains(t))
             continue;
-        QList<QPolygonF> paths;
-        for (const auto &p : x.value(QStringLiteral("polys")).toArray()) {
-            QPolygonF poly;
-            for (const auto &pt : p.toArray())
-                poly << QPointF(pt.toArray().at(0).toDouble() * s, pt.toArray().at(1).toDouble() * sy);
-            if (poly.size() >= 2) {
-                poly << poly.first();
-                paths.append(poly);
-            }
-        }
-        const QRectF tag = m_tagRect.value(t, QRectF(-100, -100, 0, 0));
-        rows.append({{QStringLiteral("paths"), QVariant::fromValue(paths)}, {QStringLiteral("color"), QColor(0xEC, 0xEC, 0xE9)},
-                     {QStringLiteral("width"), std::max(3.0, 6 * s) * iz}, {QStringLiteral("x"), tag.x()}, {QStringLiteral("y"), tag.y()},
-                     {QStringLiteral("w"), tag.width()}, {QStringLiteral("h"), tag.height()}, {QStringLiteral("radius"), tag.height() / 2}});
+        const QRectF tag = m_tagRect.value(t);
+        if (tag.isEmpty())
+            continue;
+        rows.append({{QStringLiteral("color"), QColor(0xEC, 0xEC, 0xE9)}, {QStringLiteral("x"), tag.x()},
+                     {QStringLiteral("y"), tag.y()}, {QStringLiteral("w"), tag.width()},
+                     {QStringLiteral("h"), tag.height()}, {QStringLiteral("radius"), tag.height() / 2}});
     }
     m_pulses->setRows({});                               // new delegates: the fade starts again
     m_pulses->setRows(rows);
@@ -271,12 +262,6 @@ void Overlay::rebuild()
     const bool counter = m_rec.value(QStringLiteral("counter")).toBool();
     Groups shapes;
 
-    if (m_opt.instances)
-        for (const auto &v : inst) {
-            const QJsonObject d = v.toObject();
-            const int cid = d.value(QStringLiteral("class_id")).toInt();
-            shapes.at(kPalette[((cid % 8) + 8) % 8], std::max(1.0, 2 * s) * iz) += polys(d.value(QStringLiteral("polys")).toArray());
-        }
     if (m_opt.boxes)
         for (const auto &v : stacks) {
             const QJsonArray boxes = v.toObject().value(QStringLiteral("viz")).toObject().value(QStringLiteral("boxes")).toArray();
@@ -292,7 +277,7 @@ void Overlay::rebuild()
     for (const StackEst &e : m_est)
         estOf.insert(e.track, &e);
     const bool lost = m_tier == QLatin1String("lost");
-    for (const auto &v : stacks) {                         // the stack outlines, on top of the other shapes
+    for (const auto &v : stacks) {                         // status contours beneath the class-colored instruments
         const QJsonObject x = v.toObject();
         const bool skipped = x.value(QStringLiteral("skipped")).toBool();
         const StackEst *e = estOf.value(x.value(QStringLiteral("track")).toInt());
@@ -303,6 +288,16 @@ void Overlay::rebuild()
         const int style = (!skipped && (occ || lost)) ? 2 : 1;
         shapes.at(c, (skipped ? std::max(1.0, s) : std::max(1.5, 3 * s)) * iz, style) += polys(x.value(QStringLiteral("polys")).toArray());
     }
+    // Stack components can exactly match instance polygons. Drawing their
+    // thicker status contours last erases class colors (including counter-off
+    // skipped stacks). Keep class outlines on top; status remains in the wider
+    // contour/dashes and in the count pills, panel and Glance mode.
+    if (m_opt.instances)
+        for (const auto &v : inst) {
+            const QJsonObject d = v.toObject();
+            const int cid = d.value(QStringLiteral("class_id")).toInt();
+            shapes.at(kPalette[((cid % 8) + 8) % 8], std::max(1.0, 2 * s) * iz) += polys(d.value(QStringLiteral("polys")).toArray());
+        }
     m_shapes->setRows(shapes.rows());
 
     QList<QVariantMap> dots;

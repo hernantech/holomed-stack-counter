@@ -236,8 +236,8 @@ Item {
                             spacing: 18
                             Item { Layout.preferredHeight: 4 }
                             LayerRow { toggleName: "tgMasks"; title: "Segmentation"; subtitle: "Find the instruments and stacks. Off idles the server's models."; keyA: Theme.accent; keyB: "#e5736a" }
-                            LayerRow { toggleName: "tgOverlay"; title: "Overlay"; subtitle: "Stack outlines and counts on the video"; keyA: "#3fb6a8"; keyB: "#6a7076" }
-                            LayerRow { toggleName: "tgInstances"; title: "Instruments"; subtitle: "Each instrument's outline and name"; keyA: "#2896ff"; keyB: "#aa6ee6" }
+                            LayerRow { toggleName: "tgOverlay"; title: "Overlay"; subtitle: "Instrument outlines, stack status and counts"; keyA: "#3fb6a8"; keyB: "#6a7076" }
+                            LayerRow { toggleName: "tgInstances"; title: "Instruments"; subtitle: "Class-colored outlines and instrument names"; keyA: "#2896ff"; keyB: "#aa6ee6" }
                             LayerRow { toggleName: "tgBoxes"; title: "Rings"; subtitle: "CoLSR boxes: cyan = a ring, grey = weak"; keyA: "#00ffff"; keyB: "#6e6e6e"; keyRadius: 1 }
                             LayerRow { toggleName: "tgPoints"; title: "Points"; subtitle: "Where each head places an instrument"; keyA: "#ff8c00"; keyB: "#ff00ff" }
                             LayerRow { toggleName: "tgHeat"; title: "Density"; subtitle: "The counter's density map"; keyA: "#fca50a"; keyB: "#56106e" }
