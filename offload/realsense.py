@@ -15,19 +15,24 @@ class SoftwareEncoder:
     """One explicit libx264 encoder, latest two native BGR frames, exact packet PTS."""
     encoder = 'libx264 (software/PyAV)'
 
-    def __init__(self, width, height, fps, on_au):
+    def __init__(self, width, height, fps, on_au, bitrate=None, force_on_gap=True):
         try:
             import av
             context = av.CodecContext.create('libx264', 'w')
             context.width, context.height, context.pix_fmt = width, height, 'yuv420p'
             context.time_base, context.framerate = Fraction(1, fps), Fraction(fps, 1)
             context.thread_count = 1
+            if bitrate is not None:
+                context.bit_rate = bitrate
             context.options = {'preset': 'ultrafast', 'tune': 'zerolatency',
                                'x264-params': f'keyint={fps}:min-keyint={fps}:scenecut=0:bframes=0:repeat-headers=1:annexb=1:aud=1'}
+            if bitrate is not None:
+                context.options['x264-params'] += f':vbv-maxrate={max(1, bitrate // 1000)}:vbv-bufsize={max(1, bitrate // 1000)}'
             context.open()
         except Exception as exc:
             raise RuntimeError('RealSense software encoding requires PyAV with a working libx264 encoder') from exc
         self.av, self.context, self.on_au = av, context, on_au
+        self.force_on_gap = force_on_gap
         self.cv, self.q = threading.Condition(), collections.deque(maxlen=2)
         self.stop_ev, self.error = threading.Event(), None
         self.pending, self.last_seq = {}, None
@@ -51,9 +56,12 @@ class SoftwareEncoder:
                     if not self.q:
                         continue
                     bgr, seq, pts = self.q.popleft()
+                if bgr.shape[:2] != (self.context.height, self.context.width):
+                    import cv2
+                    bgr = cv2.resize(bgr, (self.context.width, self.context.height), interpolation=cv2.INTER_AREA)
                 frame = self.av.VideoFrame.from_ndarray(bgr, format='bgr24')
                 frame.pts, frame.time_base = seq, self.context.time_base
-                if self.last_seq is None or seq != self.last_seq + 1:
+                if self.last_seq is None or (self.force_on_gap and seq != self.last_seq + 1):
                     frame.pict_type = self.av.video.frame.PictureType.I
                 self.last_seq = seq
                 self.pending[seq] = pts

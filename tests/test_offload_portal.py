@@ -1,0 +1,213 @@
+import copy
+import tempfile
+import time
+import unittest
+from types import SimpleNamespace
+import numpy as np
+
+
+class Worker:
+    def __init__(self): self.streams, self.policies, self.published, self.telemetry = {}, [], [], []
+    def set_streams(self, streams, policy):
+        self.streams = copy.deepcopy(streams); self.policies.append(copy.deepcopy(policy))
+    def set_portal_state(self, state): self.telemetry.append(copy.deepcopy(state))
+    def publish(self, meta, au): self.published.append((copy.deepcopy(meta), au))
+
+
+class Source:
+    passthrough_codec = 'h264'
+    nominal_fps, seq, label, status, error = 20, 0, 'fixture source', 'starting', None
+    stream = dict(width=1280, height=720)
+    on_frame = None
+    def __init__(self): self.closed = False; self.frame = np.zeros((72, 128, 3), np.uint8)
+    def start(self): self.status = 'running'; self.passthrough.restart(1); self.emit(); return self
+    def emit(self):
+        self.seq += 1; self.t = time.monotonic()
+        self.passthrough.au(self.seq, b'\0\0\1\x65native')
+        if self.on_frame: self.on_frame(self.frame, self.t, self)
+    def latest(self): return self.frame, self.seq, self.t
+    def ref_of(self, seq): return {'index': seq}
+    def close(self): self.closed = True
+
+
+class Encoder:
+    encoder = 'fixture bounded encoder'
+    def __init__(self, w, h, fps, callback, bitrate): self.callback = callback; self.closed = False
+    def push(self, frame, seq, capture): self.callback(seq, capture, True, b'\0\0\1\x65reduced')
+    def alive(self): return not self.closed
+    def close(self): self.closed = True
+
+
+class PortalTests(unittest.TestCase):
+    def setUp(self):
+        from offload.portal import PortalController
+        self.folder = tempfile.TemporaryDirectory(); self.addCleanup(self.folder.cleanup)
+        self.worker, self.sources = Worker(), {}
+        def factory(feed, spec): self.sources[feed] = Source(); return self.sources[feed]
+        config = {f: {'configured': True, 'label': f} for f in ('realsense', 'ptz5x', 'ptz20x')}
+        self.portal = PortalController(config, self.worker, folder=self.folder.name,
+                                       source_factory=factory, encoder_factory=Encoder)
+        self.addCleanup(self.portal.stop)
+        self.portal.start(); self.wait_policy('single')
+
+    def wait_policy(self, mode):
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            state = self.portal.portal_state()
+            if not state['pending'] and state['policy']['mode'] == mode and not state['error']: return state
+            for source in list(self.sources.values()):
+                if not source.closed: source.emit()
+            time.sleep(.01)
+        self.fail(str(self.portal.portal_state()))
+
+    def wait_settled(self):
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            state = self.portal.portal_state()
+            if not state['pending']: return state
+            for source in list(self.sources.values()):
+                if not source.closed: source.emit()
+            time.sleep(.01)
+        self.fail(str(self.portal.portal_state()))
+
+    def assert_still_publishing(self, descriptors):
+        start = len(self.worker.published)
+        # Allow the reduced profile's sampler to accept a post-failure frame.
+        time.sleep(.14)
+        for fid in descriptors: self.sources[fid].emit()
+        emitted = {meta['stream_id']: (meta, au) for meta, au in self.worker.published[start:]}
+        self.assertEqual(set(emitted), set(descriptors))
+        for fid, descriptor in descriptors.items():
+            meta, au = emitted[fid]
+            for key in ('session_id', 'config_epoch'): self.assertEqual(meta[key], descriptor[key])
+            self.assertIn(b'native' if descriptor['forwarding']['profile'] == 'native' else b'reduced', au)
+
+    def test_three_modes_local_native_and_remote_profiles(self):
+        ack = self.portal.command('ptz5x', 'portal', {'mode': 'priority'})
+        self.assertTrue(ack['pending'])
+        state = self.wait_policy('priority')
+        self.assertEqual(set(self.worker.streams), {'realsense', 'ptz5x', 'ptz20x'})
+        self.assertEqual(self.worker.streams['realsense']['width'], 852)
+        self.assertEqual(self.worker.streams['realsense']['forwarding']['bitrate'], 800000)
+        self.assertEqual(self.portal.feeds['realsense'].video_info()['w'], 1280)
+        self.assertFalse(self.worker.streams['realsense']['inference_enabled'])
+        self.assertTrue(self.worker.streams['ptz5x']['inference_enabled'])
+        self.assertTrue(any(meta.get('decode_seq') == 0 and meta['stream_id'] == 'realsense'
+                            for meta, _ in self.worker.published))
+        self.portal.command('ptz5x', 'portal', {'mode': 'all', 'inference_feeds': []})
+        self.wait_policy('all')
+        self.assertTrue(all(not d['inference_enabled'] for d in self.worker.streams.values()))
+        self.portal.command('ptz5x', 'portal', {'mode': 'single'})
+        self.wait_policy('single')
+        self.assertEqual(set(self.worker.streams), {'ptz5x'})
+        self.assertTrue(self.sources['realsense'].closed)
+        self.assertTrue(self.sources['ptz20x'].closed)
+
+    def test_inference_change_only_invalidates_affected_feed(self):
+        self.portal.command('ptz5x', 'portal', {'mode': 'priority'})
+        self.wait_policy('priority')
+        before = copy.deepcopy(self.worker.streams)
+        self.portal.command('ptz5x', 'portal', {'inference_feeds': ['ptz5x', 'realsense']})
+        self.wait_policy('priority')
+        self.assertEqual(before['ptz5x'], self.worker.streams['ptz5x'])
+        self.assertEqual(before['ptz20x'], self.worker.streams['ptz20x'])
+        self.assertGreater(self.worker.streams['realsense']['config_epoch'], before['realsense']['config_epoch'])
+
+    def test_encoder_failure_never_claims_requested_quality_applied(self):
+        old_policy = copy.deepcopy(self.portal.policy)
+        old_descriptors = copy.deepcopy(self.worker.streams)
+        def broken(*args, **kwargs): raise RuntimeError('fixture encoder unavailable')
+        self.portal.encoder_factory = broken
+        self.portal.command('ptz5x', 'portal', {'primary_profile': '720p'})
+        deadline = time.monotonic() + 2
+        while self.portal.portal_state()['pending'] and time.monotonic() < deadline: time.sleep(.01)
+        state = self.portal.portal_state()
+        self.assertIn('encoder unavailable', state['error'])
+        self.assertEqual(state['policy'], old_policy)
+        self.assertEqual(state['requested']['primary_profile'], '720p')
+        self.assertEqual(self.worker.streams['ptz5x']['forwarding']['profile'], 'native')
+        self.assert_still_publishing(old_descriptors)
+
+    def test_later_encoder_failure_preserves_all_previous_paths(self):
+        self.portal.command('ptz5x', 'portal', {'mode': 'priority'})
+        self.wait_policy('priority')
+        old_descriptors = copy.deepcopy(self.worker.streams)
+        old_encoders = {fid: self.portal.gateways[fid].rendition.encoder
+                        for fid in ('realsense', 'ptz20x')}
+        def factory(*args, **kwargs):
+            if len(created) == 2: raise RuntimeError('last encoder unavailable')
+            encoder = Encoder(*args, **kwargs); created.append(encoder); return encoder
+        created = []
+        self.portal.encoder_factory = factory
+        self.portal.command('ptz5x', 'portal', {'primary_profile': '720p', 'preview_profile': '720p'})
+        self.assertIn('last encoder unavailable', self.wait_settled()['error'])
+        self.assertEqual(self.worker.streams, old_descriptors)
+        self.assert_still_publishing(old_descriptors)
+        self.assertTrue(all(not encoder.closed for encoder in old_encoders.values()))
+        self.assertTrue(all(encoder.closed for encoder in created))
+
+    def test_failed_addition_then_revert_closes_abandoned_source_and_encoder(self):
+        created = []
+        def encoder_factory(*args, **kwargs):
+            encoder = Encoder(*args, **kwargs); created.append(encoder); return encoder
+        def source_factory(fid, spec):
+            if fid == 'ptz20x': raise RuntimeError('camera unavailable')
+            self.sources[fid] = Source(); return self.sources[fid]
+        self.portal.encoder_factory = encoder_factory
+        self.portal.source_factory = source_factory
+        self.portal.command('ptz5x', 'portal', {'mode': 'priority'})
+        self.assertIn('camera unavailable', self.wait_settled()['error'])
+        abandoned = self.sources['realsense']
+        self.assertTrue(abandoned.closed)
+        self.assertTrue(created)
+        self.assertTrue(all(encoder.closed for encoder in created))
+        self.portal.command('ptz5x', 'portal', {'mode': 'single'})
+        self.wait_policy('single')
+        self.assertIsNone(self.portal.gateways['realsense'].src)
+        self.assertIsNone(self.portal.gateways['realsense'].rendition)
+        self.assert_still_publishing(self.worker.streams)
+
+    def test_superseded_preparation_closes_unused_sources_and_encoders(self):
+        class WaitingEncoder(Encoder):
+            def push(self, *args): pass
+        created = []
+        def factory(*args, **kwargs):
+            encoder = WaitingEncoder(*args, **kwargs); created.append(encoder); return encoder
+        self.portal.encoder_factory = factory
+        self.portal.command('ptz5x', 'portal', {'mode': 'priority'})
+        deadline = time.monotonic() + 2
+        while len(created) < 2 and time.monotonic() < deadline: time.sleep(.01)
+        self.assertEqual(len(created), 2)
+        self.assertTrue(self.portal.portal_state()['pending'])
+        self.assert_still_publishing(self.worker.streams)
+        abandoned = [self.sources[fid] for fid in ('realsense', 'ptz20x')]
+        self.portal.command('ptz5x', 'portal', {'mode': 'single'})
+        self.wait_policy('single')
+        self.assertTrue(all(source.closed for source in abandoned))
+        self.assertTrue(all(encoder.closed for encoder in created))
+        self.assertIsNone(self.portal.gateways['realsense'].src)
+        self.assertIsNone(self.portal.gateways['ptz20x'].src)
+
+    def test_local_native_video_is_separate_from_reduced_cloud(self):
+        local = []
+        self.portal.viewer = SimpleNamespace(publish_video=lambda f, *args: local.append((f, args)),
+                                              publish_labels=lambda *args: None, reset_feed=lambda *args: None)
+        self.portal.command('ptz5x', 'portal', {'mode': 'priority'})
+        self.wait_policy('priority')
+        time.sleep(.13)
+        self.sources['realsense'].emit()
+        self.assertTrue(any(f == 'realsense' and b'native' in args[-1] for f, args in local))
+        self.assertTrue(any(m['stream_id'] == 'realsense' and b'reduced' in au for m, au in self.worker.published))
+
+    def test_invalid_policy_is_rejected_and_source_failure_visible(self):
+        with self.assertRaises(ValueError): self.portal.command('ptz5x', 'portal', {'mode': 'invalid'})
+        with self.assertRaises(ValueError): self.portal.command('ptz5x', 'unsupported', {})
+        self.sources['ptz5x'].status, self.sources['ptz5x'].error = 'error', 'camera disconnected'
+        self.portal.refresh_health()
+        state = self.portal.portal_state()
+        self.assertIn('ptz5x', state['error'])
+        self.assertIn('camera disconnected', state['error'])
+        self.assertTrue(self.worker.telemetry)
+
+
+if __name__ == '__main__': unittest.main()
