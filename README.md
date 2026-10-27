@@ -1,5 +1,11 @@
 # Holomed stack counter: deployment
 
+**[Download the Mac app — v0.3.0](https://github.com/hernantech/holomed-stack-counter/releases/download/v0.3.0/HolomedStackCounter-0.3.0-macos-arm64.zip)** · [Release notes and installation](https://github.com/hernantech/holomed-stack-counter/releases/tag/v0.3.0)
+
+Apple-silicon Mac, macOS 13 or newer. Unzip the download and move `HolomedStackCounter.app` to Applications; models install
+automatically on first launch. For macOS opening instructions, see the release notes. This repository is private, so sign
+in to GitHub with an account that has access to download the app. The ready-to-run app is under **Releases → Assets**.
+
 Counts the forceps / hemostats in each instrument stack on a tray, live from a camera. The work splits into two phases:
 
 - **Phase 1, stack masks:** an RF-DETR seg-medium segmenter finds the instruments and groups them into stacks. Choices:
