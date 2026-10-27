@@ -1,0 +1,195 @@
+"""One v1 video stream per authenticated viewer, with independent feed focus.
+
+No worker, edge, inference or encoder imports. Feed providers own their bounded
+GOP cache; the existing tablet link owns TLS, pairing and bounded client queues.
+"""
+import collections
+import copy
+import json
+from pathlib import Path
+import sys
+import threading
+from types import SimpleNamespace
+
+ALIASES = {'cam102': 'ptz5x', 'cam129': 'ptz20x'}
+
+
+class MultiViewerLink:
+    def __init__(self, feeds, controller, host='127.0.0.1', port=8770,
+                 folder=None, max_clients=8, server_name='Holomed portal', log=None):
+        gui = str(Path(__file__).resolve().parents[1] / 'mac/gui')
+        if gui not in sys.path:
+            sys.path.insert(0, gui)
+        import tablet_link
+        self.feeds, self.controller, self.tl = feeds, controller, tablet_link
+        self.route_lock = threading.RLock()
+        self.generations = collections.defaultdict(int)
+        self._link = tablet_link.TabletLink(
+            SimpleNamespace(src=None), host=host, port=port,
+            folder=str(folder or Path.home() / '.holomed/viewer_portal'),
+            max_clients=max_clients, server_name=server_name, video='passthrough', log=log or print)
+        # Reuse the listener/client primitives, replacing stream-specific hooks.
+        for name in ('on_auth', 'on_close', 'command', '_json_loop', '_encoder_need'):
+            setattr(self._link, name, getattr(self, name))
+
+    def __getattr__(self, name):
+        return getattr(self._link, name)
+
+    def start(self):
+        self._link.start()
+        return self
+
+    def stop(self):
+        self._link.stop()
+
+    def _encoder_need(self):
+        pass  # This router relays compressed video and never starts an encoder.
+
+    def _default_feed(self):
+        priority = self.controller.portal_state().get('policy', {}).get('priority_feed')
+        return priority if priority in self.feeds else next(iter(self.feeds), None)
+
+    def _selected(self, c):
+        return getattr(c, 'feed_id', None)
+
+    def _state(self, c):
+        with self.route_lock:
+            fid = self._selected(c)
+            feed = self.feeds.get(fid)
+            try:
+                state = dict(feed.state()) if feed else {'error': 'viewed feed unavailable'}
+            except Exception as exc:
+                state = {'error': str(exc)[:300]}
+            state.pop('tablet', None)
+            state.pop('resources', None)
+            state['feed_id'] = fid
+            state['portal'] = copy.deepcopy(self.controller.portal_state())
+            state['link'] = self.status(public=True)
+            return state
+
+    def _welcome(self, c):
+        feed = self.feeds.get(self._selected(c))
+        video = feed.video_info() if feed else dict(codec='h264', w=0, h=0, fps=0, passthrough=True)
+        return dict(t='welcome', v=self.tl.PROTO, server=self.server_name,
+                    feed_id=self._selected(c), video=video, frame=dict(w=1920, h=1080))
+
+    def _labels(self, fid, record=None):
+        return dict(record or dict(seq=0, stacks=[], instances=[]), t='labels', feed_id=fid)
+
+    def _flush(self, c):
+        with c.lock:
+            c.vid.clear()
+            c.need_key = True
+            c.ctl = collections.deque(x for x in c.ctl if json.loads(x).get('t') not in ('welcome', 'labels', 'state'))
+
+    def _focus(self, c, fid):
+        with self.route_lock:
+            if fid not in self.feeds:
+                raise ValueError(f'unknown/unavailable feed {fid!r}')
+            c.feed_id = fid
+            c.focus_generation = getattr(c, 'focus_generation', 0) + 1
+            self._flush(c)
+            c.send_json(self._welcome(c))
+            c.send_json(dict(t='state', **self._state(c)))
+            c.send_json(self._labels(fid, self.feeds[fid].latest_labels()))
+        self.start_video(c)
+
+    def on_auth(self, c):
+        fid = self._default_feed()
+        if fid is None:
+            with self.route_lock:
+                c.feed_id = None
+                c.send_json(self._welcome(c))
+                c.send_json(dict(t='state', **self._state(c)))
+                c.send_json(self._labels(None))
+            return
+        self._focus(c, fid)
+
+    def on_close(self, c, why):
+        self.tl.TabletLink.on_close(self._link, c, why)
+
+    def start_video(self, c):
+        with self.route_lock:
+            fid = self._selected(c)
+            feed = self.feeds.get(fid)
+            generation = self.generations[fid], getattr(c, 'focus_generation', 0)
+            if feed is None or not c.want_video:
+                return
+        gop = feed.since_key()
+        with self.route_lock:
+            if (fid != self._selected(c) or self.feeds.get(fid) is not feed or
+                    generation != (self.generations[fid], getattr(c, 'focus_generation', 0))):
+                return
+            with c.lock:
+                c.vid.clear()
+                c.need_key = True
+            for item in gop:
+                c.offer_video(*item)
+
+    def publish_video(self, feed_id, seq, pts, key, au):
+        with self.route_lock:
+            for c in self._authed():
+                if self._selected(c) == feed_id:
+                    c.offer_video(seq, pts, key, au)
+
+    def publish_labels(self, feed_id, record):
+        with self.route_lock:
+            msg = self._labels(feed_id, record)
+            for c in self._authed():
+                if self._selected(c) == feed_id:
+                    c.send_json(msg)
+
+    def reset_feed(self, feed_id):
+        with self.route_lock:
+            self.generations[feed_id] += 1
+            for c in self._authed():
+                if self._selected(c) == feed_id:
+                    self._flush(c)
+                    c.send_json(self._welcome(c))
+                    c.send_json(self._labels(feed_id))
+                    c.send_json(dict(t='state', **self._state(c)))
+
+    def _json_loop(self):
+        while not self.stop_ev.wait(1):
+            with self.route_lock:
+                for c in self._authed():
+                    try:
+                        c.send_json(dict(t='state', **self._state(c)))
+                    except Exception as exc:
+                        c.send_json(dict(t='state', error=str(exc)[:300]))
+
+    def status(self, public=False):
+        with self.route_lock:
+            clients = [dict(c.status(), feed_id=self._selected(c)) for c in self._authed()]
+            state = dict(on=True, host=self.host, port=self.port, video_mode='passthrough',
+                         fingerprint=self.trust.fingerprint, paired=len(self.trust.devices), clients=clients,
+                         feeds={fid: dict(viewers=sum(c['feed_id'] == fid for c in clients)) for fid in self.feeds})
+            if not public:
+                state.update(code=self.trust.code, addresses=self._addresses())
+            return state
+
+    def command(self, c, m):
+        reply = dict(t='reply', id=m.get('id'), ok=True)
+        try:
+            op, args = m.get('op'), m.get('args') or {}
+            if not isinstance(args, dict):
+                raise ValueError('command args must be an object')
+            if op == 'source':
+                fid = args.get('kind')
+                self._focus(c, ALIASES.get(fid, fid))
+            elif op == 'video':
+                with self.route_lock:
+                    c.want_video = bool(args.get('on', True))
+                    self._flush(c)
+                if c.want_video:
+                    self.start_video(c)
+            elif op == 'state':
+                reply['state'] = self._state(c)
+            else:
+                result = self.controller.command(self._selected(c), op, args)
+                if not isinstance(result, dict):
+                    raise ValueError('controller returned invalid command result')
+                reply.update({k: v for k, v in result.items() if k not in ('t', 'id', 'ok', 'error')})
+        except Exception as exc:
+            reply.update(ok=False, error=str(exc)[:300])
+        return reply

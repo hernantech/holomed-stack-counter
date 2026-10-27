@@ -1,0 +1,126 @@
+"""Quick duck-typed router fixtures; no cameras, models or encoders."""
+import json
+from pathlib import Path
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'mac/gui'))
+import tablet_link as TL
+from offload.viewer_portal import MultiViewerLink
+
+
+class Feed:
+    def __init__(self, name):
+        self.name = name
+        self.gop = [(1, 100, True, name.encode())]
+    def state(self):
+        return {'feed_id': self.name, 'counts': {'n': 3}}
+    def video_info(self):
+        return dict(codec='h264', w=640, h=480, fps=8, passthrough=True)
+    def latest_labels(self):
+        return {'seq': 1, 'stacks': [{'count': 3}], 'instances': []}
+    def since_key(self):
+        return list(self.gop)
+
+
+class Controller:
+    def __init__(self):
+        self.calls = []
+    def portal_state(self):
+        return {'policy': {'priority_feed': 'ptz5x', 'mode': 'priority'}, 'pending': False}
+    def command(self, feed_id, op, args):
+        self.calls.append((feed_id, op, args))
+        if op == 'bogus':
+            raise ValueError('unavailable command')
+        return {'pending': True}
+
+
+class RouterTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.feeds = {k: Feed(k) for k in ('ptz5x', 'ptz20x', 'realsense')}
+        self.controller = Controller()
+        self.link = MultiViewerLink(self.feeds, self.controller, folder=self.tmp.name, log=lambda *a: None)
+        self.addCleanup(self.link.stop)
+        self.clients = []
+        for _ in range(2):
+            a, b = socket.socketpair()
+            self.addCleanup(b.close)
+            c = TL.Client(self.link, a, ('local', 0))
+            c.device = {'name': 'test'}
+            self.addCleanup(c.close)
+            self.link.clients.append(c)
+            self.link.on_auth(c)
+            self.clients.append(c)
+
+    def messages(self, c):
+        with c.lock:
+            return [json.loads(x) for x in c.ctl]
+
+    def test_focus_is_per_viewer_and_does_not_change_global_policy(self):
+        a, b = self.clients
+        reply = self.link.command(a, {'id': 9, 'op': 'source', 'args': {'kind': 'cam129'}})
+        self.assertTrue(reply['ok'])
+        self.assertEqual(self.controller.calls, [])
+        self.assertEqual(self.link._state(a)['feed_id'], 'ptz20x')
+        self.assertEqual(self.link._state(b)['feed_id'], 'ptz5x')
+        self.assertEqual(self.messages(a)[-1]['feed_id'], 'ptz20x')
+        self.assertEqual(TL.VHDR.unpack_from(a.vid[0])[0], 1)
+        self.assertTrue(a.vid[0].endswith(b'ptz20x'))
+        self.assertTrue(b.vid[0].endswith(b'ptz5x'))
+
+    def test_reset_clears_only_selected_viewers_and_empty_labels(self):
+        a, b = self.clients
+        self.link.command(a, {'op': 'source', 'args': {'kind': 'ptz20x'}})
+        self.link.publish_labels('ptz20x', {'seq': 8, 'stacks': [{'count': 99}]})
+        self.link.reset_feed('ptz20x')
+        self.assertEqual(len(a.vid), 0)
+        self.assertEqual(len(b.vid), 1)
+        labels = [m for m in self.messages(a) if m['t'] == 'labels']
+        self.assertEqual(labels[-1]['stacks'], [])
+        self.assertEqual([m for m in self.messages(b) if m['t'] == 'labels'][-1]['stacks'], [{'count': 3}])
+
+    def test_commands_target_focus_and_return_real_pending_or_error(self):
+        a = self.clients[0]
+        self.link.command(a, {'op': 'source', 'args': {'kind': 'realsense'}})
+        result = self.link.command(a, {'id': 3, 'op': 'portal', 'args': {'mode': 'all'}})
+        self.assertEqual(result, {'t': 'reply', 'id': 3, 'ok': True, 'pending': True})
+        self.assertEqual(self.controller.calls[-1], ('realsense', 'portal', {'mode': 'all'}))
+        self.assertFalse(self.link.command(a, {'op': 'bogus'})['ok'])
+        self.assertFalse(self.link.command(a, {'op': 'source', 'args': {'kind': 'unknown'}})['ok'])
+        self.assertNotIn('code', self.link.status(public=True))
+
+    def test_replay_snapshot_cannot_cross_focus_change(self):
+        a = self.clients[0]
+        entered, release = threading.Event(), threading.Event()
+        original = self.feeds['ptz5x'].since_key
+        def blocked():
+            entered.set()
+            release.wait(2)
+            return original()
+        self.feeds['ptz5x'].since_key = blocked
+        thread = threading.Thread(target=self.link.start_video, args=(a,))
+        thread.start()
+        self.assertTrue(entered.wait(1))
+        self.link.command(a, {'op': 'source', 'args': {'kind': 'ptz20x'}})
+        release.set()
+        thread.join(2)
+        self.assertEqual(len(a.vid), 1)
+        self.assertTrue(a.vid[0].endswith(b'ptz20x'))
+
+    def test_live_video_and_labels_only_reach_selected_feed(self):
+        a, b = self.clients
+        self.link.command(a, {'op': 'source', 'args': {'kind': 'ptz20x'}})
+        self.link.publish_video('ptz20x', 2, 200, False, b'new')
+        self.link.publish_labels('ptz20x', {'seq': 2, 'stacks': []})
+        self.assertEqual(len(a.vid), 2)
+        self.assertEqual(len(b.vid), 1)
+        self.assertEqual([m for m in self.messages(b) if m['t'] == 'labels'][-1]['seq'], 1)
+
+
+if __name__ == '__main__':
+    unittest.main()
