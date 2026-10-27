@@ -306,6 +306,17 @@ class RealMultiplexTLS(unittest.TestCase):
                     self.assertEqual({r['stream_id'] for r in results},{'ptz5x'})
                     self.assertTrue(all(r['seq']%3==0 and r['capture_monotonic_us']==1000+r['seq'] for r in results))
                     self.assertTrue(all(portals[0].feeds[f].since_key() for f in FEEDS))
+                    unaffected={f:portals[0].feeds[f].since_key() for f in ('realsense','ptz20x')}
+                    # A real AU loss resets only its inference/overlay history,
+                    # then the next keyframe admits results with source seq intact.
+                    server.publish(dict(au_meta('ptz5x',21,7),keyframe=False),packets[1][1])
+                    until(lambda:portals[0].feeds['ptz5x'].latest_labels() is None)
+                    until(lambda:configured.count('ptz5x')==2)
+                    self.assertEqual(portals[0].feeds['ptz5x'].since_key(),[])
+                    self.assertEqual({f:portals[0].feeds[f].since_key() for f in unaffected},unaffected)
+                    server.publish(dict(au_meta('ptz5x',24,8),keyframe=True),packets[0][1])
+                    until(lambda:any(r['seq']==24 for r in results))
+                    self.assertEqual(portals[0].feeds['ptz5x'].latest_labels()['seq'],24)
                     if with_viewers:
                         link=portals[0].link;viewer_token=link.trust.pair(link.trust.code,'fixture','fixture')
                         def receive_until(probe,predicate):
@@ -335,3 +346,92 @@ class RealMultiplexTLS(unittest.TestCase):
     def test_three_real_tls_streams_sampled_identity_and_preview_passthrough(self):self.exercise()
 
     def test_two_remote_viewers_focus_and_global_command_proxy(self):self.exercise(with_viewers=True)
+
+class OverlayResetRegressionTests(unittest.TestCase):
+    def record(self,feed,uid,seq=0,epoch=0):
+        record=dict(labels(),**au_meta(feed,seq))
+        record.update(v=1,frame=dict(width=1920,height=1080),uid=uid,config_epoch=epoch)
+        return record
+
+    def test_gap_invalidates_cached_join_refocus_labels_and_only_that_outbox_feed(self):
+        from offload.cloud_portal import CloudPortal
+        from offload.worker import _Outbox
+        portal=CloudPortal(lambda *a:{})
+        outbox=_Outbox();outbox.connected=True
+        streams=descriptors(infer=FEEDS);outbox.set_streams(streams);portal.set_streams(streams,{})
+        portal.on_reset=outbox.invalidate_feed
+        for feed in ('ptz5x','ptz20x'):
+            portal.publish_video(au_meta(feed,0,0),b'key')
+            message=dict(type='result',result=self.record(feed,'before-gap-'+feed))
+            portal.on_message(message);outbox.emit(message)
+        resets=[]
+        class Link:
+            def reset_feed(self,feed):resets.append(feed)
+            def publish_video(self,*a):pass
+            def publish_labels(self,*a):pass
+        portal.link=Link()
+        # The same latest_labels provider is consumed on both viewer join and refocus.
+        portal.publish_video(au_meta('ptz5x',6,2),b'after-loss-interframe')
+        self.assertIsNone(portal.feeds['ptz5x'].latest_labels())
+        self.assertIsNone(portal.feeds['ptz5x'].latest_labels())
+        self.assertEqual(portal.feeds['ptz5x'].since_key(),[])
+        self.assertEqual(portal.feeds['ptz20x'].latest_labels()['uid'],'before-gap-ptz20x')
+        self.assertNotIn(('result','ptz5x'),outbox.items)
+        self.assertIn(('result','ptz20x'),outbox.items)
+        self.assertEqual(resets,['ptz5x'])
+        # A result already completing from the previous history cannot repopulate it.
+        portal.on_message(dict(type='result',result=self.record('ptz5x','late-pre-gap',seq=3)))
+        self.assertIsNone(portal.feeds['ptz5x'].latest_labels())
+        portal.publish_video(dict(au_meta('ptz5x',9,3),keyframe=True),b'recovery-key')
+        portal.on_message(dict(type='result',result=self.record('ptz5x','recovered',seq=9)))
+        self.assertEqual(portal.feeds['ptz5x'].latest_labels()['uid'],'recovered')
+        portal.on_message(dict(type='result',result=self.record('ptz5x','late-after-recovery',seq=3)))
+        self.assertEqual(portal.feeds['ptz5x'].latest_labels()['uid'],'recovered')
+
+    def test_gap_invalidates_result_already_taken_by_socket_writer(self):
+        from offload.worker import _Outbox
+        outbox=_Outbox();outbox.connected=True;outbox.set_streams(descriptors(infer=FEEDS))
+        # Block a preceding control write after the writer takes the whole batch.
+        outbox.emit(dict(type='pong'))
+        for feed in ('ptz5x','ptz20x'):
+            outbox.emit(dict(type='result',result=self.record(feed,'queued-'+feed)))
+        blocked=threading.Event();release=threading.Event();stop=threading.Event();sent=[]
+        def send(sock,message):
+            if message['type']=='pong':blocked.set();release.wait(2)
+            sent.append(message)
+            if message.get('result',{}).get('stream_id')=='ptz20x':stop.set()
+        with patch('offload.worker.P.send_message',side_effect=send),patch('offload.worker.write_status'):
+            writer=threading.Thread(target=outbox.write,args=(None,stop));writer.start()
+            try:
+                self.assertTrue(blocked.wait(1))
+                outbox.invalidate_feed('ptz5x')
+            finally:
+                release.set();stop.set()
+                with outbox.cv:outbox.cv.notify_all()
+                writer.join(1)
+        self.assertEqual([m['result']['stream_id'] for m in sent if m['type']=='result'],['ptz20x'])
+
+    def test_stale_clear_cannot_publish_after_new_config_result(self):
+        from offload.cloud_portal import CloudPortal
+        portal=CloudPortal(lambda *a:{})
+        streams=descriptors();portal.set_streams(streams,{})
+        portal.on_message(dict(type='result',result=self.record('ptz5x','old')))
+        portal.feeds['ptz5x'].labels_time=time.monotonic()-11
+        blocked=threading.Event();release=threading.Event();configured=threading.Event();wire=[]
+        class Link:
+            def reset_feed(self,feed):pass
+            def publish_labels(self,feed,record):
+                if str(record['uid']).startswith('stale-'):blocked.set();release.wait(2)
+                wire.append(record['uid'])
+        portal.link=Link()
+        stale=threading.Thread(target=portal.tick);stale.start();self.assertTrue(blocked.wait(1))
+        def configure_and_publish():
+            changed=copy.deepcopy(streams);changed['ptz5x']['config_epoch']=1
+            portal.set_streams(changed,{})
+            portal.on_message(dict(type='result',result=self.record('ptz5x','fresh-config',seq=1,epoch=1)))
+            configured.set()
+        fresh=threading.Thread(target=configure_and_publish);fresh.start()
+        try:self.assertFalse(configured.wait(.05),'new config published while stale clear remained in flight')
+        finally:release.set();stale.join(1);fresh.join(1)
+        self.assertEqual(wire[-1],'fresh-config')
+        self.assertEqual(portal.feeds['ptz5x'].latest_labels()['uid'],'fresh-config')

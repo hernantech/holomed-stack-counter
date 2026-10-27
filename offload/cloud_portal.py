@@ -29,6 +29,8 @@ class FeedView:
         self.worker={}
         self.labels=None
         self.labels_time=0.
+        self.result_floor=None
+        self.awaiting_keyframe=False
         self.gop=collections.deque()
         self.gop_bytes=0
         self.ordinal=None
@@ -39,7 +41,13 @@ class FeedView:
         with self.lock:
             if stream is not None:self.stream=copy.deepcopy(stream)
             self.worker={};self.labels=None;self.gop.clear();self.gop_bytes=0;self.ordinal=None
+            self.result_floor=None;self.awaiting_keyframe=False
             self.forwarded=forwarded;self.error=None
+
+    def invalidate(self, min_seq):
+        with self.lock:
+            self.labels=None;self.labels_time=0.;self.result_floor=min_seq;self.awaiting_keyframe=True
+            self.gop.clear();self.gop_bytes=0;self.ordinal=None
 
     def video_info(self):
         with self.lock:
@@ -75,12 +83,15 @@ class FeedView:
         with self.lock:
             ordinal=meta.get('decode_seq',meta['seq'])
             gap=self.ordinal is not None and ordinal!=self.ordinal+1
+            if gap:self.invalidate(meta['seq'])
             self.ordinal=ordinal
-            if meta['keyframe'] or gap:
+            if meta['keyframe']:
                 self.gop.clear();self.gop_bytes=0
+                self.awaiting_keyframe=False
+                if self.result_floor is not None:self.result_floor=meta['seq']
             if not meta['keyframe'] and not self.gop:return False,gap
             if len(self.gop)>=P.MAX_GOP_AUS or self.gop_bytes+len(au)>P.MAX_GOP_BYTES:
-                self.gop.clear();self.gop_bytes=0
+                self.invalidate(meta['seq'])
                 return False,True
             self.gop.append((meta['seq'],meta['capture_monotonic_us'],meta['keyframe'],au));self.gop_bytes+=len(au)
             return True,gap
@@ -97,6 +108,7 @@ class CloudPortal:
         self.connected=False
         self.link=None
         self.command_proxy=command_proxy
+        self.on_reset=lambda feed:None
 
     def portal_state(self):
         with self.lock:
@@ -167,11 +179,24 @@ class CloudPortal:
         fid=value['stream_id']
         with self.lock:
             stream=self.streams.get(fid);view=self.feeds.get(canonical(fid))
-            if stream is None or P.identity(stream)!=P.identity(value):return
+            if stream is None or P.identity(stream)!=P.identity(value):return False
         with view.lock:
             if kind=='state':view.worker=copy.deepcopy(value)
-            else:view.labels=copy.deepcopy(value);view.labels_time=time.monotonic();view.error=None
+            else:
+                if view.awaiting_keyframe or (view.result_floor is not None and value['seq']<view.result_floor):return False
+                view.labels=copy.deepcopy(value);view.labels_time=time.monotonic();view.error=None
         if kind=='result' and self.link:self.link.publish_labels(canonical(fid),value)
+        return True
+
+    @_serialized
+    def reset_feed(self, meta):
+        fid=meta['stream_id']
+        with self.lock:
+            view=self.feeds.get(canonical(fid));stream=self.streams.get(fid)
+            if stream is None or P.identity(stream)!=P.identity(meta):return
+        view.invalidate(meta['seq'])
+        self.on_reset(fid)
+        if self.link:self.link.reset_feed(canonical(fid))
 
     @_serialized
     def publish_video(self,meta,au):
@@ -180,9 +205,12 @@ class CloudPortal:
             stream=self.streams.get(fid);view=self.feeds.get(canonical(fid))
             if stream is None or P.identity(stream)!=P.identity(meta):return
         accepted,gap=view.add_video(meta,au)
-        if gap and self.link:self.link.reset_feed(canonical(fid))
+        if gap:
+            self.on_reset(fid)
+            if self.link:self.link.reset_feed(canonical(fid))
         if accepted and self.link:self.link.publish_video(canonical(fid),meta['seq'],meta['capture_monotonic_us'],meta['keyframe'],au)
 
+    @_serialized
     def tick(self):
         with self.lock:views=list(self.feeds.items())
         for fid,view in views:

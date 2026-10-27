@@ -301,11 +301,16 @@ class _Outbox:
         self.cv = threading.Condition()
         self.connected = False
         self.items, self.pending, self.streams = {}, {}, {}
+        self.result_versions={}
+        self.version=0
         self.latest_state = None
         self.health = lambda: self.latest_state
 
     def set_streams(self, streams):
         with self.cv:
+            self.version+=1
+            self.result_versions={feed:self.result_versions.get(feed,self.version)
+                if self.streams.get(feed)==stream else self.version for feed,stream in streams.items()}
             self.streams = streams
             self.items = {key:message for key,message in self.items.items() if self._current(message)}
 
@@ -323,6 +328,12 @@ class _Outbox:
             self.items[key] = message
             if message['type'] == 'state': self.latest_state = message['state']
             self.cv.notify_all()
+
+    def invalidate_feed(self, feed):
+        with self.cv:
+            self.version+=1
+            if feed in self.streams:self.result_versions[feed]=self.version
+            self.items.pop(('result',feed),None)
 
     def request(self, feed, op, args, timeout=3.):
         command=P.validate_command(dict(type='command',id=str(uuid.uuid4()),feed_id=feed,op=op,args=args))
@@ -355,6 +366,7 @@ class _Outbox:
     def invalidate(self):
         with self.cv:
             self.items.clear(); self.latest_state = None;self.streams={}
+            self.result_versions.clear()
             for waiter in self.pending.values():
                 waiter['reply']=dict(ok=False,error='edge worker link disconnected');waiter['event'].set()
             self.cv.notify_all()
@@ -365,9 +377,12 @@ class _Outbox:
                 with self.cv:
                     self.cv.wait_for(lambda: self.items or stop.is_set(), 2.)
                     if stop.is_set(): return
-                    messages = list(self.items.values()); self.items.clear()
-                for message in messages:
-                    with self.cv:current=self._current(message)
+                    messages = [(message,self.result_versions.get((message.get('result') or {}).get('stream_id')))
+                        for message in self.items.values()]; self.items.clear()
+                for message,version in messages:
+                    with self.cv:
+                        current=self._current(message) and (message['type']!='result' or
+                            version==self.result_versions.get(message['result']['stream_id']))
                     if current:P.send_message(sock,message)
                 if not messages: P.send_message(sock, dict(type='ping'))
                 write_status(self.connected, self.health())
@@ -412,6 +427,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
     deadline = time.monotonic()+args.duration if args.duration else None
     outbox = _Outbox()
     portal = CloudPortal(outbox.request)
+    portal.on_reset=outbox.invalidate_feed
     supplied=[]
     def factory(feed):
         if engine_factory:return engine_factory(feed)
@@ -420,8 +436,8 @@ def run(args, engine=None, stop=None, engine_factory=None):
             supplied.append(True);return engine
         return InferenceEngine(args.synthetic,args.threads)
     def emit(message):
-        outbox.emit(message)
-        portal.on_message(message)
+        with portal.dispatch_lock:
+            if portal.on_message(message):outbox.emit(message)
     runtime = MultiWorkerRuntime(factory, emit)
     def health():
         portal.tick()
@@ -487,19 +503,27 @@ def run(args, engine=None, stop=None, engine_factory=None):
                         meta, au = payload
                         stream=streams.get(meta['stream_id'])
                         if stream is None or P.identity(meta)!=P.identity(stream):continue
-                        portal.publish_video(meta,au)
                         decoder=decoders.get(meta['stream_id'])
-                        if decoder is None:continue  # preview/video-only feeds are never decoded or modeled
+                        if decoder is None:
+                            portal.publish_video(meta,au)
+                            continue  # preview/video-only feeds are never decoded or modeled
                         previous_reset = decoder.reset_count
+                        error=None;frames=[]
                         try:
                             frames = decoder.decode(meta, au)
                         except Exception as e:
+                            error=f'decode failed: {type(e).__name__}'
                             decode_errors.add(meta['stream_id'])
-                            runtime.set_error(meta['stream_id'],f'decode failed: {type(e).__name__}')
-                            continue
-                        if decoder.reset_count != previous_reset or (frames and meta['stream_id'] in decode_errors):
-                            runtime.reset_feed(meta['stream_id']);decode_errors.discard(meta['stream_id'])
-                        for metadata, bgr in frames: runtime.submit(metadata,bgr)
+                        # Runtime emits hold this same condition. Invalidate the old
+                        # context, cached labels and queued results before any new emit.
+                        with runtime.cv:
+                            if error or decoder.reset_count != previous_reset or (frames and meta['stream_id'] in decode_errors):
+                                runtime.reset_feed(meta['stream_id']);portal.reset_feed(meta)
+                                if not error:decode_errors.discard(meta['stream_id'])
+                            portal.publish_video(meta,au)
+                            if error:runtime.set_error(meta['stream_id'],error)
+                            else:
+                                for metadata, bgr in frames: runtime.submit(metadata,bgr)
             except (OSError, ValueError, ConnectionError):
                 pass  # no credentials or source URLs in logs
             finally:
