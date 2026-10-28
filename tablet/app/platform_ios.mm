@@ -101,4 +101,6 @@ void backgroundKeepAlive(bool on, const QString &)
 
 void keepAliveText(const QString &) {}
 
+void moveToBackground() {}                           // no Back on iPadOS
+
 } // namespace platform

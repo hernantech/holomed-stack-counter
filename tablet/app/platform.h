@@ -12,5 +12,7 @@ void keepScreenOn(bool on);
 // foreground service with a notification showing `text`). Off: the OS suspends the app as usual.
 void backgroundKeepAlive(bool on, const QString &text);
 void keepAliveText(const QString &text);              // the Android notification's line (counts); no-op elsewhere
+// Android Back with nothing left to close: the app goes to the background as with Home (it stays connected). No-op elsewhere.
+void moveToBackground();
 
 } // namespace platform

@@ -100,6 +100,7 @@ private:
     void refreshCounts(const QList<int> &pulse = {});
     QString tierNow() const;
     void videoOn(bool on);
+    void back();                                            // Android Back: one step back, never quit
     void updateKeepAlive();
     void rememberServer();
     void refreshServers();

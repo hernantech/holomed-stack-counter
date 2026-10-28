@@ -47,6 +47,16 @@ void keepAliveText(const QString &text)
     });
 }
 
+void moveToBackground()
+{
+    // Activity.moveTaskToBack: what Home does. The process, the link and the keep-alive service carry on.
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([] {
+        QJniObject activity = QNativeInterface::QAndroidApplication::context();
+        if (activity.isValid())
+            activity.callMethod<jboolean>("moveTaskToBack", "(Z)Z", jboolean(JNI_TRUE));
+    });
+}
+
 void keepScreenOn(bool on)
 {
     // Window.addFlags / clearFlags(FLAG_KEEP_SCREEN_ON) on the UI thread

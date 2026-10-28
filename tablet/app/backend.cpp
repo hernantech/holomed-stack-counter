@@ -12,6 +12,7 @@
 #include <QEvent>
 #include <QGuiApplication>
 #include <QJsonArray>
+#include <QKeyEvent>
 #include <QQmlPropertyMap>
 #include <QQuickItem>
 #include <QTimer>
@@ -916,6 +917,14 @@ void Backend::setGlance(bool on)
 bool Backend::eventFilter(QObject *obj, QEvent *ev)
 {
     const QEvent::Type t = ev->type();
+    if ((t == QEvent::KeyPress || t == QEvent::KeyRelease) && static_cast<QKeyEvent *>(ev)->key() == Qt::Key_Back) {
+        // Android Back, taken here whatever has focus: Qt closes the window, so quits the app, on a Back that nobody accepts.
+        m_lastInputMs = QDateTime::currentMSecsSinceEpoch();
+        if (t == QEvent::KeyRelease && !static_cast<QKeyEvent *>(ev)->isAutoRepeat())
+            back();
+        ev->accept();
+        return true;
+    }
     if (t == QEvent::TouchBegin || t == QEvent::MouseButtonPress || t == QEvent::KeyPress) {
         m_lastInputMs = QDateTime::currentMSecsSinceEpoch();
         if (m_glance) {                                  // the first touch only brings the controls back
@@ -934,6 +943,28 @@ void Backend::videoOn(bool on)
     }
     if (m_linkState == QLatin1String("online"))
         command(QStringLiteral("video"), {{QStringLiteral("on"), on}});
+}
+
+// One step per Back: an open drop-down, then Glance mode, then the zoom. With nothing left, the app goes to the background
+// as with Home (connected, counts in the notification) instead of quitting.
+void Backend::back()
+{
+    for (const QPointer<QObject> &o : std::as_const(m_controls)) {
+        QObject *popup = o ? o->property("popup").value<QObject *>() : nullptr;      // a Select's (ComboBox) list
+        if (popup && popup->property("visible").toBool()) {
+            QMetaObject::invokeMethod(popup, "close");
+            return;
+        }
+    }
+    if (m_glance) {
+        setGlance(false);
+        return;
+    }
+    if (auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data()); z && z->scale() > 1.01) {
+        resetZoom();
+        return;
+    }
+    platform::moveToBackground();
 }
 
 void Backend::updateKeepAlive()
