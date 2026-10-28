@@ -15,6 +15,10 @@ Wire format: u32 length (type byte + payload, little-endian), u8 type, payload.
 Only the Python standard library, numpy / cv2 (colour conversion) and the ffmpeg the app already uses. The encoder runs only
 while a tablet wants video. Tokens are never logged; the pairing code is shown by the app and printed once per code.
 
+A tablet may say in its pair / hello the largest picture it decodes per codec ("decode": {"hevc": [w, h], "h264": [w, h]}; the
+Android app does). With camera passthrough, a tablet whose limits the camera's stream exceeds gets the encoded 1080p stream
+instead, from the same encoder the file sources use; everyone else keeps the camera's own stream.
+
   python mac/gui/tablet_link.py selftest            # server + client in one process, synthetic frames, no camera, no models
   python mac/gui/tablet_link.py probe HOST:PORT --code 123456 [--seconds 10] [--save out.h264]
 """
@@ -91,6 +95,29 @@ def add_args(ap):
     ap.add_argument('--tablet-video', default='passthrough', choices=('passthrough', 'encode'),
                     help="camera video to the tablet: the camera's own stream (4K HEVC, no encode, same camera session) or the "
                          "pipeline's 1080p frames encoded here; files always use encode")
+
+
+def decode_limits(value):
+    """A client's "decode" field as {codec: [w, h]} for the codecs it names with two positive ints, else None (nothing stated:
+    the client takes the native stream, as every client before the field existed)."""
+    if not isinstance(value, dict):
+        return None
+    out = {}
+    for codec in CODECS:
+        wh = value.get(codec)
+        if isinstance(wh, (list, tuple)) and len(wh) == 2 and all(type(x) is int and 0 < x <= 16384 for x in wh):
+            out[codec] = [wh[0], wh[1]]
+    return out or None
+
+
+def decodes(limits, codec, w, h):
+    """Whether a client with these decode limits takes a `codec` stream of w x h (either orientation). No limits: yes."""
+    if not limits:
+        return True
+    if codec not in limits:
+        return False
+    lw, lh = limits[codec]
+    return (w <= lw and h <= lh) or (w <= lh and h <= lw)
 
 
 def _iso():
@@ -435,6 +462,7 @@ class Client:
     def __init__(self, link, sock, addr):
         self.link, self.sock, self.addr = link, sock, addr
         self.device = None                       # the paired device record once authenticated
+        self.decode = None                       # the largest picture it decodes per codec, if it said (decode_limits)
         self.want_video = True
         self.need_key = True
         self.ctl = collections.deque()
@@ -573,7 +601,10 @@ class Client:
             return False
         if m.get('v', PROTO) != PROTO:
             self.send_json(dict(t='error', error=f'protocol {m.get("v")} not supported (server speaks {PROTO})'))
-        self.link.log(f"tablet link: {self.device['name']} ({self.device['device']}) connected from {self.addr[0]}")
+        self.decode = decode_limits(m.get('decode'))
+        limits = ', '.join(f'{k} {w}x{h}' for k, (w, h) in (self.decode or {}).items())
+        self.link.log(f"tablet link: {self.device['name']} ({self.device['device']}) connected from {self.addr[0]}"
+                      + (f' (decodes up to {limits})' if limits else ''))
         self.link.on_auth(self)
         return True
 
@@ -597,7 +628,8 @@ class Client:
     def status(self):
         d = self.device or {}
         return dict(name=d.get('name'), device=d.get('device'), addr=self.addr[0], since_s=round(time.time() - self.since, 1),
-                    video=self.want_video, video_fps=self.video_fps(), sent=self.sent_video, dropped=self.dropped_video)
+                    video=self.want_video, video_fps=self.video_fps(), sent=self.sent_video, dropped=self.dropped_video,
+                    decode=self.decode)
 
 
 # ---------------------------------------------------------------------- the server
@@ -692,8 +724,17 @@ class TabletLink:
         c.start()
 
     # ---- clients
-    def video_info(self):
-        if self._relaying():                         # the camera's stream: its own size and colours
+    def reduced(self, c):
+        """Whether c gets the encoded stream while the others get the camera's own: it stated decode limits that the camera's
+        stream exceeds, and this host can encode."""
+        if not self._relaying() or not (self.ffmpeg or self.gst_encode):
+            return False
+        st = getattr(self.relay_src, 'stream', None) or {}
+        return not decodes(getattr(c, 'decode', None), self.relay.codec, st.get('width') or 3840, st.get('height') or 2160)
+
+    def video_info(self, c=None):
+        """What `c` gets (default: the stream most clients get)."""
+        if self._relaying() and not (c is not None and self.reduced(c)):   # the camera's stream: its own size and colours
             st = getattr(self.relay_src, 'stream', None) or {}
             # the site cameras tag their range (tv) but not their matrix: untagged means BT.601 to ffmpeg, so to the Mac app's
             # view and to the counter's input; the tablet matches that
@@ -704,7 +745,7 @@ class TabletLink:
         return dict(codec=self.codec, w=self.w, h=self.h, matrix=COLOR['matrix'], range=COLOR['range'], passthrough=False)
 
     def on_auth(self, c):
-        c.send_json(dict(t='welcome', v=PROTO, server=self.server_name, video=self.video_info(), frame=dict(w=1920, h=1080)))
+        c.send_json(dict(t='welcome', v=PROTO, server=self.server_name, video=self.video_info(c), frame=dict(w=1920, h=1080)))
         st = self._state()
         if st is not None:
             c.send_json(dict(t='state', **st))
@@ -754,8 +795,8 @@ class TabletLink:
     def start_video(self, c):
         """Replay only a GOP from the still-current stream generation."""
         with self.cv:
-            if not self._relaying() or not c.want_video:
-                return
+            if not self._relaying() or not c.want_video or self.reduced(c):
+                return                                   # encoded video: the encoder's next keyframe, a GOP (about 1 s) away
             relay, generation = self.relay, self.stream_generation
         # Snapshot can run concurrently with source replacement; validate before
         # replay and serialize the whole replay against reset_stream below.
@@ -772,8 +813,9 @@ class TabletLink:
     def _encoder_need(self):
         if not self.ffmpeg and not self.gst_encode:      # a passthrough-only host: video comes from the relay
             return
-        want = (getattr(self.pl, 'src', None) is not None and any(c.want_video for c in self._authed())
-                and not self.stop_ev.is_set() and not self._relaying())
+        relaying = self._relaying()                      # with passthrough, only for the clients that cannot decode it
+        want = (getattr(self.pl, 'src', None) is not None and not self.stop_ev.is_set()
+                and any(c.want_video and (not relaying or self.reduced(c)) for c in self._authed()))
         if want and (self.enc is None or not self.enc.alive()):
             self._start_encoder()
         elif not want and self.enc is not None:
@@ -786,10 +828,10 @@ class TabletLink:
             self.enc.close()
         try:
             if self.ffmpeg:
-                self.enc = Encoder(self.ffmpeg, self.w, self.h, fps, self.codec, self.bitrate, self._on_au, log=self.log)
+                self.enc = Encoder(self.ffmpeg, self.w, self.h, fps, self.codec, self.bitrate, self._on_enc_au, log=self.log)
             else:                                        # Linux: NVENC through GStreamer, the same interface
                 import sources_linux
-                self.enc = sources_linux.GstEncoder(self.w, self.h, fps, self.codec, self.bitrate, self._on_au, log=self.log)
+                self.enc = sources_linux.GstEncoder(self.w, self.h, fps, self.codec, self.bitrate, self._on_enc_au, log=self.log)
             self.enc_fps, self.enc_error = fps, None
             self.log(f'tablet link: encoder on ({self.enc.encoder} {self.w}x{self.h} @ {fps:g} fps)')
         except Exception as e:
@@ -803,8 +845,17 @@ class TabletLink:
             self.log(f'tablet link: encoder off ({enc.frames_in} frames in, {enc.aus_out} out, {enc.frames_dropped} dropped)')
 
     def _on_au(self, seq, pts, key, au):
+        """The camera's own stream (a Relay): every client except those that get the encoded one instead."""
         for c in self._authed():
-            c.offer_video(seq, pts, key, au)
+            if not self.reduced(c):
+                c.offer_video(seq, pts, key, au)
+
+    def _on_enc_au(self, seq, pts, key, au):
+        """The encoder's stream: every client when this host encodes, else the clients that cannot decode the camera's."""
+        relaying = self._relaying()
+        for c in self._authed():
+            if not relaying or self.reduced(c):
+                c.offer_video(seq, pts, key, au)
 
     # ---- labels and state
     def on_result(self, r):
@@ -827,7 +878,7 @@ class TabletLink:
                     c.vid.clear()
                     c.need_key = True
                     c.ctl = collections.deque(x for x in c.ctl if json.loads(x).get('t') not in ('labels', 'welcome'))
-                c.send_json(dict(t='welcome', v=PROTO, server=self.server_name, video=self.video_info(), frame=dict(w=1920, h=1080)))
+                c.send_json(dict(t='welcome', v=PROTO, server=self.server_name, video=self.video_info(c), frame=dict(w=1920, h=1080)))
                 c.send_json(self._labels(empty_labels))
 
     def _json_loop(self):
