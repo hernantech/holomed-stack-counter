@@ -109,5 +109,6 @@ spec.loader.exec_module(importlib.util.module_from_spec(spec))
         for name in ('connectRemote','runLocal'):
             self.assertIn('objectName: "' + name + '"', qml)
             self.assertIn("'" + name + "'", code)
+        self.assertIn("QObject.connect(button, SIGNAL('clicked()'), callback)", code)
         self.assertIn('text: launcher.error', qml)
         self.assertNotRegex(qml, r'\bon[A-Z]\w*\s*:|\bfunction\s+|=>')

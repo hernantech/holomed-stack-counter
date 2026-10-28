@@ -73,7 +73,7 @@ def show_chooser(error='', remote_args=()):
     # Imported only for the interactive start screen, never on successful remote
     # dispatch or before an explicit/legacy local launch.
     for name in _QT_PATH_OVERRIDES: os.environ.pop(name, None)
-    from PySide6.QtCore import QObject, Property, QUrl, Signal
+    from PySide6.QtCore import QObject, Property, QUrl, SIGNAL, Signal
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuickControls2 import QQuickStyle
@@ -117,7 +117,7 @@ def show_chooser(error='', remote_args=()):
         if button is None:
             print('Startup screen control is missing: ' + name, file=sys.stderr)
             return 1
-        button.clicked.connect(callback)
+        QObject.connect(button, SIGNAL('clicked()'), callback)
     return app.exec()
 
 
