@@ -345,4 +345,46 @@ class PortalTests(unittest.TestCase):
         self.assertTrue(self.worker.telemetry)
 
 
+    def wait_for(self, cond, what):
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            if cond(): return
+            time.sleep(.01)
+        self.fail(what)
+
+    def test_local_reduced_stream_for_capped_viewers_leaves_native_and_uplink(self):
+        local = []
+        self.portal.viewer = SimpleNamespace(publish_video=lambda f, *a: local.append(('native', f, a[-1])),
+                                             publish_reduced_video=lambda f, *a: local.append(('reduced', f, a[-1])),
+                                             publish_labels=lambda *a: None, reset_feed=lambda *a: None)
+        source, feed = self.sources['ptz5x'], self.portal.feeds['ptz5x']
+        source.stream = dict(width=3840, height=2160)
+        self.assertEqual({k: feed.reduced_video_info()[k] for k in ('codec', 'w', 'h', 'fps', 'passthrough')},
+                         dict(codec='h264', w=1920, h=1080, fps=20, passthrough=False))
+        uplinked = len(self.worker.published)
+        feed.set_reduced_viewers(1)
+        gateway = self.portal.gateways['ptz5x']
+        self.wait_for(lambda: gateway.viewer_rendition is not None, 'no local viewer encoder')
+        source.emit()
+        self.assertIn(('reduced', 'ptz5x', b'\0\0\1\x65reduced'), local)
+        self.assertTrue(any(kind == 'native' and b'native' in au for kind, _, au in local))
+        self.assertEqual(feed.reduced_since_key()[0][2], True)
+        self.assertTrue(all(b'native' in au for _, au in self.worker.published[uplinked:]))   # the uplink stays native
+        encoder = gateway.viewer_rendition.encoder
+        feed.set_reduced_viewers(0)
+        self.wait_for(lambda: gateway.viewer_rendition is None, 'local viewer encoder still running')
+        self.assertTrue(encoder.closed)
+        self.assertEqual(feed.reduced_since_key(), [])
+
+    def test_local_reduced_encoder_failure_falls_back_to_native(self):
+        def failing(*args, **kwargs): raise RuntimeError('no NVENC')
+        self.portal.encoder_factory = failing
+        self.sources['ptz5x'].stream = dict(width=3840, height=2160)
+        feed = self.portal.feeds['ptz5x']
+        feed.set_reduced_viewers(1)
+        self.wait_for(lambda: self.portal.gateways['ptz5x'].viewer_error, 'encoder failure not recorded')
+        self.assertIsNone(feed.reduced_video_info())
+        row = next(r for r in self.portal.portal_state()['feeds'] if r['id'] == 'ptz5x')
+        self.assertIn('no NVENC', row['local_reduced']['error'])
+
 if __name__ == '__main__': unittest.main()

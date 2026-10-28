@@ -2,6 +2,12 @@
 
 No worker, edge, inference or encoder imports. Feed providers own their bounded
 GOP cache; the existing tablet link owns TLS, pairing and bounded client queues.
+
+A viewer that states decode limits (tablet_link.decode_limits) below a feed's
+native video gets the feed's reduced stream instead, when the feed offers one:
+reduced_video_info() (None when it cannot), reduced_since_key() and
+set_reduced_viewers(n) (it encodes only while n > 0). Feeds without these keep
+every viewer on the native stream.
 """
 import collections
 import copy
@@ -24,7 +30,7 @@ class MultiViewerLink:
         self.feeds, self.controller, self.tl = feeds, controller, tablet_link
         self.route_lock = threading.RLock()
         self.generations = collections.defaultdict(int)
-        self.publications = collections.defaultdict(int)
+        self.publications = collections.defaultdict(int)   # (feed_id, 'native' | 'reduced')
         self._link = tablet_link.TabletLink(
             SimpleNamespace(src=None), host=host, port=port,
             folder=str(folder or Path.home() / '.holomed/viewer_portal'),
@@ -52,6 +58,31 @@ class MultiViewerLink:
 
     def _selected(self, c):
         return getattr(c, 'feed_id', None)
+
+    @staticmethod
+    def _variant(c):
+        return getattr(c, 'variant', 'native')
+
+    def _variant_for(self, c, feed, native):
+        """('reduced', its video) when c stated decode limits that the feed's native video exceeds and the feed offers a
+        smaller stream; else ('native', native). Calls the provider: never under route_lock."""
+        if feed is None or not getattr(c, 'decode', None) or not callable(getattr(feed, 'reduced_video_info', None)):
+            return 'native', native
+        if self.tl.decodes(c.decode, native.get('codec'), native.get('w') or 0, native.get('h') or 0):
+            return 'native', native
+        reduced = feed.reduced_video_info()
+        return ('reduced', reduced) if reduced else ('native', native)
+
+    def _sync_reduced(self, fids):
+        """Tell each feed how many viewers want its reduced stream. Never under route_lock."""
+        with self.route_lock:
+            authed = self._authed()
+            counts = {fid: sum(1 for c in authed if self._selected(c) == fid and self._variant(c) == 'reduced' and c.want_video)
+                      for fid in fids if fid in self.feeds}
+        for fid, n in counts.items():
+            setter = getattr(self.feeds[fid], 'set_reduced_viewers', None)
+            if callable(setter):
+                setter(n)
 
     def _state(self, c):
         # Never hold route_lock across provider calls: an edge producer may hold
@@ -86,20 +117,22 @@ class MultiViewerLink:
             c.ctl = collections.deque(x for x in c.ctl if json.loads(x).get('t') not in ('welcome', 'labels', 'state'))
 
     def _focus(self, c, fid):
+        previous = self._selected(c)
         for _ in range(3):
             with self.route_lock:
                 feed = self.feeds.get(fid)
                 generation = self.generations[fid]
                 if feed is None:
                     raise ValueError(f'unknown/unavailable feed {fid!r}')
-            video, labels = feed.video_info(), feed.latest_labels()
+            native, labels = feed.video_info(), feed.latest_labels()
+            variant, video = self._variant_for(c, feed, native)
             # State needs the desired focus, without changing the live client's
             # selection before its welcome and queue flush are ready.
             state = self._state(SimpleNamespace(feed_id=fid))
             with self.route_lock:
                 if self.feeds.get(fid) is not feed or generation != self.generations[fid]:
                     continue
-                c.feed_id = fid
+                c.feed_id, c.variant = fid, variant
                 c.focus_generation = getattr(c, 'focus_generation', 0) + 1
                 self._flush(c)
                 c.send_json(self._welcome(c, video))
@@ -109,6 +142,7 @@ class MultiViewerLink:
         else:
             raise ValueError('feed changing; retry selection')
         self.start_video(c)
+        self._sync_reduced({previous, fid})
 
     def on_auth(self, c):
         fid = self._default_feed()
@@ -122,21 +156,22 @@ class MultiViewerLink:
 
     def on_close(self, c, why):
         self.tl.TabletLink.on_close(self._link, c, why)
+        self._sync_reduced({self._selected(c)})
 
     def start_video(self, c):
         with self.route_lock:
-            fid = self._selected(c)
+            fid, variant = self._selected(c), self._variant(c)
             feed = self.feeds.get(fid)
             generation = self.generations[fid], getattr(c, 'focus_generation', 0)
-            publication = self.publications[fid]
+            publication = self.publications[fid, variant]
             if feed is None or not c.want_video:
                 return
-        gop = feed.since_key()
+        gop = feed.reduced_since_key() if variant == 'reduced' else feed.since_key()
         with self.route_lock:
-            if (fid != self._selected(c) or self.feeds.get(fid) is not feed or
+            if (fid != self._selected(c) or self.feeds.get(fid) is not feed or variant != self._variant(c) or
                     generation != (self.generations[fid], getattr(c, 'focus_generation', 0))):
                 return
-            if publication != self.publications[fid]:
+            if publication != self.publications[fid, variant]:
                 # A live AU arrived after the snapshot boundary. Replacing the
                 # queue would erase it and replay an incomplete reference chain.
                 # Preserve a live GOP if its key arrived; otherwise need_key
@@ -149,10 +184,16 @@ class MultiViewerLink:
                 c.offer_video(*item)
 
     def publish_video(self, feed_id, seq, pts, key, au):
+        self._publish(feed_id, 'native', seq, pts, key, au)
+
+    def publish_reduced_video(self, feed_id, seq, pts, key, au):
+        self._publish(feed_id, 'reduced', seq, pts, key, au)
+
+    def _publish(self, feed_id, variant, seq, pts, key, au):
         with self.route_lock:
-            self.publications[feed_id] += 1
+            self.publications[feed_id, variant] += 1
             for c in self._authed():
-                if self._selected(c) == feed_id:
+                if self._selected(c) == feed_id and self._variant(c) == variant:
                     c.offer_video(seq, pts, key, au)
 
     def publish_labels(self, feed_id, record):
@@ -172,7 +213,8 @@ class MultiViewerLink:
             for c in clients:
                 self._flush(c)
         feed = self.feeds.get(feed_id)
-        video = feed.video_info() if feed else dict(codec='h264', w=0, h=0, fps=0, passthrough=True)
+        native = feed.video_info() if feed else dict(codec='h264', w=0, h=0, fps=0, passthrough=True)
+        variants = {id(c): self._variant_for(c, feed, native) for c in clients}
         state = self._state(SimpleNamespace(feed_id=feed_id))
         with self.route_lock:
             if generation != self.generations[feed_id]:
@@ -180,12 +222,29 @@ class MultiViewerLink:
             for c in clients:
                 if self._selected(c) == feed_id:
                     self._flush(c)
+                    c.variant, video = variants[id(c)]
                     c.send_json(self._welcome(c, video))
                     c.send_json(self._labels(feed_id))
                     c.send_json(dict(t='state', **state))
+        self._sync_reduced({feed_id})
+
+    def refresh_variants(self):
+        """Move viewers whose right stream changed (the native size became known, or a reduced encoder failed or became
+        available) to it: a new welcome and a fresh start at a keyframe. Run once a second by the JSON loop."""
+        for c in self._authed():
+            fid = self._selected(c)
+            feed = self.feeds.get(fid)
+            if feed is None or not getattr(c, 'decode', None):
+                continue
+            try:
+                if self._variant_for(c, feed, feed.video_info())[0] != self._variant(c):
+                    self._focus(c, fid)
+            except Exception:
+                pass                                         # a feed mid-change: the next pass retries
 
     def _json_loop(self):
         while not self.stop_ev.wait(1):
+            self.refresh_variants()
             for c in self._authed():
                 fid, focus = self._selected(c), getattr(c, 'focus_generation', 0)
                 generation = self.generations[fid]
@@ -200,10 +259,12 @@ class MultiViewerLink:
 
     def status(self, public=False):
         with self.route_lock:
-            clients = [dict(c.status(), feed_id=self._selected(c)) for c in self._authed()]
+            clients = [dict(c.status(), feed_id=self._selected(c), variant=self._variant(c)) for c in self._authed()]
             state = dict(on=True, host=self.host, port=self.port, video_mode='passthrough',
                          fingerprint=self.trust.fingerprint, paired=len(self.trust.devices), clients=clients,
-                         feeds={fid: dict(viewers=sum(c['feed_id'] == fid for c in clients)) for fid in self.feeds})
+                         feeds={fid: dict(viewers=sum(c['feed_id'] == fid for c in clients),
+                                          reduced=sum(c['feed_id'] == fid and c['variant'] == 'reduced' for c in clients))
+                                for fid in self.feeds})
             if not public:
                 state.update(code=self.trust.code, addresses=self._addresses())
             return state
@@ -223,6 +284,7 @@ class MultiViewerLink:
                     self._flush(c)
                 if c.want_video:
                     self.start_video(c)
+                self._sync_reduced({self._selected(c)})
             elif op == 'state':
                 reply['state'] = self._state(c)
             else:

@@ -189,6 +189,104 @@ class RouterTests(unittest.TestCase):
         self.assertEqual([m for m in self.messages(b) if m['t'] == 'labels'][-1]['seq'], 1)
 
 
+ANDROID = {'hevc': [2560, 1440], 'h264': [2560, 1440]}     # the Lenovo Idea Tab Plus's stated decode limits
+
+
+class ReducedFeed(Feed):
+    """A 4K HEVC feed that also offers a 1080p H.264 stream (the AGX portal's PortalFeed via FeedView)."""
+    def __init__(self, name):
+        super().__init__(name)
+        self.reduced_gop = [(1, 100, True, (name + '-1080p').encode())]
+        self.offered, self.demand = True, []
+    def video_info(self):
+        return dict(codec='hevc', w=3840, h=2160, fps=20, passthrough=True)
+    def reduced_video_info(self):
+        return dict(codec='h264', w=1920, h=1080, fps=20, matrix='bt601', range='limited',
+                    passthrough=False) if self.offered else None
+    def reduced_since_key(self):
+        return list(self.reduced_gop)
+    def set_reduced_viewers(self, n):
+        self.demand.append(n)
+
+
+class ReducedRouterTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.feeds = {'ptz5x': ReducedFeed('ptz5x'), 'ptz20x': ReducedFeed('ptz20x'), 'realsense': Feed('realsense')}
+        self.link = MultiViewerLink(self.feeds, Controller(), folder=self.tmp.name, log=lambda *a: None)
+        self.addCleanup(self.link.stop)
+
+    def viewer(self, decode=None):
+        a, b = socket.socketpair()
+        self.addCleanup(b.close)
+        c = TL.Client(self.link, a, ('local', 0))
+        c.device, c.decode = {'name': 'test'}, decode
+        self.addCleanup(c.close)
+        self.link.clients.append(c)
+        self.link.on_auth(c)
+        return c
+
+    def welcome(self, c):
+        with c.lock:
+            return [json.loads(x) for x in c.ctl if json.loads(x).get('t') == 'welcome'][-1]
+
+    def aus(self, c):
+        with c.lock:
+            return [bytes(x[TL.VHDR.size:]) for x in c.vid]
+
+    def test_capped_viewer_gets_reduced_stream_others_native(self):
+        ipad, tab = self.viewer(), self.viewer(ANDROID)
+        self.assertEqual(self.welcome(ipad)['video']['codec'], 'hevc')
+        self.assertEqual({k: self.welcome(tab)['video'][k] for k in ('codec', 'w', 'h', 'passthrough')},
+                         dict(codec='h264', w=1920, h=1080, passthrough=False))
+        self.assertEqual(self.aus(ipad), [b'ptz5x'])
+        self.assertEqual(self.aus(tab), [b'ptz5x-1080p'])
+        self.assertEqual(self.feeds['ptz5x'].demand[-1], 1)
+        self.link.publish_video('ptz5x', 2, 200, False, b'native2')
+        self.link.publish_reduced_video('ptz5x', 2, 200, False, b'reduced2')
+        self.assertEqual(self.aus(ipad), [b'ptz5x', b'native2'])
+        self.assertEqual(self.aus(tab), [b'ptz5x-1080p', b'reduced2'])
+        self.assertEqual(self.link.status()['feeds']['ptz5x'], dict(viewers=2, reduced=1))
+
+    def test_demand_follows_focus_video_and_disconnect(self):
+        tab = self.viewer(ANDROID)
+        self.link.command(tab, {'op': 'source', 'args': {'kind': 'ptz20x'}})
+        self.assertEqual(self.feeds['ptz5x'].demand[-1], 0)
+        self.assertEqual(self.feeds['ptz20x'].demand[-1], 1)
+        self.link.command(tab, {'op': 'video', 'args': {'on': False}})
+        self.assertEqual(self.feeds['ptz20x'].demand[-1], 0)
+        self.link.command(tab, {'op': 'video', 'args': {'on': True}})
+        self.assertEqual(self.feeds['ptz20x'].demand[-1], 1)
+        tab.close('gone')
+        self.assertEqual(self.feeds['ptz20x'].demand[-1], 0)
+
+    def test_feed_without_reduced_stream_keeps_native(self):
+        tab = self.viewer(ANDROID)
+        self.link.command(tab, {'op': 'source', 'args': {'kind': 'realsense'}})
+        self.assertEqual(self.welcome(tab)['video']['codec'], 'h264')       # the plain fixture's own (640x480) video
+        self.assertTrue(self.welcome(tab)['video']['passthrough'])
+        self.assertEqual(self.aus(tab), [b'realsense'])
+
+    def test_variant_follows_availability(self):
+        self.feeds['ptz5x'].offered = False                                  # e.g. its encoder failed on this source
+        tab = self.viewer(ANDROID)
+        self.assertTrue(self.welcome(tab)['video']['passthrough'])
+        self.feeds['ptz5x'].offered = True
+        self.link.refresh_variants()
+        self.assertFalse(self.welcome(tab)['video']['passthrough'])
+        self.assertEqual(self.aus(tab), [b'ptz5x-1080p'])
+
+    def test_reset_keeps_each_viewer_on_its_stream(self):
+        ipad, tab = self.viewer(), self.viewer(ANDROID)
+        self.link.reset_feed('ptz5x')
+        self.assertTrue(self.welcome(ipad)['video']['passthrough'])
+        self.assertFalse(self.welcome(tab)['video']['passthrough'])
+        self.link.publish_reduced_video('ptz5x', 3, 300, True, b'key3')
+        self.assertEqual(self.aus(tab), [b'key3'])
+        self.assertEqual(self.aus(ipad), [])
+
+
 class TabletStructureTests(unittest.TestCase):
     def test_video_only_state_has_explicit_inference_disabled_copy(self):
         root = Path(__file__).resolve().parents[1]

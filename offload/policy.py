@@ -5,7 +5,9 @@ FEED_IDS = ('realsense', 'ptz5x', 'ptz20x')
 DEFAULT = dict(revision=0, mode='single', priority_feed='ptz5x', inference_feeds=['ptz5x'],
                primary_profile='native', preview_profile='480p')
 PROFILES = {'1080p': (1920, 1080, 12, 3000000), '720p': (1280, 720, 10, 1500000),
-            '480p': (854, 480, 8, 800000)}
+            '480p': (854, 480, 8, 800000),
+            # Not a policy choice: a local viewer that cannot decode a feed's native video (offload.portal).
+            'viewer': (1920, 1080, 20, 4000000)}
 
 
 def forwarded_feeds(policy):

@@ -9,7 +9,7 @@ import threading
 import time
 
 from .edge import ALIASES, DEFAULT_FEEDS, EdgeGateway, SyntheticSource, tablet_module
-from .policy import FEED_IDS, forwarded_feeds, normalize_policy, profile_for
+from .policy import FEED_IDS, forwarded_feeds, normalize_policy, profile_for, profile_settings
 from .uplink import UplinkRendition
 from .source_config import (SourceConfigStore, apply_saved_sources, normalize_source,
                             private_rtsp_source, public_source, sanitize_diagnostics, sanitize_source)
@@ -35,6 +35,8 @@ class _LocalViewer:
         if viewer: viewer.publish_labels(self.feed.feed_id, result)
     def reset_stream(self, empty):
         # Camera threads cannot call provider snapshots spanning other feeds.
+        with self.feed.viewer_lock:                      # no pre-reset GOP for a viewer that joins the reduced stream
+            self.feed.viewer_gop.clear(); self.feed.viewer_gop_bytes = 0
         self.on_result(empty)
         self.feed.needs_view_reset = True
         self.feed.portal.wake.set()
@@ -79,6 +81,11 @@ class PortalFeed(EdgeGateway):
         self.cloud_gop, self.gop_bytes = collections.deque(), 0
         self.source_error, self.needs_view_reset = None, False
         self.retiring_source, self.replacement_spec = None, None
+        # Local viewers that cannot decode the native video (their stated decode limits) get a 1080p H.264 copy, encoded
+        # from the frames the source already decodes while such a viewer watches. The native stream, the uplink and the
+        # recording never change. Encoders start and stop on the orchestrator thread (maintain_viewer_rendition).
+        self.viewer_rendition, self.viewer_token, self.viewer_error, self.viewer_demand = None, None, None, 0
+        self.viewer_gop, self.viewer_gop_bytes, self.viewer_lock = collections.deque(), 0, threading.Lock()
         super().__init__(_WorkerProxy(portal), folder=str(portal.folder / feed_id), stale_after=portal.stale_after)
         self.src_kind = feed_id
         self.viewer = _LocalViewer(self)
@@ -106,11 +113,73 @@ class PortalFeed(EdgeGateway):
 
     def on_frame(self, frame, receipt, source):
         if source is self.src:
-            rendition, preparation = self.rendition, self.preparation
+            rendition, preparation, viewer = self.rendition, self.preparation, self.viewer_rendition
             if rendition is not None: rendition.push(frame, source.seq, int(receipt * 1e6))
             if preparation is not None and preparation.rendition is not None:
                 preparation.rendition.push(frame, source.seq, int(receipt * 1e6))
+            if viewer is not None: viewer.push(frame, source.seq, int(receipt * 1e6))
         self.portal.wake.set()
+
+    # ---- the reduced stream for local viewers (FeedView.reduced_*; offload.viewer_portal)
+    def viewer_video_info(self):
+        """The reduced stream's video, or None when this feed cannot offer it (no source size yet, or its encoder failed on
+        this source)."""
+        src = self.src
+        st = getattr(src, 'stream', {}) or {}
+        if self.viewer_error or not st.get('width') or not st.get('height'): return None
+        try: s = profile_settings('viewer', st['width'], st['height'])
+        except ValueError: return None
+        fps = min(s['fps'], max(1, int(getattr(src, 'nominal_fps', 0) or s['fps'])))
+        # cv2 / PyAV BGR -> I420 in both uplink encoders: BT.601, limited range
+        return dict(codec='h264', w=s['width'], h=s['height'], fps=fps, matrix='bt601', range='limited', passthrough=False)
+
+    def set_viewer_demand(self, n):
+        self.viewer_demand = max(0, int(n))
+        self.portal.wake.set()
+
+    def maintain_viewer_rendition(self):
+        """Orchestrator thread: an encoder exactly while a viewer wants the reduced stream and the source can feed it."""
+        want = self.viewer_demand > 0 and self.src is not None and not self.viewer_error
+        current = self.viewer_rendition
+        if current is not None:
+            error = current.status()['error']
+            if error: self.viewer_error = ('local viewer encoder: ' + str(error))[:300]
+            if error or not want: self.close_viewer_rendition()
+            return
+        info = self.viewer_video_info() if want else None
+        if info is None: return
+        st, token = self.src.stream, object()
+        try:
+            rendition = UplinkRendition('viewer', st['width'], st['height'], info['fps'],
+                lambda seq, capture, key, au, ordinal: self._viewer_encoded(token, seq, capture, key, au),
+                mode=self.portal.encoder_mode, encoder_factory=self.portal.encoder_factory)
+        except Exception as exc:
+            self.viewer_error = ('local viewer encoder: ' + str(exc))[:300]
+            return
+        with self.viewer_lock:
+            self.viewer_rendition, self.viewer_token = rendition, token
+            self.viewer_gop.clear(); self.viewer_gop_bytes = 0
+
+    def _viewer_encoded(self, token, seq, capture, key, au):
+        with self.viewer_lock:
+            if token is not self.viewer_token: return    # a closed encoder's last output
+            if key: self.viewer_gop.clear(); self.viewer_gop_bytes = 0
+            if key or self.viewer_gop:
+                self.viewer_gop.append((seq, capture, key, au)); self.viewer_gop_bytes += len(au)
+                if len(self.viewer_gop) > 200 or self.viewer_gop_bytes > 16 * 1024 * 1024:
+                    self.viewer_gop.clear(); self.viewer_gop_bytes = 0
+        viewer = self.portal.viewer
+        publish = getattr(viewer, 'publish_reduced_video', None)
+        if publish: publish(self.feed_id, seq, capture, key, au)
+
+    def reduced_since_key(self):
+        with self.viewer_lock: return list(self.viewer_gop)
+
+    def close_viewer_rendition(self):
+        with self.viewer_lock:
+            old, self.viewer_rendition, self.viewer_token = self.viewer_rendition, None, None
+            self.viewer_gop.clear(); self.viewer_gop_bytes = 0
+        if old: old.close()
 
     def encoded(self, expected, seq, capture, key, au, decode_seq):
         with self.lock:
@@ -139,6 +208,8 @@ class PortalFeed(EdgeGateway):
     def detach(self):
         self.discard_preparation()
         self.close_rendition()
+        self.close_viewer_rendition()
+        self.viewer_error = None                         # a new source gets a new try
         if self.rec.on: self.rec.stop()
         old = self.src
         if old: old.on_frame = None
@@ -158,6 +229,12 @@ class PortalFeed(EdgeGateway):
             error = self.source_error or getattr(source, 'error', None) or self.cloud.get('error')
             if self.error in ('worker disconnected', 'worker results stale') and self.feed_id in applied['inference_feeds']:
                 error = error or self.error
+            local_reduced = None
+            if self.viewer_demand or self.viewer_rendition or self.viewer_error:
+                encoded = self.viewer_rendition.status() if self.viewer_rendition else {}
+                local_reduced = dict(viewers=self.viewer_demand, error=self.viewer_error,
+                                     video={k: encoded.get(k) for k in ('codec', 'width', 'height', 'fps', 'bitrate', 'encoder',
+                                                                        'observed_fps', 'ready')} if encoded else None)
             video = None
             if self.rendition:
                 encoded = self.rendition.status()
@@ -177,7 +254,8 @@ class PortalFeed(EdgeGateway):
                         forwarded=self.feed_id in self.portal.active_descriptors,
                         inference=self.feed_id in self.portal.active_descriptors and self.feed_id in applied['inference_feeds'],
                         profile=profile_for(applied, self.feed_id) if self.feed_id in forwarded_feeds(applied) else None,
-                        source=source_info, video=video, status=getattr(source, 'status', 'stopped'), error=error, result=count,
+                        source=source_info, video=video, local_reduced=local_reduced,
+                        status=getattr(source, 'status', 'stopped'), error=error, result=count,
                         toggles=dict(self.display, counter=self.settings['counter'], masks=self.settings['masks']),
                         recording=self.rec.status(), last_snapshot=self.last_snapshot), self.spec)
 
@@ -201,6 +279,9 @@ class FeedView:
     def since_key(self):
         relay = self.feed.fanout
         return relay.relay.since_key() if relay else []
+    def reduced_video_info(self): return self.feed.viewer_video_info()
+    def reduced_since_key(self): return self.feed.reduced_since_key()
+    def set_reduced_viewers(self, n): self.feed.set_viewer_demand(n)
 
 
 class PortalController:
@@ -476,6 +557,7 @@ class PortalController:
                     if feed.needs_view_reset:
                         feed.needs_view_reset = False
                         if self.viewer: self.viewer.reset_feed(fid)
+                    feed.maintain_viewer_rendition()
                 with self.lock: pending = self.pending
                 if not pending:
                     changed = any(fid in self.active_descriptors and feed.src and
@@ -536,7 +618,7 @@ class PortalController:
         if self.thread.is_alive(): raise RuntimeError('portal orchestrator did not stop')
         self.active_descriptors = {}
         for feed in self.gateways.values():
-            feed.discard_preparation(); feed.close_rendition()
+            feed.discard_preparation(); feed.close_rendition(); feed.close_viewer_rendition()
             if feed.retiring_source: feed.retiring_source.close()
             feed.stop()
 
