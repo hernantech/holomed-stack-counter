@@ -129,8 +129,10 @@ Backend::Backend(QObject *parent)
     connect(&m_linkThread, &QThread::finished, m_link, &QObject::deleteLater);
     VideoDecoder *dec = m_dec.get();
     m_link->onWelcome = [dec](const QJsonObject &w) {        // the link thread, before this connection's first video
+        const QJsonObject v = w.value(QStringLiteral("video")).toObject();
         dec->reset();
-        dec->open(w.value(QStringLiteral("video")).toObject().value(QStringLiteral("codec")).toString(QStringLiteral("h264")));
+        dec->open(v.value(QStringLiteral("codec")).toString(QStringLiteral("h264")),
+                  QSize(v.value(QStringLiteral("w")).toInt(), v.value(QStringLiteral("h")).toInt()));
     };
     m_link->onVideo = [dec](const QByteArray &au, quint32 seq, qint64 pts, bool key) { dec->decode(au, seq, pts, key); };
     connect(m_link, &LinkClient::status, this, &Backend::onLinkStatus);
@@ -525,6 +527,7 @@ void Backend::onMessage(const QJsonObject &m)
         m_codec = v.value(QStringLiteral("codec")).toString();
         m_videoSize = QSize(v.value(QStringLiteral("w")).toInt(), v.value(QStringLiteral("h")).toInt());
         m_frameSize = QSize(fr.value(QStringLiteral("w")).toInt(1920), fr.value(QStringLiteral("h")).toInt(1080));
+        m_decoderName = m_dec->name();                        // opened for this stream on the link thread before this message
         setUi(QStringLiteral("serverName"), m.value(QStringLiteral("server")).toString());
         if (m_video) {
             m_video->setColor(v.value(QStringLiteral("matrix")).toString(), v.value(QStringLiteral("range")).toString());
@@ -750,7 +753,15 @@ void Backend::onStats()
         rows << kv(QStringLiteral("Frames"), QStringLiteral("%1 decoded, %2 drawn a second").arg(fps, 0, 'f', 0).arg(shown));
         rows << kv(QStringLiteral("Data"), QStringLiteral("%1 Mbit/s").arg(kbps / 1000.0, 0, 'f', 1));
         const quint64 errs = m_dec->errors, skipped = m_dec->skipped;
-        if (errs || skipped)
+        const QString problem = m_dec->problem();             // e.g. a stream bigger than this tablet decodes
+        if (problem != m_decProblem) {
+            m_decProblem = problem;
+            if (!problem.isEmpty())
+                toast(problem, vm::BAD);
+        }
+        if (!problem.isEmpty())
+            rows << kv(QStringLiteral("Decoder"), problem, vm::BAD);
+        else if (errs || skipped)
             rows << kv(QStringLiteral("Decoder"), QStringLiteral("%1 errors, %2 waiting for a keyframe").arg(errs).arg(skipped), vm::WARN);
         rows << kv(QStringLiteral("Labels"), QStringLiteral("%1 updates received").arg(m_labels));
     }

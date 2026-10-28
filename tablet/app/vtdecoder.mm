@@ -22,15 +22,17 @@ class VTDecoder final : public VideoDecoder {
 public:
     ~VTDecoder() override { teardown(); }
 
-    bool open(const QString &codec) override
+    bool open(const QString &codec, QSize) override        // the size comes from the stream's parameter sets
     {
         QMutexLocker l(&m_lock);
         teardownLocked();
         m_hevc = codec == QLatin1String("hevc");
         if (m_hevc && !VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) {
             qWarning() << "VTDecoder: no hardware HEVC decoder on this device";
+            setProblem(QStringLiteral("This device has no hardware HEVC decoder"));
             return false;
         }
+        setProblem({});
         m_codec = codec;
         return true;
     }

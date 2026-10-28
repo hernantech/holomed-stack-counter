@@ -1,6 +1,9 @@
 // Android decoder: NDK AMediaCodec (the device's hardware decoder) rendering into an AImageReader surface (YUV_420_888,
 // so the plane layout is standard whatever the vendor's internal format). v1 copies the planes into an NV12 frame that the
 // render node uploads as two textures; v2 (later) hands the AHardwareBuffer to the GPU without a copy.
+//
+// The reader and the codec are sized from the stream (the server's welcome, corrected by the codec's output format). The
+// input queue holds a whole catch-up burst: when a tablet joins or comes back, the server replays the cached GOP at once.
 #include "annexb.h"
 #include "videodecoder.h"
 
@@ -12,6 +15,8 @@
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
 
+#include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -20,6 +25,9 @@
 #include <thread>
 
 namespace {
+
+constexpr size_t kMaxQueuedAus = 256;                    // = the server's per-client video queue (tablet_link.Client.vid_max)
+constexpr qsizetype kMaxQueuedBytes = 32 * 1024 * 1024;
 
 struct Au {
     QByteArray data;
@@ -31,13 +39,16 @@ class McDecoder final : public VideoDecoder {
 public:
     ~McDecoder() override { stop(); }
 
-    bool open(const QString &codec) override
+    bool open(const QString &codec, QSize size) override
     {
         stop();
         m_hevc = codec == QLatin1String("hevc");
         m_mime = m_hevc ? "video/hevc" : "video/avc";
+        m_size = size.isEmpty() ? QSize(1920, 1080) : size;
         m_vps.clear(), m_sps.clear(), m_pps.clear();
         m_needKey = true;
+        m_resize = false;
+        setProblem({});
         return true;
     }
 
@@ -46,6 +57,7 @@ public:
         stop();
         m_vps.clear(), m_sps.clear(), m_pps.clear();
         m_needKey = true;
+        m_resize = false;
     }
 
     QString name() const override { return QStringLiteral("MediaCodec %1").arg(QLatin1String(m_mime)); }
@@ -66,24 +78,35 @@ public:
                 }
             }
         }
+        if (key && m_resize.exchange(false)) {           // the codec reported another picture size: set up again for it
+            m_size = QSize(m_outW, m_outH);
+            changed = true;
+        }
         if (key && (changed || !m_codec)) {
             stop();
             start();
         }
-        if (!m_codec || (m_needKey && !key)) {
+        if (!m_codec) {
             ++skipped;
             return;
         }
-        m_needKey = false;
         {
             std::lock_guard<std::mutex> l(m_qlock);
-            if (m_q.size() >= 30) {                       // the decoder fell behind: start again at a keyframe
-                m_q.clear();
-                m_needKey = true;
+            if (m_needKey && !key) {
                 ++skipped;
                 return;
             }
+            if (m_q.size() >= kMaxQueuedAus || m_qBytes + au.size() > kMaxQueuedBytes) {
+                clearQueueLocked();                      // the decoder fell behind: start again at a keyframe
+                ++skipped;
+                if (!key) {
+                    m_needKey = true;
+                    return;
+                }
+            }
+            m_needKey = false;
             m_q.push_back(Au{au, seq, ptsUs});
+            m_qBytes += au.size();
         }
         m_qcv.notify_one();
     }
@@ -94,12 +117,15 @@ private:
         return QByteArray("\x00\x00\x00\x01", 4) + nal;
     }
 
+    QString label() const { return m_hevc ? QStringLiteral("HEVC") : QStringLiteral("H.264"); }
+
     void start()
     {
         if (m_sps.isEmpty() || m_pps.isEmpty() || (m_hevc && m_vps.isEmpty()))
             return;
-        if (AImageReader_newWithUsage(1920, 1080, AIMAGE_FORMAT_YUV_420_888, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, 3, &m_reader) != AMEDIA_OK) {
-            qWarning("McDecoder: AImageReader failed");
+        const int w = m_size.width(), h = m_size.height();
+        if (AImageReader_newWithUsage(w, h, AIMAGE_FORMAT_YUV_420_888, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, 3, &m_reader) != AMEDIA_OK) {
+            qWarning("McDecoder: AImageReader %dx%d failed", w, h);
             ++errors;
             return;
         }
@@ -111,14 +137,16 @@ private:
         m_codec = AMediaCodec_createDecoderByType(m_mime);
         if (!m_codec) {
             qWarning("McDecoder: no decoder for %s", m_mime);
+            setProblem(QStringLiteral("This tablet has no %1 decoder").arg(label()));
             ++errors;
             releaseReader();
             return;
         }
         AMediaFormat *fmt = AMediaFormat_new();
         AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, m_mime);
-        AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, 1920);
-        AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, 1080);
+        AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, w);
+        AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, h);
+        AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE, std::max(1 << 20, w * h));   // a keyframe of this size fits
         AMediaFormat_setInt32(fmt, "low-latency", 1);
         if (m_hevc) {
             const QByteArray csd = startCoded(m_vps) + startCoded(m_sps) + startCoded(m_pps);
@@ -133,13 +161,16 @@ private:
         if (st == AMEDIA_OK)
             st = AMediaCodec_start(m_codec);
         if (st != AMEDIA_OK) {
-            qWarning("McDecoder: configure/start failed (%d)", int(st));
+            qWarning("McDecoder: configure/start %s %dx%d failed (%d)", m_mime, w, h, int(st));
+            setProblem(QStringLiteral("This tablet cannot decode %1 %2×%3").arg(label()).arg(w).arg(h));
             AMediaCodec_delete(m_codec);
             m_codec = nullptr;
             releaseReader();
             ++errors;
             return;
         }
+        setProblem({});
+        m_outW = w, m_outH = h;
         m_run = true;
         m_needKey = true;
         m_thread = std::thread([this] { loop(); });
@@ -159,7 +190,36 @@ private:
         }
         releaseReader();
         std::lock_guard<std::mutex> l(m_qlock);
+        clearQueueLocked();
+    }
+
+    void clearQueueLocked()
+    {
         m_q.clear();
+        m_qBytes = 0;
+    }
+
+    void dropToKeyframe()                                    // the decoder thread lost an AU: the rest of the GOP is useless
+    {
+        std::lock_guard<std::mutex> l(m_qlock);
+        clearQueueLocked();
+        m_needKey = true;
+    }
+
+    void noteOutputFormat()
+    {
+        AMediaFormat *f = AMediaCodec_getOutputFormat(m_codec);
+        if (!f)
+            return;
+        int32_t w = 0, h = 0;
+        AMediaFormat_getInt32(f, AMEDIAFORMAT_KEY_WIDTH, &w);
+        AMediaFormat_getInt32(f, AMEDIAFORMAT_KEY_HEIGHT, &h);
+        AMediaFormat_delete(f);
+        if (w > 0 && h > 0 && (w != m_outW || h != m_outH)) {
+            qWarning("McDecoder: output %dx%d, set up for %dx%d: again at the next keyframe", w, h, int(m_outW), int(m_outH));
+            m_outW = w, m_outH = h;
+            m_resize = true;
+        }
     }
 
     void releaseReader()
@@ -181,6 +241,7 @@ private:
                 if (!m_q.empty()) {
                     au = std::move(m_q.front());
                     m_q.pop_front();
+                    m_qBytes -= au.data.size();
                     have = true;
                 }
             }
@@ -189,19 +250,25 @@ private:
                 if (idx >= 0) {
                     size_t cap = 0;
                     uint8_t *buf = AMediaCodec_getInputBuffer(m_codec, size_t(idx), &cap);
-                    const size_t n = std::min(cap, size_t(au.data.size()));
-                    if (buf)
+                    const size_t n = size_t(au.data.size());
+                    if (!buf || n > cap) {          // never queue a cut AU: hand the buffer back empty, wait for a keyframe
+                        qWarning("McDecoder: AU of %zu bytes > input buffer %zu", n, cap);
+                        AMediaCodec_queueInputBuffer(m_codec, size_t(idx), 0, 0, uint64_t(au.pts), 0);
+                        ++errors;
+                        dropToKeyframe();
+                    } else {
                         std::memcpy(buf, au.data.constData(), n);
-                    {
-                        std::lock_guard<std::mutex> l(m_seqLock);
-                        m_seqOf[au.pts] = au.seq;
-                        while (m_seqOf.size() > 64)
-                            m_seqOf.erase(m_seqOf.begin());
+                        {
+                            std::lock_guard<std::mutex> l(m_seqLock);
+                            m_seqOf[au.pts] = au.seq;
+                            while (m_seqOf.size() > 64)
+                                m_seqOf.erase(m_seqOf.begin());
+                        }
+                        AMediaCodec_queueInputBuffer(m_codec, size_t(idx), 0, n, uint64_t(au.pts), 0);
                     }
-                    AMediaCodec_queueInputBuffer(m_codec, size_t(idx), 0, n, uint64_t(au.pts), 0);
                 } else {
                     ++errors;                       // no input buffer within 50 ms: drop this AU, wait for a keyframe
-                    m_needKey = true;
+                    dropToKeyframe();
                 }
             }
             AMediaCodecBufferInfo info;
@@ -209,7 +276,9 @@ private:
                 const ssize_t o = AMediaCodec_dequeueOutputBuffer(m_codec, &info, 0);
                 if (o >= 0)
                     AMediaCodec_releaseOutputBuffer(m_codec, size_t(o), info.size > 0);   // render: the image reader gets it
-                else if (o == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED || o == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED)
+                else if (o == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED)
+                    noteOutputFormat();
+                else if (o == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED)
                     continue;
                 else
                     break;
@@ -285,6 +354,9 @@ private:
 
     const char *m_mime = "video/avc";
     bool m_hevc = false;
+    QSize m_size{1920, 1080};                            // what the reader and the codec are set up for (link thread)
+    std::atomic<int> m_outW{0}, m_outH{0};               // the codec's output size, from its output format
+    std::atomic<bool> m_resize{false};
     std::atomic<bool> m_needKey{true};
     std::atomic<bool> m_run{false};
     QByteArray m_vps, m_sps, m_pps;
@@ -294,6 +366,7 @@ private:
     std::mutex m_qlock;
     std::condition_variable m_qcv;
     std::deque<Au> m_q;
+    qsizetype m_qBytes = 0;
     std::mutex m_seqLock;
     std::map<qint64, quint32> m_seqOf;
 };

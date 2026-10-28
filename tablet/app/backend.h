@@ -150,6 +150,7 @@ private:
     QString m_linkState = QStringLiteral("offline");
     QString m_codec;
     QString m_decoderName;
+    QString m_decProblem;                                   // the decoder's last problem sentence, toasted once
     QSize m_videoSize, m_frameSize{1920, 1080};
     bool m_sourceSetupInitialized = false;
     bool m_wantConnected = false;
