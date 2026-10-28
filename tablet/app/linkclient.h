@@ -30,7 +30,8 @@ public:
     std::atomic<quint64> rxJson{0};
 
 public slots:
-    // target: host, port, token (paired before) or code (first time), fingerprint (pinned, may be empty), device, name
+    // target: host, port, token (paired before) or code (first time), fingerprint (pinned, may be empty), device, name,
+    // decode (optional: the largest picture per codec, platform::videoDecodeLimits)
     void open(const QVariantMap &target);
     void close();
     void send(const QVariantMap &msg);

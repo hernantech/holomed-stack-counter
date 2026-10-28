@@ -127,6 +127,9 @@ void LinkClient::onEncrypted()
     hello.insert(QStringLiteral("v"), kProto);
     hello.insert(QStringLiteral("device"), m_target.value(QStringLiteral("device")));
     hello.insert(QStringLiteral("name"), m_target.value(QStringLiteral("name")));
+    const QVariantMap decode = m_target.value(QStringLiteral("decode")).toMap();
+    if (!decode.isEmpty())                                   // the largest picture per codec (Android): a server may send less
+        hello.insert(QStringLiteral("decode"), decode);
     send(hello);
 }
 

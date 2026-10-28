@@ -2,6 +2,7 @@
 #pragma once
 
 #include <QString>
+#include <QVariantMap>
 
 namespace platform {
 
@@ -14,5 +15,8 @@ void backgroundKeepAlive(bool on, const QString &text);
 void keepAliveText(const QString &text);              // the Android notification's line (counts); no-op elsewhere
 // Android Back with nothing left to close: the app goes to the background as with Home (it stays connected). No-op elsewhere.
 void moveToBackground();
+// The largest picture this device's video decoders take, per codec, as {"hevc": [w, h], "h264": [w, h]}. Sent in the link's
+// hello so a server can send a smaller stream. Android only (MediaCodecList); empty elsewhere, which keeps the native stream.
+QVariantMap videoDecodeLimits();
 
 } // namespace platform

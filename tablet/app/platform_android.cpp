@@ -1,7 +1,12 @@
 #include "platform.h"
 
 #include <QCoreApplication>
+#include <QJniEnvironment>
 #include <QJniObject>
+#include <QSize>
+#include <QVariantList>
+
+#include <utility>
 
 namespace platform {
 
@@ -9,6 +14,52 @@ namespace {
 QString buildField(const char *name)
 {
     return QJniObject::getStaticObjectField<jstring>("android/os/Build", name).toString();
+}
+
+// The largest of a few stream sizes that some regular (not secure) decoder of `mime` takes, from MediaCodecList. The Idea Tab
+// Plus answers 2560x1440 for both codecs (its codec XML: max 2560x1440, 1080p at 60 fps).
+QSize largestDecodable(const QString &mime)
+{
+    static const QSize kSizes[] = {{3840, 2160}, {2560, 1440}, {1920, 1080}, {1280, 720}};
+    QJniEnvironment env;
+    const QJniObject list("android/media/MediaCodecList", "(I)V", jint(0));            // MediaCodecList.REGULAR_CODECS
+    const QJniObject infos = list.isValid() ? list.callObjectMethod("getCodecInfos", "()[Landroid/media/MediaCodecInfo;")
+                                            : QJniObject();
+    if (!infos.isValid())
+        return {};
+    const auto arr = infos.object<jobjectArray>();
+    QSize best;
+    for (jsize i = 0, n = env->GetArrayLength(arr); i < n; ++i) {
+        const QJniObject info = QJniObject::fromLocalRef(env->GetObjectArrayElement(arr, i));
+        if (!info.isValid() || info.callMethod<jboolean>("isEncoder", "()Z")
+            || info.callObjectMethod("getName", "()Ljava/lang/String;").toString().endsWith(QLatin1String(".secure")))
+            continue;
+        bool has = false;
+        const QJniObject types = info.callObjectMethod("getSupportedTypes", "()[Ljava/lang/String;");
+        if (types.isValid()) {
+            const auto tarr = types.object<jobjectArray>();
+            for (jsize k = 0, m = env->GetArrayLength(tarr); k < m && !has; ++k)
+                has = QJniObject::fromLocalRef(env->GetObjectArrayElement(tarr, k)).toString().compare(mime, Qt::CaseInsensitive) == 0;
+        }
+        if (!has)
+            continue;
+        const QJniObject caps = info.callObjectMethod("getCapabilitiesForType",
+                                                      "(Ljava/lang/String;)Landroid/media/MediaCodecInfo$CodecCapabilities;",
+                                                      QJniObject::fromString(mime).object<jstring>());
+        const QJniObject video = caps.isValid()
+            ? caps.callObjectMethod("getVideoCapabilities", "()Landroid/media/MediaCodecInfo$VideoCapabilities;") : QJniObject();
+        if (!video.isValid())
+            continue;
+        for (const QSize &s : kSizes) {
+            if (best.isValid() && qint64(s.width()) * s.height() <= qint64(best.width()) * best.height())
+                break;                                       // no bigger than what another decoder already takes
+            if (video.callMethod<jboolean>("isSizeSupported", "(II)Z", jint(s.width()), jint(s.height()))) {
+                best = s;
+                break;
+            }
+        }
+    }
+    return best;
 }
 } // namespace
 
@@ -58,6 +109,20 @@ void keepAliveText(const QString &text)
         QJniObject::callStaticMethod<void>("ai/galoislabs/holomed/tablet/KeepAliveService", "update", "(Ljava/lang/String;)V",
                                            QJniObject::fromString(text).object<jstring>());
     });
+}
+
+QVariantMap videoDecodeLimits()
+{
+    static const QVariantMap limits = [] {                  // the codec list does not change while the app runs
+        QVariantMap m;
+        for (const auto &[codec, mime] : {std::pair{"hevc", "video/hevc"}, std::pair{"h264", "video/avc"}}) {
+            const QSize s = largestDecodable(QLatin1String(mime));
+            if (s.isValid())
+                m.insert(QLatin1String(codec), QVariantList{s.width(), s.height()});
+        }
+        return m;
+    }();
+    return limits;
 }
 
 void moveToBackground()

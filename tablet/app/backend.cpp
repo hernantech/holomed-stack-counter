@@ -451,6 +451,8 @@ void Backend::connectServer(const QString &host, int port, const QString &code)
     }
     QVariantMap target{{QStringLiteral("host"), host}, {QStringLiteral("port"), port}, {QStringLiteral("device"), platform::deviceModel()},
                        {QStringLiteral("name"), platform::deviceName()}};
+    if (const QVariantMap decode = platform::videoDecodeLimits(); !decode.isEmpty())
+        target.insert(QStringLiteral("decode"), decode);
     if (!token.isEmpty()) {
         target.insert(QStringLiteral("token"), token);
         target.insert(QStringLiteral("fingerprint"), pin);
@@ -535,6 +537,15 @@ void Backend::onMessage(const QJsonObject &m)
         m_videoSize = QSize(v.value(QStringLiteral("w")).toInt(), v.value(QStringLiteral("h")).toInt());
         m_frameSize = QSize(fr.value(QStringLiteral("w")).toInt(1920), fr.value(QStringLiteral("h")).toInt(1080));
         m_decoderName = m_dec->name();                        // opened for this stream on the link thread before this message
+        // A stream bigger than this tablet decodes: a server without the smaller-stream option sent the native one anyway.
+        const QVariantList lim = platform::videoDecodeLimits().value(m_codec).toList();
+        if (lim.size() == 2 && !m_videoSize.isEmpty()) {
+            const int W = lim[0].toInt(), H = lim[1].toInt(), w = m_videoSize.width(), h = m_videoSize.height();
+            if (!((w <= W && h <= H) || (w <= H && h <= W)))
+                toast(QStringLiteral("This tablet decodes %1 up to %2×%3; the server sends %4×%5 and has no smaller stream for it")
+                          .arg(m_codec == QLatin1String("hevc") ? QStringLiteral("HEVC") : QStringLiteral("H.264"))
+                          .arg(W).arg(H).arg(w).arg(h), vm::BAD);
+        }
         setUi(QStringLiteral("serverName"), m.value(QStringLiteral("server")).toString());
         if (m_video) {
             m_video->setColor(v.value(QStringLiteral("matrix")).toString(), v.value(QStringLiteral("range")).toString());

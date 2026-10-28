@@ -18,5 +18,6 @@ void keepScreenOn(bool) {}
 void backgroundKeepAlive(bool, const QString &) {}
 void keepAliveText(const QString &) {}
 void moveToBackground() {}
+QVariantMap videoDecodeLimits() { return {}; }
 
 } // namespace platform

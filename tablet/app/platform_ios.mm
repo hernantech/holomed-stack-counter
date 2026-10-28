@@ -102,5 +102,6 @@ void backgroundKeepAlive(bool on, const QString &)
 void keepAliveText(const QString &) {}
 
 void moveToBackground() {}                           // no Back on iPadOS
+QVariantMap videoDecodeLimits() { return {}; }       // the iPads in use decode the cameras' 4K HEVC
 
 } // namespace platform
