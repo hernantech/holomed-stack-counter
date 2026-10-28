@@ -1,10 +1,13 @@
 """Bounded worker framing and validation; intentionally standard-library only."""
 import copy
+import errno
 import json
 import math
 import os
+import socket
 import stat
 import struct
+import time
 import uuid
 
 MAX_JSON = 4 * 1024 * 1024
@@ -44,10 +47,30 @@ def _object(data):
 
 def _read(sock, size):
     data = bytearray()
+    deadline = None
     while len(data) < size:
-        part = sock.recv(size-len(data))
+        started = time.monotonic()
+        if deadline is not None and started >= deadline:
+            raise socket.timeout('worker frame read timed out')
+        try:
+            part = sock.recv(size-len(data))
+        except BlockingIOError as exc:
+            # A concurrent TLS writer can leave recv temporarily unable to read.
+            # Preserve partial framing; retry only would-block, never real errors.
+            if exc.errno not in (errno.EAGAIN, errno.EWOULDBLOCK): raise
+            timeout = sock.gettimeout()
+            if timeout == 0: raise  # Preserve explicitly nonblocking semantics.
+            if deadline is None and timeout is not None: deadline = started + timeout
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                raise socket.timeout('worker frame read timed out') from exc
+            # Do not change the socket timeout: the writer shares this socket.
+            # A short pause also bounds retry CPU when TLS keeps returning EAGAIN.
+            time.sleep(.01 if remaining is None else min(.01, remaining))
+            continue
         if not part: raise ConnectionError('truncated worker frame')
         data.extend(part)
+        deadline = None  # As with recv, successful progress starts a fresh wait.
     return bytes(data)
 
 
