@@ -88,7 +88,8 @@ class _Connection:
                     else: item = ('json', dict(type='ping'))
                 if item[0] == 'json': P.send_message(self.sock, item[1])
                 else: P.send_video(self.sock, *item[1])
-        except (OSError, ValueError, ConnectionError):
+        except (OSError, ValueError, ConnectionError) as exc:
+            print(f'edge worker write failed: {type(exc).__name__}', flush=True)
             self.close()
 
 
@@ -190,7 +191,10 @@ class WorkerServer:
                 else:
                     gop.append((meta, au)); self.gop_sizes[feed] += len(au)
             c = self.conn
-            if c and not c.publish(meta, au): c.close()
+            if c and not c.publish(meta, au):
+                if not c.closed:
+                    print('edge worker disconnected: video queue overflow', flush=True)
+                c.close()
 
     def _commands(self):
         while not self.stop_event.is_set():
@@ -284,7 +288,8 @@ class WorkerServer:
                 elif typ == 'ping':
                     if not conn.control_message(dict(type='pong')): raise ValueError('control overflow')
                 elif typ != 'pong': raise ValueError('unexpected worker message')
-        except (OSError, ValueError, ConnectionError):
+        except (OSError, ValueError, ConnectionError) as exc:
+            print(f'edge worker read failed: {type(exc).__name__}', flush=True)
             if conn is None:
                 try: P.send_message(sock, dict(type='error', error='worker authentication rejected'))
                 except (OSError, ValueError): pass

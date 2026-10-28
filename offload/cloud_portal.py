@@ -82,6 +82,7 @@ class FeedView:
                 power=copy.deepcopy(self.worker.get('power') or dict(state=settings['power'])),
                 toggles=dict(copy.deepcopy(self.worker.get('toggles') or dict(counter=settings['counter'],masks=settings['masks'])),
                              **copy.deepcopy(roster.get('toggles') or {})),
+                desired=copy.deepcopy(settings),
                 inference_enabled=self.stream.get('inference_enabled',True),result=copy.deepcopy(self.labels),portal=portal,
                 recording=copy.deepcopy(roster.get('recording') or dict(on=False)),last_snapshot=roster.get('last_snapshot'))
 
