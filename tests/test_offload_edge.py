@@ -188,6 +188,51 @@ class EdgeTests(unittest.TestCase):
         self.assertGreater(current['config_epoch'], old['config_epoch'])
         self.assertTrue(self.edge.on_result(current))
 
+    def sam31_state(self):
+        descriptor = self.edge.descriptor()
+        self.edge.on_worker_state(dict(
+            stream_id=descriptor['stream_id'], session_id=descriptor['session_id'],
+            config_epoch=descriptor['config_epoch'], ready=True,
+            models={'mask': {'selected': 'sam31', 'active': 'sam31', 'prompt_supported': True,
+                             'prompt': self.edge.settings['sam3_prompt']}}))
+
+    def test_tablet_prompt_command_flushes_old_results(self):
+        self.edge.settings['mask_model'] = 'sam31'
+        self.sam31_state()
+        old = self.publish()
+        self.assertTrue(self.edge.on_result(old))
+        link = TL.TabletLink.__new__(TL.TabletLink)
+        link.pl = self.edge
+        response = link.command(None, dict(id=4, op='sam3_prompt', args={'text': '  forceps  '}))
+        self.assertTrue(response['ok'], response)
+        self.assertEqual(self.edge.settings['sam3_prompt'], 'forceps')
+        self.assertEqual(self.edge.config_epoch, old['config_epoch'] + 1)
+        self.assertIsNone(self.edge.state()['result'])
+        self.assertFalse(self.edge.on_result(old))
+        self.assertEqual(self.worker.streams[-1]['settings']['sam3_prompt'], 'forceps')
+        self.sam31_state()
+        self.assertEqual(self.edge.state()['models']['mask']['prompt'], 'forceps')
+        before = self.edge.config_epoch
+        self.edge.set_sam3_prompt(' forceps ')
+        self.assertEqual(self.edge.config_epoch, before)
+        self.assertTrue(self.edge.on_result(self.publish(2)))
+
+    def test_prompt_invalid_or_unsupported_does_not_change_settings(self):
+        before = self.edge.config_epoch
+        with self.assertRaises(ValueError): self.edge.set_sam3_prompt('forceps')
+        self.edge.settings['mask_model'] = 'sam31'
+        with self.assertRaises(ValueError): self.edge.set_sam3_prompt('forceps')
+        self.sam31_state()
+        for value in ('', ' ', None, 1, 'x' * 257):
+            with self.assertRaises(ValueError): self.edge.set_sam3_prompt(value)
+        self.assertEqual(self.edge.config_epoch, before)
+        self.assertEqual(self.edge.settings['sam3_prompt'], 'surgical instrument')
+        link = TL.TabletLink.__new__(TL.TabletLink)
+        link.pl = object()
+        reply = link.command(None, dict(id=4, op='sam3_prompt', args={'text': 'forceps'}))
+        self.assertFalse(reply['ok'])
+        self.assertIn('does not support', reply['error'])
+
     def test_restart_rotates_session_and_clears_labels(self):
         old = self.publish()
         self.edge.on_result(old)

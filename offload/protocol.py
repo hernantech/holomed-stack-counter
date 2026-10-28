@@ -128,6 +128,13 @@ def validate_meta(meta):
     return meta
 
 
+def validate_sam3_prompt(text):
+    """Normalize the bounded text prompt shared by commands and stream settings."""
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 256:
+        raise ValueError('sam3_prompt must be nonempty text of at most 256 characters')
+    return text.strip()
+
+
 def validate_stream(stream):
     _identity(stream)
     if type(stream.get('v')) is not int or stream['v'] != 1: raise ValueError('invalid version')
@@ -153,7 +160,10 @@ def validate_stream(stream):
         raise ValueError('invalid inference_enabled')
     if 'forwarding' in stream and not isinstance(stream['forwarding'], dict): raise ValueError('invalid forwarding')
     _json(stream, MAX_JSON)
-    return copy.deepcopy(stream)
+    checked = copy.deepcopy(stream)
+    if 'sam3_prompt' in s:
+        checked['settings']['sam3_prompt'] = validate_sam3_prompt(s['sam3_prompt'])
+    return checked
 
 
 def _finite_number(value):
@@ -239,7 +249,7 @@ def validate_streams(streams):
     return result
 
 
-COMMAND_OPS = frozenset(('portal', 'configure_source', 'power', 'toggle', 'counter', 'mask_model', 'device', 'record',
+COMMAND_OPS = frozenset(('portal', 'configure_source', 'power', 'toggle', 'counter', 'mask_model', 'sam3_prompt', 'device', 'record',
                          'record_config', 'snapshot', 'video', 'state'))
 
 
@@ -253,4 +263,7 @@ def validate_command(message):
     if not isinstance(message.get('op'), str) or message['op'] not in COMMAND_OPS: raise ValueError('unsupported command')
     if not isinstance(message.get('args'), dict): raise ValueError('invalid command args')
     _json(message, MAX_METADATA)
-    return copy.deepcopy(message)
+    checked = copy.deepcopy(message)
+    if checked['op'] == 'sam3_prompt':
+        checked['args']['text'] = validate_sam3_prompt(checked['args'].get('text'))
+    return checked

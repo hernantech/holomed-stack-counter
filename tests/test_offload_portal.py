@@ -82,6 +82,20 @@ class PortalTests(unittest.TestCase):
             for key in ('session_id', 'config_epoch'): self.assertEqual(meta[key], descriptor[key])
             self.assertIn(b'native' if descriptor['forwarding']['profile'] == 'native' else b'reduced', au)
 
+    def test_prompt_command_targets_only_selected_feed(self):
+        feed_id = next(fid for fid, feed in self.portal.gateways.items() if feed.src is not None)
+        feed = self.portal.gateways[feed_id]
+        feed.settings['mask_model'] = 'sam31'
+        feed.cloud = {'models': {'mask': {'prompt_supported': True}}}
+        before = feed.config_epoch
+        reply = self.portal.command(feed_id, 'sam3_prompt', {'text': '  scissors  '})
+        self.assertTrue(reply['pending'])
+        self.assertEqual(feed.config_epoch, before + 1)
+        self.assertEqual(feed.settings['sam3_prompt'], 'scissors')
+        for fid, other in self.portal.gateways.items():
+            if fid != feed_id:
+                self.assertEqual(other.settings['sam3_prompt'], 'surgical instrument')
+
     def test_inactive_source_setup_persists_without_changing_policy_or_focus(self):
         before = copy.deepcopy(self.worker.streams)
         policy = copy.deepcopy(self.portal.policy)

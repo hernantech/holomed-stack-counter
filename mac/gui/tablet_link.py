@@ -916,6 +916,10 @@ class TabletLink:
                 pl.set_counter(str(a.get('id')))
             elif op == 'mask_model':
                 pl.set_mask_model(str(a.get('id')))
+            elif op == 'sam3_prompt':
+                if not hasattr(pl, 'set_sam3_prompt'):
+                    raise ValueError('server does not support SAM 3.1 prompts')
+                pl.set_sam3_prompt(a.get('text'))
             elif op == 'device':                         # the counter's device: cpu | metal (main 62ba2c4)
                 pl.set_device(str(a.get('id')))
             elif op == 'record':

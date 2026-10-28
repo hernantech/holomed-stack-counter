@@ -385,6 +385,15 @@ Item {
                                 Heading { text: "Mask model" }
                                 Select { objectName: "selMask"; model: backend.maskOptions; Layout.fillWidth: true }
                                 Text { text: backend.ui.maskNote; color: backend.ui.maskNoteTint; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                ColumnLayout {
+                                    visible: backend.ui.sam3PromptVisible
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Heading { text: "SAM 3.1 text prompt" }
+                                    Field { objectName: "sam3Prompt"; placeholderText: "surgical instrument"; maximumLength: 256; Layout.fillWidth: true; inputMethodHints: Qt.ImhNoAutoUppercase }
+                                    Btn { objectName: "applySam3Prompt"; text: "Apply prompt" }
+                                    Text { text: backend.ui.sam3PromptNote; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                }
                                 Item { Layout.preferredHeight: 6 }
                                 Heading { text: "Counter" }
                                 Select { objectName: "selCounter"; model: backend.counterOptions; Layout.fillWidth: true }

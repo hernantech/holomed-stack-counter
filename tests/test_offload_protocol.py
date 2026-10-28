@@ -50,6 +50,21 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError): P.validate_stream(dict(stream(), fps=True))
         with self.assertRaises(ValueError): P.validate_stream(dict(stream(), settings={}))
 
+    def test_sam3_prompt_validation_and_legacy_stream(self):
+        self.assertNotIn('sam3_prompt', P.validate_stream(stream())['settings'])
+        descriptor = stream()
+        descriptor['settings']['sam3_prompt'] = '  surgical forceps  '
+        self.assertEqual(P.validate_stream(descriptor)['settings']['sam3_prompt'], 'surgical forceps')
+        self.assertEqual(descriptor['settings']['sam3_prompt'], '  surgical forceps  ')
+        cmd = dict(id=7, feed_id='ptz5x', op='sam3_prompt', args={'text': '  forceps  '})
+        self.assertEqual(P.validate_command(cmd)['args']['text'], 'forceps')
+        self.assertEqual(cmd['args']['text'], '  forceps  ')
+        self.assertEqual(P.validate_sam3_prompt('x' * 256), 'x' * 256)
+        for invalid in (None, 12, [], '', '   ', 'x' * 257):
+            descriptor['settings']['sam3_prompt'] = invalid
+            with self.assertRaises(ValueError): P.validate_stream(descriptor)
+            with self.assertRaises(ValueError): P.validate_command(dict(cmd, args={'text': invalid}))
+
     def test_token_permissions_and_length(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, 'token')

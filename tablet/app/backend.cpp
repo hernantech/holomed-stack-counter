@@ -81,6 +81,8 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("maskNoteTint"), QString::fromLatin1(vm::FAINT));
     m_ui->insert(QStringLiteral("deviceNoteTint"), QString::fromLatin1(vm::FAINT));
     m_ui->insert(QStringLiteral("modelsVisible"), false);
+    m_ui->insert(QStringLiteral("sam3PromptVisible"), false);
+    m_ui->insert(QStringLiteral("sam3PromptNote"), QString());
     m_ui->insert(QStringLiteral("portalVisible"), false);
     m_ui->insert(QStringLiteral("legacyCameraVisible"), true);
     m_ui->insert(QStringLiteral("portalStatus"), QString());
@@ -367,6 +369,16 @@ void Backend::bind(QObject *root)
         if (QObject *o = m_controls.value(QString::fromLatin1(name)))
             QObject::connect(o, SIGNAL(activated(int)), new IntRelay([this, k](int i) { pickModel(k, i); }, this), SLOT(fire(int)));
     }
+    on("applySam3Prompt", SIGNAL(clicked()), [this] {
+        if (!m_ui->value(QStringLiteral("sam3PromptVisible")).toBool())
+            return;
+        const QString prompt = text("sam3Prompt");
+        if (prompt.isEmpty() || prompt.toUcs4().size() > 256) {
+            toast(QStringLiteral("Enter a prompt of 1–256 characters"), vm::WARN);
+            return;
+        }
+        command(QStringLiteral("sam3_prompt"), {{QStringLiteral("text"), prompt}});
+    });
     if (QObject *o = m_controls.value(QStringLiteral("tabs"))) {        // the tab shown last time
         o->setProperty("currentIndex", m_settings.value(QStringLiteral("ui/tab"), 0).toInt());
         QObject::connect(o, SIGNAL(currentIndexChanged()), new Relay([this, o] {
@@ -553,6 +565,8 @@ void Backend::onMessage(const QJsonObject &m)
 
 void Backend::applyState(const QJsonObject &st)
 {
+    const QJsonObject previousMask = m_state.value(QStringLiteral("models")).toObject().value(QStringLiteral("mask")).toObject();
+    const bool changedFeed = m_state.value(QStringLiteral("feed_id")) != st.value(QStringLiteral("feed_id"));
     m_state = st;
     const QVariantMap c = vm::chrome(st);
     for (auto it = c.cbegin(); it != c.cend(); ++it)
@@ -576,6 +590,20 @@ void Backend::applyState(const QJsonObject &st)
     for (auto it = mn.cbegin(); it != mn.cend(); ++it)
         setUi(it.key(), it.value());
     setUi(QStringLiteral("modelsVisible"), m_maskOpts->count() > 0);
+    const QJsonObject mask = st.value(QStringLiteral("models")).toObject().value(QStringLiteral("mask")).toObject();
+    const bool promptVisible = mask.value(QStringLiteral("selected")).toString() == QLatin1String("sam31")
+                               && mask.value(QStringLiteral("prompt_supported")).toBool();
+    const QString appliedPrompt = mask.value(QStringLiteral("prompt")).toString();
+    const QString desiredPrompt = st.value(QStringLiteral("desired")).toObject().value(QStringLiteral("sam3_prompt")).toString(appliedPrompt);
+    setUi(QStringLiteral("sam3PromptVisible"), promptVisible);
+    setUi(QStringLiteral("sam3PromptNote"), appliedPrompt.isEmpty() ? QStringLiteral("Waiting for applied prompt") :
+          (desiredPrompt != appliedPrompt ? QStringLiteral("Applying: %1 · Applied: %2").arg(desiredPrompt, appliedPrompt) :
+                                           QStringLiteral("Applied: %1").arg(appliedPrompt)));
+    if (QObject *field = m_controls.value(QStringLiteral("sam3Prompt"))) {
+        if (promptVisible && (changedFeed || !previousMask.value(QStringLiteral("prompt_supported")).toBool()
+            || (!field->property("activeFocus").toBool() && previousMask.value(QStringLiteral("prompt")).toString() != appliedPrompt)))
+            field->setProperty("text", desiredPrompt);
+    }
     const QVariantMap w = vm::widgetState(st);
     for (auto it = w.cbegin(); it != w.cend(); ++it) {
         QObject *o = m_controls.value(it.key());

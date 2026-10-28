@@ -188,7 +188,8 @@ class EdgeGateway:
         self.src, self.src_kind, self.fanout = None, 'none', None
         self.session_id, self.config_epoch = str(uuid.uuid4()), 0
         self.settings = dict(power='running', mask_model='seg7_432', counter_heads='pool_v1', counter=True,
-                             masks=True, min_rings=4, n=9, count_period=0.0, mask_period=2.0, device='cuda')
+                             masks=True, min_rings=4, n=9, count_period=0.0, mask_period=2.0, device='cuda',
+                             sam3_prompt='surgical instrument')
         self.display = dict(overlay=True, instances=True, boxes=False, points=False, heat=False, minp=.5)
         self.provenance = collections.OrderedDict()
         self.last_seq, self.result, self.result_time = -1, None, 0
@@ -389,6 +390,16 @@ class EdgeGateway:
             if mid not in self._model_ids('mask'):
                 raise ValueError('unknown or unavailable cloud mask model')
             self._configure(mask_model=mid)
+
+    def set_sam3_prompt(self, text):
+        from offload.protocol import validate_sam3_prompt
+        prompt = validate_sam3_prompt(text)
+        with self.lock:
+            if self.settings['mask_model'] != 'sam31':
+                raise ValueError('select SAM 3.1 before setting its prompt')
+            if not self.cloud.get('models', {}).get('mask', {}).get('prompt_supported'):
+                raise ValueError('cloud worker does not support SAM 3.1 prompts')
+            self._configure(sam3_prompt=prompt)
 
     def set_counter(self, cid):
         with self.lock:

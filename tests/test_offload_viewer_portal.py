@@ -94,6 +94,14 @@ class RouterTests(unittest.TestCase):
         self.assertFalse(self.link.command(a, {'op': 'source', 'args': {'kind': 'unknown'}})['ok'])
         self.assertNotIn('code', self.link.status(public=True))
 
+    def test_prompt_command_follows_viewer_focus(self):
+        a, b = self.clients
+        self.link.command(a, {'op': 'source', 'args': {'kind': 'ptz20x'}})
+        reply = self.link.command(a, {'id': 8, 'op': 'sam3_prompt', 'args': {'text': 'forceps'}})
+        self.assertTrue(reply['ok'])
+        self.assertEqual(self.controller.calls[-1], ('ptz20x', 'sam3_prompt', {'text': 'forceps'}))
+        self.assertEqual(self.link._state(b)['feed_id'], 'ptz5x')
+
     def test_replay_snapshot_cannot_cross_focus_change(self):
         a = self.clients[0]
         entered, release = threading.Event(), threading.Event()

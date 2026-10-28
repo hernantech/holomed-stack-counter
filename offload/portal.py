@@ -518,6 +518,7 @@ class PortalController:
         if op == 'power': feed.set_power(args.get('state'))
         elif op == 'toggle': feed.toggle(**args)
         elif op == 'mask_model': feed.set_mask_model(args.get('id'))
+        elif op == 'sam3_prompt': feed.set_sam3_prompt(args.get('text'))
         elif op == 'counter': feed.set_counter(args.get('id'))
         elif op == 'device': feed.set_device(args.get('id'))
         elif op == 'record':
