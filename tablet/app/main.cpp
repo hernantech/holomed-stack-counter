@@ -84,6 +84,12 @@ int main(int argc, char **argv)
     if (engine.rootObjects().isEmpty())
         return 1;
     backend.bind(engine.rootObjects().first());
+#ifdef Q_OS_ANDROID
+    // The iPad hides the status bar. On Android 15+ an app targeting API 35 draws under the system bars, so the header and
+    // footer would sit beneath them. Full screen hides the bars (a swipe brings them back) and gives a 16:10 tablet its height.
+    if (auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first()))
+        win->showFullScreen();
+#endif
     backend.start(host, port, p.value(oCode));          // --connect, else back to the last server if it was connected
     if (p.isSet(oGrab)) {                                // a screenshot of the real window, for tests on a device
         auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
