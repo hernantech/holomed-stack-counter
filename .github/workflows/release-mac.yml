@@ -45,10 +45,28 @@ jobs:
           restore-keys: |
             mac-app-${{ runner.arch }}-
 
+      - name: Install native viewer Qt SDK
+        id: native-qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.11.0'
+          host: mac
+          target: desktop
+          arch: clang_64
+          modules: qtshadertools
+          cache: true
+          set-env: false  # Keep native Qt out of the independently pinned PySide runtime.
+
+      - name: Ensure CMake and Ninja are available
+        run: |
+          command -v cmake >/dev/null || brew install cmake
+          command -v ninja >/dev/null || brew install ninja
+
       - name: Build HolomedStackCounter.app
         id: build
         env:
           VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
+          QT_MACOS: ${{ steps.native-qt.outputs.qt-root-dir }}
         run: mac/packaging/build_app.sh
 
       - name: Smoke test (offscreen, no weights, no camera)
