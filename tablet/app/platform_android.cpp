@@ -14,6 +14,19 @@ QString buildField(const char *name)
 
 QString deviceName()
 {
+    // The name the owner gave the tablet (Settings > About > Device name), like the iPad's; else maker and model.
+    QJniObject ctx = QNativeInterface::QAndroidApplication::context();
+    if (ctx.isValid()) {
+        QJniObject resolver = ctx.callObjectMethod("getContentResolver", "()Landroid/content/ContentResolver;");
+        if (resolver.isValid()) {
+            const QString name = QJniObject::callStaticObjectMethod(
+                "android/provider/Settings$Global", "getString",
+                "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;", resolver.object(),
+                QJniObject::fromString(QStringLiteral("device_name")).object<jstring>()).toString().trimmed();
+            if (!name.isEmpty())
+                return name;
+        }
+    }
     const QString maker = buildField("MANUFACTURER"), model = buildField("MODEL");
     return model.startsWith(maker, Qt::CaseInsensitive) ? model : maker + QLatin1Char(' ') + model;
 }
