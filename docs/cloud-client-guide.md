@@ -125,8 +125,8 @@ device consumes the current code, which then rotates for the next device.
    **PTZ 5x**. Select PTZ 5x as **View feed**, then choose **Run**. Selecting an
    inference feed does not override its separate Run / Pause / Off control.
 5. Confirm video plus fresh masks/counts and a connected, ready CUDA runtime.
-   The last deployment check restored power to **Off**; a running container
-   alone does not mean models are currently processing frames.
+   Check the client's Run / Pause / Off state; a running container alone does
+   not mean models are currently processing frames.
 
 **View feed** affects only this client's view. Forwarding mode, quality, model
 and inference controls change the shared site configuration. **Priority +
@@ -135,6 +135,36 @@ feed; **All feeds** initially enables inference on all three. The inference set
 can then be adjusted independently within the forwarded feeds. Configure
 RealSense first: currently only the two PTZ feeds are configured, and the three-
 feed modes require all their sources. See [RealSense setup](client-source-setup.md).
+
+## SAM 3.1 selection
+
+With the optional SAM image deployed on the H100, choose **SAM3.1 (text prompt,
+cloud CUDA)** under **Mask model**. Rebuilt Mac and iPad clients show a
+**SAM 3.1 text prompt** field underneath. Enter a description such as
+`surgical instrument` or `surgical forceps`, then choose **Apply prompt**. The
+applied value is shown below the field. Model loading can take about a minute;
+watch runtime readiness before expecting masks. Each selected inference feed
+has its own model and prompt, shared by clients controlling that feed.
+
+An older client can select the server-advertised SAM model and use the default
+`surgical instrument` prompt. Rebuild to edit prompts:
+
+```sh
+git pull --ff-only
+mac/packaging/build_app.sh       # Mac bundle
+# or
+tablet/build_ios.sh --install   # iPad, from the development Mac
+```
+
+This uses the SAM 3.1 multiplex model's detector on independent frames. It does
+not expose temporal SAM tracking or point/box prompts. Masks are generic
+`instrument` instances, so one class color is expected. It does not classify
+them into the seven instrument families. Existing counting is a separate
+downstream control, and its accuracy with these masks has not been qualified.
+SAM reads the original decoded pixels, including 4K when forwarded, and performs
+its own model resize. Returned masks and boxes use the existing 1080p overlay
+grid. Lower-resolution uplink profiles reduce the input pixels available to SAM.
+See [SAM image and checkpoint installation](../deploy/cloud/SAM31.md).
 
 ## Integrating another client
 
@@ -155,7 +185,15 @@ Initial authentication and example controls are JSON frames:
 {"t":"cmd","id":"view-1","op":"source","args":{"kind":"ptz5x"}}
 {"t":"cmd","id":"policy-1","op":"portal","args":{"mode":"single","priority_feed":"ptz5x","primary_profile":"native","inference_feeds":["ptz5x"]}}
 {"t":"cmd","id":"run-1","op":"power","args":{"state":"running"}}
+{"t":"cmd","id":"model-1","op":"mask_model","args":{"id":"sam31"}}
+{"t":"cmd","id":"prompt-1","op":"sam3_prompt","args":{"text":"surgical forceps"}}
 ```
+
+Send the prompt command after the model state advertises
+`models.mask.prompt_supported: true`. Prompt text is trimmed, nonempty, and at
+most 256 characters. Applying it advances the configuration epoch; results from
+the previous prompt are rejected. `models.mask.prompt` reports the applied
+prompt and `desired.sam3_prompt` reports the requested value.
 
 Use `pair` only for enrollment; persist its returned token and trusted certificate
 fingerprint, then use `hello` on subsequent connections. Receive `welcome`,
