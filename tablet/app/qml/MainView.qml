@@ -364,7 +364,7 @@ Item {
                                 Text { text: backend.ui.linkText; color: Theme.muted; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
                             }
                             Text { text: backend.ui.pairedNote; visible: backend.ui.pairedNote; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                            Text { text: backend.ui.fingerprint; visible: backend.ui.fingerprint; color: Theme.faint; font.pixelSize: 12; font.family: "Menlo"; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+                            Text { text: backend.ui.fingerprint; visible: backend.ui.fingerprint; color: Theme.faint; font.pixelSize: 12; font.family: backend.ui.monoFamily; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
                         }
                     }
 

@@ -10,6 +10,7 @@
 
 #include <QDateTime>
 #include <QEvent>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QKeyEvent>
@@ -116,6 +117,11 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("zoomText"), QStringLiteral("1×"));
     for (const char *k : {"ovX", "ovY", "ovW", "ovH"})
         m_ui->insert(QLatin1String(k), 0.0);
+#ifdef Q_OS_DARWIN
+    m_ui->insert(QStringLiteral("monoFamily"), QStringLiteral("Menlo"));          // as before on the Mac and the iPad
+#else
+    m_ui->insert(QStringLiteral("monoFamily"), QFontDatabase::systemFont(QFontDatabase::FixedFont).family());
+#endif
 
     m_dec = createVideoDecoder();
     m_decoderName = m_dec->name();
