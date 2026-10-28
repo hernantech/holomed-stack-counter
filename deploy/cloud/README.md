@@ -42,6 +42,9 @@ Top-level model dependencies and build tools have exact version pins; apt packag
 still follow their repositories. For release reproducibility, retain the built image digest and resolved `pip freeze`
 alongside the source commit. This repository does not assert that an image has been published or GPU-validated.
 
+For the separately installed SAM3.1 backend, see [the optional SAM3.1 image and checkpoint recipe](SAM31.md).
+It derives from the existing image, verifies all added wheel hashes, and preserves the validated base dependencies.
+
 ## Host prerequisites
 
 Provision Docker Engine with Compose v2, an NVIDIA driver qualified for the selected GPU and CUDA 12.8 (R580 is the

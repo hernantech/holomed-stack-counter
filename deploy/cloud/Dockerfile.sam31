@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1
+# Optional extension; keep the existing cloud image available for rollback.
+# Supply an immutable, locally available image ID or registry digest as CLOUD_BASE.
+ARG CLOUD_BASE
+FROM ${CLOUD_BASE} AS sam31-deps
+USER root
+COPY deploy/cloud/requirements-sam31.txt deploy/cloud/verify_sam31.py /tmp/sam31/
+# The named context contains only the six pre-fetched wheels. No AWS/HF credentials
+# or signed download URLs enter the image, build arguments, or build history.
+RUN --mount=type=bind,from=sam31_wheels,target=/tmp/sam31-wheels,ro \
+    python /tmp/sam31/verify_sam31.py --write-baseline /tmp/sam31/base.json \
+    && python -m pip install --no-cache-dir --no-index --no-deps --require-hashes \
+       --find-links=/tmp/sam31-wheels -r /tmp/sam31/requirements-sam31.txt \
+    && python /tmp/sam31/verify_sam31.py --baseline /tmp/sam31/base.json \
+    && python -m pip freeze > /tmp/sam31/resolved-requirements.txt
+USER holomed:holomed
+
+FROM sam31-deps AS runtime
+WORKDIR /opt/holomed
+# Refresh application code from this checkout after its feature branches are merged.
+COPY offload offload
+COPY mac mac
+COPY colsr colsr
+COPY quinn_quentin_pool_v1 quinn_quentin_pool_v1
+COPY top_model_serving/registry.json top_model_serving/registry.json
+COPY tools tools
+COPY models.json models-bundle.json ./
+COPY deploy/cloud deploy/cloud

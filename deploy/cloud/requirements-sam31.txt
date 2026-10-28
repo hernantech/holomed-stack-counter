@@ -1,0 +1,9 @@
+# Install offline with --no-deps --require-hashes. These are additions only.
+# S3 package mirror: rfdetr_runs/segcls/weights/sam3_1/pkg/ (see SAM31.md).
+sam3==0.1.0+git7f473cf.hm2 --hash=sha256:7f85ea8a1d8d81d7fd35d87e2dc05a2e4028fdab5b2150f660a940efd4481e49
+ftfy==6.1.1 --hash=sha256:0ffd33fce16b54cccaec78d6ec73d95ad370e5df5a25255c8966a6147bd667ca
+iopath==0.1.10 --hash=sha256:fb0a8d68256f5c5e1ea2d8460d8f8aea28427ca7e3bd52746a314d6867918550
+portalocker==4.4.1 --hash=sha256:4a184e8fb1adb37e078ca1804f1b7c0d8e73d81136790b1ad695ae8f1c8be291
+wcwidth==0.9.3 --hash=sha256:9ab8bfee107e08de09e15f9f6afb9fe0f64c8d64fd296d0d8557bafe71ea3f93
+# Upstream SAM uses einops without declaring it as a core dependency.
+einops==0.8.1 --hash=sha256:919387eb55330f5757c6bea9165c5ff5cfe63a642682ea788a6d472576d81737
