@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import QtQuick.Shapes
 
 // A drop-down list. C++ sets `currentIndex` and listens for `activated`. Rows come from a model with the roles optLabel,
 // optOk (can be picked), optTint (label colour), optNote and optNoteVisible (a small second line), optActive (the running one).
@@ -20,13 +21,20 @@ ComboBox {
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
     }
-    indicator: Text {
+    indicator: Shape {                      // drawn, not a "▾" glyph: Android's fonts have none (an empty box)
         anchors.verticalCenter: parent.verticalCenter
         anchors.right: parent.right
-        anchors.rightMargin: 12
-        text: "▾"
-        color: Theme.muted
-        font.pixelSize: 13
+        anchors.rightMargin: 14
+        width: 9
+        height: 5
+        ShapePath {
+            strokeColor: "transparent"
+            fillColor: Theme.muted
+            startX: 0; startY: 0
+            PathLine { x: 9; y: 0 }
+            PathLine { x: 4.5; y: 5 }
+            PathLine { x: 0; y: 0 }
+        }
     }
     background: Rectangle {
         id: bg
