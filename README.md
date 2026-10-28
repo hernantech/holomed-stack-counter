@@ -2,6 +2,10 @@
 
 **[Download the Mac app — v0.3.0](https://github.com/hernantech/holomed-stack-counter/releases/download/v0.3.0/HolomedStackCounter-0.3.0-macos-arm64.zip)** · [Release notes and installation](https://github.com/hernantech/holomed-stack-counter/releases/tag/v0.3.0)
 
+For Jetson video with H100 inference, see the [cloud client guide](docs/cloud-client-guide.md).
+The published v0.3.0 Mac app runs inference locally; the current remote viewer is
+the updated tablet client or its `HoloTablet.app` Mac desktop build.
+
 Apple-silicon Mac, macOS 13 or newer. Unzip the download and move `HolomedStackCounter.app` to Applications; models install
 automatically on first launch. For macOS opening instructions, see the release notes. This repository is private, so sign
 in to GitHub with an account that has access to download the app. The ready-to-run app is under **Releases → Assets**.

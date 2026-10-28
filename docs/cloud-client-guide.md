@@ -1,0 +1,150 @@
+# Connect a Mac or iPad to Jetson video and H100 inference
+
+## What is running
+
+The AGX camera portal and H100 worker are deployed. The H100 currently hosts both
+the compressed-video relay and the inference engine in one service. There is no
+additional standalone video-feed-worker service to start.
+
+| Role | Address | Service |
+| --- | --- | --- |
+| AGX camera capture, forwarding and local viewing | `orin.example` (`agx`) | `holomed-portal.service` |
+| AGX local client endpoint | `orin.example:8770` | Paired TLS viewer |
+| AGX worker endpoint | `orin.example:8771` | Dedicated authenticated H100 connection |
+| H100 video relay, inference and remote client endpoint | `h100.example:8770` (`holomed-h100`) | `holomed-cloud-worker-1` |
+
+Use the viewer endpoint, port 8770, in a client. Port 8771 is for the cloud worker.
+These addresses require access to the same Tailscale network. Video uses the
+paired TLS protocol below, not an RTSP/HTTP URL at port 8770.
+
+## Video and result paths
+
+```mermaid
+flowchart LR
+    C[RealSense / PTZ 5x / PTZ 20x] --> J[AGX camera portal]
+    J -->|One compressed uplink per forwarded feed| H[H100 video relay]
+    H -->|Selected frames| I[H100 inference]
+    H -->|Video + accepted labels| M[Remote Mac / iPad client]
+    I -->|Results with frame identity| J
+    J -->|Result acceptance ACK| H
+    J -->|Native video + accepted labels| L[Optional local Mac / iPad client]
+```
+
+The H100 relays the camera's compressed stream; it does not encode a second video
+with masks burned in. Clients decode video and draw the returned segmentation
+polygons and counts. A remote Mac should connect to the H100: another remote
+viewer then adds H100 egress, not another copy on the Jetson's uplink. A Mac on
+the camera LAN can instead connect to the AGX and receive native local video
+plus accepted H100 results through that one client connection.
+
+If "dual streams" means the same camera reaching both the H100 and Mac, both
+paths above support that. If it means two camera views simultaneously in one Mac
+window, that UI is not implemented: the current client displays one selected
+feed per connection. Multiple clients can view different forwarded feeds. A
+future two-pane client needs two viewer connections and separate decoders and
+overlay state. It does not require a second Jetson uplink copy for each viewer.
+
+## Which Mac app
+
+**The published `HolomedStackCounter.app` v0.3.0 is the local-inference Mac app.**
+It does not automatically use the H100, and its model download does not add a
+remote-compute connection. Remote mode was implemented in the Qt tablet client,
+including its Mac desktop build, `HoloTablet.app`.
+
+To use the working remote client on a development Mac with the Qt kit installed:
+
+```sh
+git pull --ff-only
+tablet/build_mac.sh
+open build/tablet-mac/HoloTablet.app
+```
+
+See [tablet build prerequisites](../tablet/README.md#build-and-sideload). This
+does not require downloading inference weights onto the client. To make the
+released v0.3 product use cloud compute, it still needs a remote-client mode
+integrating this transport, decoder, overlay and control path, followed by a new
+Mac release. No such replacement release has been published by this rollout.
+
+## Connect and control
+
+1. Connect the Mac/iPad to Tailscale. Open **Connect** in the updated client.
+2. Enter **`h100.example`**, port **`8770`**, for remote viewing through H100.
+   For local AGX viewing, use **`orin.example`**, port **`8770`**.
+3. Pair using that server's current six-digit code and verify its certificate
+   fingerprint. Each server has independent pairing; an AGX token is not an H100
+   token. Codes rotate after use. Obtain H100 pairing information through trusted
+   SSH access:
+
+   ```sh
+   ssh user@h100-public.example
+   sudo docker logs holomed-cloud-worker-1
+   sudo openssl x509 -in /data/holomed/data/viewers/link_cert.pem \
+     -noout -fingerprint -sha256
+   ```
+
+   AGX pairing information is in `sudo journalctl -u holomed-portal` on
+   `user@agx`. Its certificate is in
+   `/home/user/holomed/portal-state/viewers/link_cert.pem`.
+4. Start with **Single**, **PTZ 5x**, **native** quality, and inference on
+   **PTZ 5x**. Select PTZ 5x as **View feed**, then choose **Run**. Selecting an
+   inference feed does not override its separate Run / Pause / Off control.
+5. Confirm video plus fresh masks/counts and a connected, ready CUDA runtime.
+   The last deployment check restored power to **Off**; a running container
+   alone does not mean models are currently processing frames.
+
+**View feed** affects only this client's view. Forwarding mode, quality, model
+and inference controls change the shared site configuration. **Priority +
+previews** forwards all three feeds, with inference initially on the priority
+feed; **All feeds** initially enables inference on all three. The inference set
+can then be adjusted independently within the forwarded feeds. Configure
+RealSense first: currently only the two PTZ feeds are configured, and the three-
+feed modes require all their sources. See [RealSense setup](client-source-setup.md).
+
+## Integrating another client, including a future v0.3 remote mode
+
+Reuse [LinkClient](../tablet/app/linkclient.h) and its
+[implementation](../tablet/app/linkclient.cpp), the platform video decoder, and
+the existing overlay/control models where possible. The protocol is a pinned
+TLS TCP connection, carrying little-endian `u32 length` (type plus payload),
+`u8 type`, and payload. Type `1` is UTF-8 JSON. Type `2` is a 16-byte
+`<IqB3x` header (`seq`, capture timestamp in microseconds, keyframe flags), then
+an Annex-B H.264/HEVC access unit. `welcome.video` describes the video format;
+`welcome.frame` describes overlay coordinates.
+
+Initial authentication and example controls are JSON frames:
+
+```json
+{"t":"pair","v":1,"code":"CURRENT_CODE","device":"mac-client","name":"Mac"}
+{"t":"hello","v":1,"token":"SAVED_VIEWER_TOKEN"}
+{"t":"cmd","id":"view-1","op":"source","args":{"kind":"ptz5x"}}
+{"t":"cmd","id":"policy-1","op":"portal","args":{"mode":"single","priority_feed":"ptz5x","primary_profile":"native","inference_feeds":["ptz5x"]}}
+{"t":"cmd","id":"run-1","op":"power","args":{"state":"running"}}
+```
+
+Use `pair` only for enrollment; persist its returned token and trusted certificate
+fingerprint, then use `hello` on subsequent connections. Receive `welcome`,
+`state`, `labels` and command `reply` messages alongside video. A successful
+pending reply is not proof that a configuration has finished applying: observe
+portal `requested`, applied `policy`, `pending` and `error` state. Reset decoder
+and overlays on feed/format changes; clear stale results on disconnect. Keep
+per-connection/feed result identity, sequence and coordinate scaling separate.
+The cloud sends only edge-accepted results, and invalidation can produce empty
+or stale labels that must clear prior overlays.
+
+## Status and current limits
+
+```sh
+# AGX
+sudo systemctl status holomed-portal
+
+# H100
+sudo docker inspect --format '{{.State.Health.Status}}' holomed-cloud-worker-1
+sudo docker exec holomed-cloud-worker-1 cat /run/holomed/status.json
+```
+
+Check `connected`, `error`, per-feed power/readiness and portal source status,
+not just Docker health. The live setup has passed a short 4K video and accepted
+CUDA segmentation/count check. It has not passed a sustained all-three-feed
+uplink benchmark. The ten new research configurations are a separate integration
+and qualification task; their presence in a staging folder does not make them
+available in the live model selector. See [active workstreams](active-workstreams.md).
