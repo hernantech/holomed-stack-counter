@@ -1,11 +1,13 @@
+import errno
 import json
 import os
 import socket
 import struct
 import tempfile
 import threading
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from offload import protocol as P
 from offload.transport import WorkerServer
@@ -35,6 +37,53 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(P.recv_message(b), ('video', (meta(), b'\0\0\0\1abc')))
         finally:
             a.close(); b.close()
+
+    def test_transient_would_block_mid_frame_preserves_framing(self):
+        payload = b'{"v":1}'
+        wire = struct.pack('!I', len(payload)+1) + b'\x01' + payload
+        sock = Mock()
+        sock.gettimeout.return_value = 8.
+        sock.recv.side_effect = [wire[:2], BlockingIOError(errno.EAGAIN, 'try again'),
+                                 wire[2:4], wire[4:5], wire[5:8],
+                                 BlockingIOError(errno.EWOULDBLOCK, 'try again'), wire[8:]]
+        with patch.object(time, 'sleep') as sleep:
+            self.assertEqual(P.recv_message(sock), ('json', {'v': 1}))
+        self.assertEqual(sleep.call_count, 2)
+        self.assertTrue(all(0 < call.args[0] <= .01 for call in sleep.call_args_list))
+        sock.settimeout.assert_not_called()  # The concurrent writer shares this socket.
+
+    def test_transient_read_retries_expire_without_extending_deadline(self):
+        sock = Mock()
+        sock.gettimeout.return_value = .025
+        sock.recv.side_effect = BlockingIOError(errno.EAGAIN, 'try again')
+        now = [10.]
+        def sleep(seconds): now[0] += seconds
+        with patch.object(time, 'monotonic', side_effect=lambda: now[0]), \
+             patch.object(time, 'sleep', side_effect=sleep) as pause:
+            with self.assertRaises(socket.timeout): P._read(sock, 4)
+        self.assertAlmostEqual(now[0], 10.025)
+        self.assertGreaterEqual(pause.call_count, 2)
+        self.assertLessEqual(sock.recv.call_count, 4)
+        sock.settimeout.assert_not_called()
+
+    def test_transient_read_keeps_nonblocking_and_fatal_errors_visible(self):
+        for timeout, error in [(0., BlockingIOError(errno.EAGAIN, 'would block')),
+                               (8., BlockingIOError(errno.EBADF, 'bad descriptor')),
+                               (8., OSError(errno.ECONNRESET, 'reset')),
+                               (8., socket.timeout('timed out'))]:
+            with self.subTest(timeout=timeout, error=error):
+                sock = Mock()
+                sock.gettimeout.return_value = timeout
+                sock.recv.side_effect = error
+                with patch.object(time, 'sleep') as sleep:
+                    with self.assertRaises(type(error)) as raised: P._read(sock, 4)
+                self.assertIs(raised.exception, error)
+                sleep.assert_not_called()
+        sock = Mock()
+        sock.gettimeout.return_value = 8.
+        sock.recv.side_effect = [b'a', BlockingIOError(errno.EAGAIN, 'try again'), b'']
+        with patch.object(time, 'sleep'):
+            with self.assertRaisesRegex(ConnectionError, 'truncated worker frame'): P._read(sock, 4)
 
     def test_rejects_limits_truncation_and_nonfinite(self):
         for wire in (struct.pack('!I', P.MAX_AU + P.MAX_METADATA + 99),
