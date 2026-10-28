@@ -1,4 +1,4 @@
-# Connect a Mac or iPad to Jetson video and H100 inference
+# Connect a Mac, iPad or Android tablet to Jetson video and H100 inference
 
 ## What is running
 
@@ -99,7 +99,10 @@ inference weights. No replacement Mac release has been published by this rollout
 ## Connect and control
 
 For an iPad rebuild, run `git pull --ff-only` followed by
-`tablet/build_ios.sh --install` on the Mac. The existing connection screen accepts
+`tablet/build_ios.sh --install` on the Mac. For the Android tablet, the same pull and
+`tablet/build_android.sh --install` on the Mac (see the tablet README's *Android tablet*).
+The Android tablet decodes up to 2560x1440, so the AGX endpoint sends it a 1080p H.264
+copy of the viewed feed; the H100 endpoint has no smaller copy yet. The existing connection screen accepts
 the H100 address; it does not need a separate cloud-only app. Each newly paired
 device consumes the current code, which then rotates for the next device.
 
@@ -182,6 +185,7 @@ Initial authentication and example controls are JSON frames:
 ```json
 {"t":"pair","v":1,"code":"CURRENT_CODE","device":"mac-client","name":"Mac"}
 {"t":"hello","v":1,"token":"SAVED_VIEWER_TOKEN"}
+{"t":"hello","v":1,"token":"SAVED_VIEWER_TOKEN","decode":{"hevc":[2560,1440],"h264":[2560,1440]}}
 {"t":"cmd","id":"view-1","op":"source","args":{"kind":"ptz5x"}}
 {"t":"cmd","id":"policy-1","op":"portal","args":{"mode":"single","priority_feed":"ptz5x","primary_profile":"native","inference_feeds":["ptz5x"]}}
 {"t":"cmd","id":"run-1","op":"power","args":{"state":"running"}}
@@ -194,6 +198,10 @@ Send the prompt command after the model state advertises
 most 256 characters. Applying it advances the configuration epoch; results from
 the previous prompt are rejected. `models.mask.prompt` reports the applied
 prompt and `desired.sam3_prompt` reports the requested value.
+
+The optional `decode` field states the largest picture the client decodes per codec. On the
+AGX endpoint, a client whose limits a feed's native video exceeds receives that feed as
+1080p H.264 (20 fps) instead; `welcome.video` says which. Omit it to receive native video.
 
 Use `pair` only for enrollment; persist its returned token and trusted certificate
 fingerprint, then use `hello` on subsequent connections. Receive `welcome`,

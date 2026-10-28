@@ -6,6 +6,8 @@ The stack counter's live view on a tablet, as a Qt 6.11 / QML app with a C++ cor
 **Status (2026-10-23):**
 - **Offload works on this Mac, end to end:** the Mac app's tablet link (`mac/gui/tablet_link.py`), plus the app's desktop build rendering offscreen.
 - **The iPad and Android builds** need the one-time setup below.
+- **Android (2026-10-28):** the code is ready for the Lenovo Idea Tab Plus but has not been built or run on it yet. See
+  [Android tablet](#android-tablet-lenovo-idea-tab-plus).
 - **On-device counting is dropped:** the tablet only shows and controls the compute (the Mac or the Jetson). The Core ML spike in `tablet/export/` is kept as research.
 
 ## Run it (offload over Wi-Fi)
@@ -69,6 +71,39 @@ First run on the iPad Pro 12.9" 4th gen (2026-10-23):
 - Sent to the background (Settings opened): still connected, and the server's encoder stopped. Back in the app: the encoder restarted.
 - Process terminated, then relaunched without arguments: it reconnected by itself with the saved pairing.
 
+## Android tablet (Lenovo Idea Tab Plus)
+
+The test tablet is a Lenovo Idea Tab Plus (TB361FU): Android 16, MediaTek MT8755, 8 GB, 2560x1600 (1280x800 dp landscape).
+Read over adb on 2026-10-28.
+
+**It cannot decode the cameras' 4K.** Its HEVC and H.264 decoders stop at 2560x1440 (1080p at 60 fps). So the app tells the
+server the largest picture it decodes, in its `pair` / `hello` (`"decode": {"hevc": [2560, 1440], "h264": [2560, 1440]}`),
+and the server sends it a smaller stream:
+
+| server | what this tablet gets | everyone else |
+|---|---|---|
+| Mac / Jetson app, camera passthrough | the link's encoded 1080p H.264 (`--tablet-res`, `--tablet-bitrate`) | the camera's own 4K HEVC |
+| Mac / Jetson app, file source | the encoded 1080p H.264, as everyone | |
+| AGX portal (`orin.example:8770`) | 1080p H.264, 20 fps, 4 Mbit/s, encoded on the AGX only while such a viewer watches | the native 4K HEVC |
+| H100 relay (`h100.example:8770`) | nothing smaller yet: the app says "This tablet decodes HEVC up to 2560×1440; the server sends 3840×2160 …" | |
+
+The native stream, the uplink to the H100 (what it runs inference on) and the recordings never change. The iPad states no
+limit and keeps the native stream everywhere.
+
+**Build** on home-mac (`~/work/holomed/deployment`, `git pull --ff-only` first): `tablet/build_android.sh --install`. Its
+defaults are that Mac's paths (Qt 6.11.0 `android_arm64_v8a` + `macos`, NDK 27.2.12479018, JDK 21 of Android Studio).
+dev-workstation has no Qt 6.11 kits, only NDK r30 and no android-35 platform.
+
+**On the tablet:**
+- Install Tailscale and sign in: the AGX and the H100 listen on their tailnet addresses only.
+- The app runs full screen (Android 15+ would otherwise draw it under the system bars).
+- **Back** goes one step back: an open drop-down, then Glance mode, then the zoom. With nothing left it sends the app to
+  the background like Home (still connected, counts in the notification). It never quits.
+
+**Still to check on the tablet:** pairing, 1080p video at full rate with no decoder errors, first frame within about 1 s of
+connecting and of coming back, Back, full screen, 30 min in the background with the screen off, Glance readable across
+the room.
+
 ## USB
 
 | tablet | how |
@@ -105,7 +140,7 @@ It renders the app offscreen through Qt's RHI on Metal, connects, waits, saves a
 
 - **Video:** decoded in hardware, never by the CPU.
   - Apple: `VTDecompressionSession` produces `CVPixelBuffer`s, which go through `CVMetalTextureCache` to Metal textures. No copies.
-  - Android: `AMediaCodec` renders into an `AImageReader` (YUV_420_888). The two planes are uploaded as textures; a zero-copy path is planned.
+  - Android: `AMediaCodec` renders into an `AImageReader` (YUV_420_888), both sized from the stream. The two planes are uploaded as textures; a zero-copy path is planned. Its input queue holds the server's whole catch-up GOP.
   - `Nv12Node` (a `QSGRenderNode` on QRhi) converts YUV to RGB in a fragment shader.
   - The display keeps only the newest frame.
 - **Overlay:** a C++ port of `mac/gui/overlay_draw.render_record`, drawn by Qt Quick on the GPU:

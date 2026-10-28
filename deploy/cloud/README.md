@@ -260,7 +260,10 @@ recording and snapshot controls target the viewer's selected feed; unsupported o
 
 Primary choices are native/1080p/720p; preview choices are 720p/480p. Reduced profiles preserve aspect ratio and even
 dimensions, never upscale. These are encoder targets rather than guaranteed network bandwidth ceilings. Native local
-viewers retain source video while cloud viewers receive the configured uplink rendition. Source and forwarded dimensions,
+viewers retain source video while cloud viewers receive the configured uplink rendition. A local viewer that states decode
+limits below a feed's native video (`decode` in its hello; the Android tablet app) gets a 1080p H.264 copy of that feed
+instead: 20 fps, 4 Mbit/s, encoded on the AGX from its decoded frames only while such a viewer watches, shown as
+`local_reduced` in the feed's portal state. The native stream and the uplink do not change; the H100 relay has no such copy. Source and forwarded dimensions,
 fps, profile and errors are reported separately. Reduced inputs are resized to existing 1080p inference coordinates;
 assess their accuracy separately. Encoder failure appears as a pending/error or failed feed, never an applied quality claim.
 

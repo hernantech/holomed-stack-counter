@@ -59,8 +59,11 @@ The server listens only when asked: `--tablet [PORT]`, default port 8770. It nev
 
 **JSON messages:**
 - **tablet -> server:**
-  - `pair {code, device, name}`, first time only
-  - `hello {token, device, v:1}`
+  - `pair {code, device, name, decode?}`, first time only
+  - `hello {token, device, v:1, decode?}`
+  - `decode` (optional, sent by the Android app): the largest picture the tablet decodes per codec,
+    `{"hevc": [w, h], "h264": [w, h]}`. A tablet that states it and cannot take the camera's stream gets an encoded
+    1080p stream (below); without it, the native stream as before.
   - `cmd {id, op, args}`. `op` is one of `power`, `toggle`, `counter`, `mask_model`, `device` (cpu / metal), `record`, `snapshot` or `source` (cameras only). It mirrors `mac/gui/app.py`'s `/api/*`.
 - **server -> tablet:**
   - `paired {token, server}`
@@ -78,7 +81,12 @@ The server listens only when asked: `--tablet [PORT]`, default port 8770. It nev
   - The tablet decodes 1080p instead of 4K, which costs less power and works on any tablet.
   - The cost is known: the labelled-video recorder measured 1.6 ms to convert and 2.2 ms to write per frame, at 7 % encoder CPU.
 - The encoder runs only while a tablet is connected.
-- `--tablet-res 1280x720` and `--tablet-codec hevc` are options. A camera passthrough mode (`-c copy`, zero encode cost) can come later.
+- `--tablet-res 1280x720` and `--tablet-codec hevc` are options.
+- **Since 2026-10-23 cameras default to passthrough:** the camera's own 4K HEVC (`-c copy`, no encode), so the iPad gets
+  the full picture. Files are still encoded.
+- **Since 2026-10-28, per tablet:** a tablet whose stated `decode` limits the camera's stream exceeds (the Android test
+  tablet decodes up to 2560x1440) gets the encoded 1080p stream while the others keep the camera's. The AGX portal does
+  the same for its local viewers (1080p H.264, 20 fps, NVENC). See `tablet/README.md`, *Android tablet*.
 
 **Backpressure:**
 - Each tablet has a bounded video queue of about one GOP. A slow tablet drops video until the next keyframe.
@@ -223,7 +231,8 @@ It runs first on the Mac (Core ML on the M1 Max GPU), then on the device from bu
 
 ## Needed from people
 
-- **Android tablet:** the model (SoC and RAM decide the on-device runtime), with Developer options and USB debugging on.
+- **Android tablet:** known since 2026-10-28: a Lenovo Idea Tab Plus (TB361FU, MediaTek MT8755, 8 GB, Android 16,
+  decodes up to 2560x1440). Developer options and USB debugging are on; it is plugged into home-mac.
 - **iPad:**
   - Turn on Developer Mode (Settings › Privacy & Security; it appears after the first Xcode connect).
   - Add an Apple ID in Xcode › Settings › Accounts. A free personal team works, with profiles that last 7 days.
