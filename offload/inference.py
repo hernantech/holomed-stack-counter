@@ -76,7 +76,7 @@ class InferenceEngine:
             p.overlap, p._spec, p._ov_masker, p._last_comps = False, None, None, True
             p.ov_stats = dict(parallel=0, sequential=0, wasted=0, mismatch=0, wait_s=[], fwd_s=[], masks_s=[])
             p.res_t, p.lat_s = [], []
-            p.entries, problem = modelzoo.load_registry(a.registry, p.classes)
+            p.entries, problem = modelzoo.load_registry(a.registry, p.classes, cloud=True)
             if problem: raise RuntimeError(problem)
             p.compute = threading.Lock()
             p.mm = modelzoo.MaskerManager(p.entries, threads=p.threads['ort'], cache=a.mask_cache,
@@ -118,7 +118,12 @@ class InferenceEngine:
             if snapshot.get('error'): raise RuntimeError(str(snapshot['error']))
             if time.monotonic() >= deadline: raise RuntimeError('mask model loading timed out')
             time.sleep(.05)
-        if 'CUDAExecutionProvider' not in getattr(p.mm.masker, 'providers', []):
+        if getattr(p.mm.masker, 'backend', None) == 'torch':
+            if p.mm.masker.device != 'cuda':
+                raise RuntimeError('CUDA mask execution unavailable; CPU fallback is disabled')
+            p.mm.masker.set_prompt(settings.get('sam3_prompt', 'surgical instrument'))
+            p.rt['masker'] = 'ready (PyTorch CUDA)'
+        elif 'CUDAExecutionProvider' not in getattr(p.mm.masker, 'providers', []):
             raise RuntimeError('CUDA mask execution provider unavailable; CPU fallback is disabled')
         if p.counter_on and p.lc is None: p._load_counter()
         if p.counter_on and (p.lc is None or p.lc.load_report.get('device') != 'cuda'):
@@ -141,6 +146,8 @@ class InferenceEngine:
                           device=dict(selected='cuda', running=None, options=[]))
             runtime, power = {}, dict(state=s.get('power', 'off'))
             toggles = dict(counter=s.get('counter', False), masks=s.get('masks', False))
+        models['mask'].update(prompt=s.get('sam3_prompt', 'surgical instrument'),
+                              prompt_supported=s.get('mask_model') == 'sam31')
         runtime.update(decoder='software', synthetic=self.synthetic, error=self.error)
         return dict(ready=self.ready, runtime=runtime, models=models, power=power, toggles=toggles, error=self.error)
 
