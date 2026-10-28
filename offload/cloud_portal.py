@@ -7,6 +7,7 @@ import time
 import uuid
 
 from . import protocol as P
+from . import viewer_rendition as VR
 
 ALIASES = {'cam102':'ptz5x','cam129':'ptz20x'}
 
@@ -38,6 +39,10 @@ class FeedView:
         self.ordinal=None
         self.forwarded=True
         self.error=None
+        # Viewers that cannot decode the native video (their stated decode limits) get a 1080p copy, made here from the
+        # relayed stream only while such a viewer watches (viewer_rendition.RelayRendition). Never touches the relay.
+        self.reduced=None;self.reduced_token=None;self.reduced_demand=0;self.reduced_error=None
+        self.reduced_gop=collections.deque();self.reduced_gop_bytes=0;self.reduced_lock=threading.Lock()
 
     def reset(self, stream=None, forwarded=True):
         with self.lock:
@@ -46,7 +51,8 @@ class FeedView:
             self.result_floor=None;self.awaiting_keyframe=False
             self.labels_deadline=0.;self.provenance.clear()
             self.pending_results.clear();self.pending_bytes=0;self.last_result_seq=-1
-            self.forwarded=forwarded;self.error=None
+            self.forwarded=forwarded;self.error=None;self.reduced_error=None
+        self.close_reduced()                             # another stream: a new copy from its next keyframe
 
     def invalidate(self, min_seq):
         with self.lock:
@@ -54,6 +60,7 @@ class FeedView:
             self.pending_results.clear();self.pending_bytes=0;self.last_result_seq=-1
             self.result_floor=min_seq;self.awaiting_keyframe=True
             self.gop.clear();self.gop_bytes=0;self.ordinal=None
+        with self.reduced_lock:self.reduced_gop.clear();self.reduced_gop_bytes=0
 
     def video_info(self):
         with self.lock:
@@ -66,6 +73,63 @@ class FeedView:
 
     def since_key(self):
         with self.lock:return list(self.gop)
+
+    # ---- the reduced copy for capped viewers (offload.viewer_portal)
+    def reduced_video_info(self):
+        with self.lock:
+            s=self.stream
+            if self.reduced_error or not self.forwarded:return None
+            return VR.viewer_video(s.get('width'),s.get('height'),s.get('fps'))
+
+    def reduced_since_key(self):
+        with self.reduced_lock:return list(self.reduced_gop)
+
+    def set_reduced_viewers(self,n):
+        with self.lock:self.reduced_demand=max(0,int(n))
+        if not n:self.close_reduced()
+
+    def offer_reduced(self,meta,au):
+        """Every relayed AU a native viewer gets (CloudPortal.publish_video). Starts the copy at a keyframe while wanted."""
+        rendition=self.reduced
+        if rendition is not None and not rendition.alive():
+            self.reduced_error=('viewer rendition: '+str(rendition.error or 'stopped'))[:300]
+            self.close_reduced();rendition=None
+        if rendition is None:
+            with self.lock:
+                want=self.reduced_demand>0 and not self.reduced_error and self.forwarded and meta['keyframe']
+                s=self.stream
+            if not want:return
+            token=object()
+            try:rendition=VR.RelayRendition(s['codec'],s['width'],s['height'],s.get('fps'),
+                    lambda seq,capture,key,au,token=token:self._reduced_encoded(token,seq,capture,key,au))
+            except Exception as exc:
+                self.reduced_error=('viewer rendition: '+str(exc))[:300];return
+            with self.reduced_lock:
+                self.reduced,self.reduced_token=rendition,token
+                self.reduced_gop.clear();self.reduced_gop_bytes=0
+        rendition.offer(meta,au)
+
+    def _reduced_encoded(self,token,seq,capture,key,au):
+        with self.reduced_lock:
+            if token is not self.reduced_token:return     # a closed copy's last output
+            if key:self.reduced_gop.clear();self.reduced_gop_bytes=0
+            if key or self.reduced_gop:
+                self.reduced_gop.append((seq,capture,key,au));self.reduced_gop_bytes+=len(au)
+                if len(self.reduced_gop)>P.MAX_GOP_AUS or self.reduced_gop_bytes>P.MAX_GOP_BYTES:
+                    self.reduced_gop.clear();self.reduced_gop_bytes=0
+        publish=getattr(self.portal.link,'publish_reduced_video',None)
+        if publish:publish(canonical(self.stream['stream_id']),seq,capture,key,au)
+
+    def close_reduced(self):
+        with self.reduced_lock:
+            old,self.reduced,self.reduced_token=self.reduced,None,None
+            self.reduced_gop.clear();self.reduced_gop_bytes=0
+        if old:old.close()
+
+    def reduced_status(self):
+        rendition=self.reduced
+        if not (self.reduced_demand or rendition or self.reduced_error):return None
+        return dict(viewers=self.reduced_demand,error=self.reduced_error,video=rendition.status() if rendition else None)
 
     def state(self):
         portal=self.portal.portal_state()
@@ -84,6 +148,7 @@ class FeedView:
                              **copy.deepcopy(roster.get('toggles') or {})),
                 desired=copy.deepcopy(settings),
                 inference_enabled=self.stream.get('inference_enabled',True),result=copy.deepcopy(self.labels),portal=portal,
+                reduced=self.reduced_status(),
                 recording=copy.deepcopy(roster.get('recording') or dict(on=False)),last_snapshot=roster.get('last_snapshot'))
 
     def add_video(self, meta, au):
@@ -257,6 +322,7 @@ class CloudPortal:
             self.on_reset(fid)
             if self.link:self.link.reset_feed(canonical(fid))
         if accepted and self.link:self.link.publish_video(canonical(fid),meta['seq'],meta['capture_monotonic_us'],meta['keyframe'],au)
+        if accepted:view.offer_reduced(meta,au)
 
     @_serialized
     def tick(self):
