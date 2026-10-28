@@ -92,7 +92,7 @@ def load_registry(path=REGISTRY, group7=ALL7, cloud=False):
         entries.append(dict(id='sam31', label='SAM3.1 (text prompt, cloud CUDA)', path=CHECKPOINT,
                             res=1008, classes=['instrument'], cls_cols=[0], tau=0.5, kind='sam31',
                             deployable=True, sha256=CHECKPOINT_SHA256, group=['instrument'],
-                            note='Independent frames, text prompt; cloud input resized to 1080p', source='built in'))
+                            note='Text prompt; decoded source pixels, SAM 1008px preprocessing, 1080p output', source='built in'))
     if not any(e['id'].lower().startswith('z1') for e in entries):
         entries.append(dict(id='z1', label='Z1: zoom + crop specialist (2-model pipeline)', path='', res=864, classes=['instrument'],
                             cls_cols=[0], tau=0.385, kind='pipeline', deployable=False, sha256=None, group=['instrument'],

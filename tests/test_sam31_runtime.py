@@ -73,7 +73,7 @@ class Sam31Tests(unittest.TestCase):
                 self.module.Sam31Masker('/missing.pt')
 
     def test_frame_prompt_masks_and_precision_are_isolated(self):
-        images, states, prompts, builds = [], [], [], []
+        images, states, prompts, builds, output_sizes = [], [], [], [], []
         detector = object()
         class Processor:
             def __init__(self, model, confidence_threshold, device):
@@ -82,12 +82,13 @@ class Sam31Tests(unittest.TestCase):
                     raise AssertionError('wrong SAM processor construction')
             def set_image(self, image):
                 images.append(np.array(image))
-                state = {}; states.append(state)
+                state = dict(original_height=image.height, original_width=image.width); states.append(state)
                 return state
             def set_text_prompt(self, prompt, state):
                 if not torch.is_autocast_enabled('cuda'):
                     raise AssertionError('SAM inference requires scoped bf16')
                 prompts.append(prompt)
+                output_sizes.append((state['original_height'], state['original_width']))
                 if prompt == 'empty':
                     return dict(masks=torch.empty((0, 1, 2, 3), dtype=torch.bool),
                                 boxes=torch.empty((0, 4)), scores=torch.empty((0,)))
@@ -141,6 +142,20 @@ class Sam31Tests(unittest.TestCase):
             self.assertEqual(prompts, ['surgical instrument', 'empty'])
             self.assertEqual(builds, [dict(checkpoint_path=checkpoint.name, version='sam3.1',
                                           use_fa3=False, async_loading_frames=False, compile=False, warm_up=False)])
+            native = np.full((4, 6, 3), [51, 61, 71], dtype=np.uint8)
+            masker.set_prompt('shoe')
+            with self.assertRaisesRegex(RuntimeError, 'frame failure'):
+                with masker.source_frame(native):
+                    instances, _ = masker(bgr)
+                    self.assertEqual(instances[0]['mask'].shape, (2, 3))
+                    self.assertEqual(instances[0]['xyxy'], [0, 0, 3, 2])
+                    self.assertEqual(images[-1].shape, (4, 6, 3))
+                    np.testing.assert_array_equal(images[-1][0, 0], [71, 61, 51])
+                    self.assertEqual(output_sizes[-1], (2, 3))
+                    raise RuntimeError('frame failure')
+            masker(bgr)
+            self.assertEqual(images[-1].shape, (2, 3, 3))
+            np.testing.assert_array_equal(images[-1][0, 0], [31, 15, 7])
 
     def test_failed_builder_restores_tf32(self):
         def build(**kwargs):
@@ -176,13 +191,20 @@ class OffloadStateTests(unittest.TestCase):
                      res=1008, classes=['instrument'], cls_cols=[0], tau=.5,
                      group=['instrument'], enabled=True, reason='', sha256=None,
                      deployable=True, note='')
-        frames, grouped = [], []
+        frames, grouped, native_frames = [], [], []
         class Masker:
             backend, device = 'torch', 'cuda'
             prompt = 'surgical instrument'
+            original = None
+            @contextlib.contextmanager
+            def source_frame(self, bgr):
+                self.original = bgr
+                try: yield
+                finally: self.original = None
             def set_prompt(self, value): self.prompt = value
             def __call__(self, bgr):
                 frames.append((bgr.shape, self.prompt))
+                if self.original is not None: native_frames.append(self.original)
                 mask = np.zeros(bgr.shape[:2], np.bool_)
                 mask[10:20, 10:20] = True
                 return [dict(name='instrument', class_id=0, score=.8,
@@ -206,12 +228,19 @@ class OffloadStateTests(unittest.TestCase):
             try:
                 engine.configure(config)
                 self.assertTrue(engine.ready, engine.error)
-                record = engine.infer(np.zeros((48, 64, 3), np.uint8), meta(1))
+                original = np.zeros((48, 64, 3), np.uint8)
+                record = engine.infer(original, meta(1))
                 self.assertEqual(record['mask_model'], 'sam31')
                 self.assertEqual(record['classes'], {'instrument': 1})
                 self.assertEqual(record['instances'][0]['class_id'], 0)
                 self.assertEqual(grouped, [('instrument', ('instrument',))])
                 self.assertEqual(frames[-1], ((1080, 1920, 3), 'forceps'))
+                self.assertIs(native_frames[-1], original)
+                self.assertIsNone(masker.original)
+                with patch.object(engine.pipeline, '_update', side_effect=RuntimeError('update failed')):
+                    with self.assertRaisesRegex(RuntimeError, 'update failed'):
+                        engine.infer(original, meta(2))
+                self.assertIsNone(masker.original)
                 old_generation = engine.pipeline.gen
                 config['settings']['sam3_prompt'] = 'retractor'
                 config['config_epoch'] = 1

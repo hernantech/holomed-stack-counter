@@ -3,6 +3,7 @@
 Heavy runtime imports happen only on production configure, never for --help.
 """
 import argparse
+import contextlib
 import os
 import sys
 import threading
@@ -164,6 +165,7 @@ class InferenceEngine:
         import recorder
         import pipeline as module
         p = self.pipeline
+        source_bgr = bgr
         bgr = cv2.resize(bgr, (1920, 1080), interpolation=cv2.INTER_AREA)
         p.src = SimpleNamespace(label=self.stream['stream_id'], epoch=p.gen, seq=meta['seq'], ref_of=lambda seq: None)
         with p.compute:
@@ -174,8 +176,11 @@ class InferenceEngine:
             previous = track.nid if track is not None else None
             if track is not None: track.nid = self.track_nid
             try:
-                p.result = None
-                p._update(p.src, p.gen, bgr, meta['seq'])
+                masker = getattr(getattr(p, 'mm', None), 'masker', None)
+                source_frame = getattr(masker, 'source_frame', None)
+                with source_frame(source_bgr) if source_frame else contextlib.nullcontext():
+                    p.result = None
+                    p._update(p.src, p.gen, bgr, meta['seq'])
             finally:
                 if track is not None:
                     self.track_nid = track.nid

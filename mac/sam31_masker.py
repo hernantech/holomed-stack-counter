@@ -4,6 +4,7 @@ The official 3.1 checkpoint is a multiplex detector + tracker checkpoint, not
 an image-model checkpoint. Build that predictor, retain its detector, and use
 Sam3Processor without ever creating a video session or propagating tracks.
 """
+import contextlib
 import hashlib
 import time
 
@@ -30,6 +31,7 @@ class Sam31Masker:
             raise ValueError('SAM3.1 checkpoint SHA256 mismatch: ' + path)
         self.checkpoint_sha256 = digest.hexdigest()
         self.set_prompt(prompt)
+        self._source_bgr = None
         # Both the module import and predictor constructor enable TF32 globally.
         # Restore these flags even if importing/loading the optional model fails.
         tf32 = torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32
@@ -59,15 +61,34 @@ class Sam31Masker:
             raise ValueError('SAM3.1 prompt must contain 1 to 256 characters')
         self.prompt = prompt.strip()
 
+    @contextlib.contextmanager
+    def source_frame(self, bgr):
+        """Use decoded source pixels for one serialized pipeline update.
+
+        The call's BGR dimensions still define the output mask/box grid, so the
+        counter and labels retain their 1080p contract. Always release the source
+        reference, including when inference fails.
+        """
+        previous, self._source_bgr = self._source_bgr, bgr
+        try:
+            yield
+        finally:
+            self._source_bgr = previous
+
     def __call__(self, bgr):
         import torch
         from PIL import Image
         t0 = time.perf_counter()
-        image = Image.fromarray(np.ascontiguousarray(bgr[:, :, ::-1]))
+        source = self._source_bgr if self._source_bgr is not None else bgr
+        image = Image.fromarray(np.ascontiguousarray(source[:, :, ::-1]))
         t1 = time.perf_counter()
         with torch.inference_mode(), torch.autocast('cuda', dtype=torch.bfloat16):
             # A fresh state on every frame prevents stale image/prompt results.
             state = self.processor.set_image(image)
+            # SAM preprocesses the original decoded image at its own 1008px
+            # resolution. Only its output interpolation/box scaling uses the
+            # pipeline's grid; avoid resampling the image through 1080p first.
+            state['original_height'], state['original_width'] = bgr.shape[:2]
             state = self.processor.set_text_prompt(prompt=self.prompt, state=state)
         torch.cuda.synchronize()
         t2 = time.perf_counter()
@@ -78,7 +99,7 @@ class Sam31Masker:
         instances = []
         for mask, box, score in zip(masks, boxes, scores):
             # Sam3Processor returns N x 1 x H x W binary masks and xyxy pixels
-            # in the original image dimensions (the worker supplies 1080p).
+            # in the requested output grid (the worker supplies 1080p).
             xyxy = np.rint(np.clip(box, [0, 0, 0, 0], [width, height, width, height])).astype(int).tolist()
             instances.append(dict(name='instrument', class_id=0, score=float(score),
                                   xyxy=xyxy, mask=mask[0].astype(bool, copy=False)))
