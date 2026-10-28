@@ -171,6 +171,7 @@ private:
         }
         setProblem({});
         m_outW = w, m_outH = h;
+        m_loggedImage = false;
         m_run = true;
         m_needKey = true;
         m_thread = std::thread([this] { loop(); });
@@ -214,6 +215,7 @@ private:
         int32_t w = 0, h = 0;
         AMediaFormat_getInt32(f, AMEDIAFORMAT_KEY_WIDTH, &w);
         AMediaFormat_getInt32(f, AMEDIAFORMAT_KEY_HEIGHT, &h);
+        qWarning("McDecoder: output format %s", AMediaFormat_toString(f));
         AMediaFormat_delete(f);
         if (w > 0 && h > 0 && (w != m_outW || h != m_outH)) {
             qWarning("McDecoder: output %dx%d, set up for %dx%d: again at the next keyframe", w, h, int(m_outW), int(m_outH));
@@ -286,6 +288,24 @@ private:
         }
     }
 
+    // Once per decoder: what the codec's frames really are (format, planes, strides), for devices that differ.
+    static void logImage(AImage *img, const uint8_t *py, const uint8_t *pu, const uint8_t *pv, int ly, int lu, int lv,
+                         int32_t sy, int32_t suv, int32_t pxu)
+    {
+        int32_t fmt = 0, planes = 0;
+        AImage_getFormat(img, &fmt);
+        AImage_getNumberOfPlanes(img, &planes);
+        AHardwareBuffer *hb = nullptr;
+        AHardwareBuffer_Desc d{};
+        if (AImage_getHardwareBuffer(img, &hb) == AMEDIA_OK && hb)
+            AHardwareBuffer_describe(hb, &d);
+        qWarning("McDecoder: image format 0x%x, %d planes; buffer %ux%u format 0x%x stride %u usage 0x%llx; "
+                 "Y %p len %d stride %d, U %p len %d, V %p len %d, chroma stride %d pixel %d",
+                 fmt, planes, d.width, d.height, d.format, d.stride, static_cast<unsigned long long>(d.usage),
+                 static_cast<const void *>(py), ly, sy, static_cast<const void *>(pu), lu, static_cast<const void *>(pv), lv,
+                 suv, pxu);
+    }
+
     static void onImage(void *ctx, AImageReader *reader)
     {
         auto *self = static_cast<McDecoder *>(ctx);
@@ -317,6 +337,14 @@ private:
         AImage_getPlaneRowStride(img, 0, &sy);
         AImage_getPlaneRowStride(img, 1, &suv);
         AImage_getPlanePixelStride(img, 1, &pxu);
+        if (!m_loggedImage.exchange(true))
+            logImage(img, py, pu, pv, ly, lu, lv, sy, suv, pxu);
+        // A buffer the platform cannot lock as YCbCr hands out "OK" planes with no data (MT8755): never read through them.
+        if (!py || !pu || !pv || sy < w || suv <= 0 || pxu <= 0) {
+            ++errors;
+            setProblem(QStringLiteral("This tablet's decoder hands out frames the app cannot read (logcat: McDecoder)"));
+            return;
+        }
         const int cw = (w + 1) / 2, ch = (h + 1) / 2;
         auto f = std::make_shared<VideoFrame>();
         f->width = w, f->height = h;
@@ -357,6 +385,7 @@ private:
     QSize m_size{1920, 1080};                            // what the reader and the codec are set up for (link thread)
     std::atomic<int> m_outW{0}, m_outH{0};               // the codec's output size, from its output format
     std::atomic<bool> m_resize{false};
+    std::atomic<bool> m_loggedImage{false};
     std::atomic<bool> m_needKey{true};
     std::atomic<bool> m_run{false};
     QByteArray m_vps, m_sps, m_pps;
