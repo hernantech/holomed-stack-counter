@@ -6,8 +6,8 @@ The stack counter's live view on a tablet, as a Qt 6.11 / QML app with a C++ cor
 **Status (2026-10-23):**
 - **Offload works on this Mac, end to end:** the Mac app's tablet link (`mac/gui/tablet_link.py`), plus the app's desktop build rendering offscreen.
 - **The iPad and Android builds** need the one-time setup below.
-- **Android (2026-10-28):** the code is ready for the Lenovo Idea Tab Plus but has not been built or run on it yet. See
-  [Android tablet](#android-tablet-lenovo-idea-tab-plus).
+- **Android (2026-10-28):** runs on the Lenovo Idea Tab Plus: built on home-mac, sideloaded, live 1080p video with
+  overlays and controls over USB from the Mac app, profiled. See [Android tablet](#android-tablet-lenovo-idea-tab-plus).
 - **On-device counting is dropped:** the tablet only shows and controls the compute (the Mac or the Jetson). The Core ML spike in `tablet/export/` is kept as research.
 
 ## Run it (offload over Wi-Fi)
@@ -85,7 +85,7 @@ and the server sends it a smaller stream:
 | Mac / Jetson app, camera passthrough | the link's encoded 1080p H.264 (`--tablet-res`, `--tablet-bitrate`) | the camera's own 4K HEVC |
 | Mac / Jetson app, file source | the encoded 1080p H.264, as everyone | |
 | AGX portal (`orin.example:8770`) | 1080p H.264, 20 fps, 4 Mbit/s, encoded on the AGX only while such a viewer watches | the native 4K HEVC |
-| H100 relay (`h100.example:8770`) | nothing smaller yet: the app says "This tablet decodes HEVC up to 2560×1440; the server sends 3840×2160 …" | |
+| H100 relay (`h100.example:8770`, since `6d9df56`) | 1080p H.264, 20 fps, 4 Mbit/s: the H100 decodes the relayed 4K and re-encodes it (libx264, about 1.5 of its 26 cores) only while such a viewer watches | the native 4K HEVC |
 
 The native stream, the uplink to the H100 (what it runs inference on) and the recordings never change. The iPad states no
 limit and keeps the native stream everywhere.
@@ -100,9 +100,33 @@ dev-workstation has no Qt 6.11 kits, only NDK r30 and no android-35 platform.
 - **Back** goes one step back: an open drop-down, then Glance mode, then the zoom. With nothing left it sends the app to
   the background like Home (still connected, counts in the notification). It never quits.
 
-**Still to check on the tablet:** pairing, 1080p video at full rate with no decoder errors, first frame within about 1 s of
-connecting and of coming back, Back, full screen, 30 min in the background with the screen off, Glance readable across
-the room.
+**Decoding on this tablet.** MediaTek's decoder hands an AImageReader surface a vendor buffer format (`0x7f000001`) that
+Android cannot lock as YUV, so the app decodes into MediaCodec byte buffers instead (one copy, about 3 MB a frame at 1080p).
+
+**Checked on the tablet (2026-10-28, USB from the Mac app, the cam102 clip encoded to 1080p H.264 at the pipeline's
+16 fps, counter on):** pairing under its own name with its decode limits; video with overlays, full screen; the
+whole UI fits at 1280x800 dp; the screen stays on while connected; 16 fps delivered with none dropped for the tablet;
+the app keeps running in the background with the counts in its notification.
+
+**What it costs** (adb, 2 min per phase; CPU in % of one core, the tablet has 8):
+
+| | the app | MediaTek codec service | compositor | whole tablet | app memory (PSS) |
+|---|---|---|---|---|---|
+| live view | 67 % | 15 % | 17 % | 24 % of 8 cores | 420 MB (graphics 245 MB) |
+| Glance | 68 % | 15 % | 17 % | 24 % | 426 MB |
+| background (video off, counts on) | 8 % | 0 | 4 % | 7 % | 308 MB |
+| baseline (app closed, screen on) | | | | 4 % | |
+
+- In the app: the decoder thread (byte-buffer copy) 26 %, Qt's main thread (QML, texture upload, drawing) 16 %,
+  MediaCodec's callbacks 14 %, the GPU driver 5 %, the TLS link 4 %.
+- Clocks stayed low (little cores about 850 MHz of 2.0 GHz, big cores about 1.6 of 2.5 GHz). CPU / GPU 35 to 36 °C, skin
+  28 °C after 2 min: no thermal pressure (longer runs not measured).
+- Battery (Android's power model; the tablet was on USB, so no real drain): the app's CPU about 40 mAh an hour, the
+  screen about 440 mAh an hour, of 10,200 mAh. The screen is almost all of it.
+- Over USB the video rides `adb reverse`, so adbd adds some CPU that Wi-Fi would replace with its own.
+
+**Still to check:** Wi-Fi + Tailscale to the AGX and the H100 (Tailscale is not on the tablet yet), Back on the device,
+30 min in the background with the screen off, Glance readable across the room.
 
 ## USB
 

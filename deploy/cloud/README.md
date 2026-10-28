@@ -263,7 +263,9 @@ dimensions, never upscale. These are encoder targets rather than guaranteed netw
 viewers retain source video while cloud viewers receive the configured uplink rendition. A local viewer that states decode
 limits below a feed's native video (`decode` in its hello; the Android tablet app) gets a 1080p H.264 copy of that feed
 instead: 20 fps, 4 Mbit/s, encoded on the AGX from its decoded frames only while such a viewer watches, shown as
-`local_reduced` in the feed's portal state. The native stream and the uplink do not change; the H100 relay has no such copy. Source and forwarded dimensions,
+`local_reduced` in the feed's portal state. The cloud relay does the same for its remote viewers
+(`offload/viewer_rendition.py`): it decodes the relayed native AUs and re-encodes them with libx264 (about 1.5 cores on the
+H100 host for a 4K HEVC feed), shown as `reduced` in the feed's state. The native stream and the uplink do not change. Source and forwarded dimensions,
 fps, profile and errors are reported separately. Reduced inputs are resized to existing 1080p inference coordinates;
 assess their accuracy separately. Encoder failure appears as a pending/error or failed feed, never an applied quality claim.
 

@@ -101,8 +101,8 @@ inference weights. No replacement Mac release has been published by this rollout
 For an iPad rebuild, run `git pull --ff-only` followed by
 `tablet/build_ios.sh --install` on the Mac. For the Android tablet, the same pull and
 `tablet/build_android.sh --install` on the Mac (see the tablet README's *Android tablet*).
-The Android tablet decodes up to 2560x1440, so the AGX endpoint sends it a 1080p H.264
-copy of the viewed feed; the H100 endpoint has no smaller copy yet. The existing connection screen accepts
+The Android tablet decodes up to 2560x1440, so both endpoints send it a 1080p H.264
+copy of the viewed feed (20 fps, 4 Mbit/s); every other viewer keeps the native stream. The existing connection screen accepts
 the H100 address; it does not need a separate cloud-only app. Each newly paired
 device consumes the current code, which then rotates for the next device.
 
