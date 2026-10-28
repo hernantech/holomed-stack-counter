@@ -39,11 +39,15 @@ class Sam31Masker:
             predictor = build_sam3_predictor(
                 checkpoint_path=path, version='sam3.1', use_fa3=False,
                 async_loading_frames=False, compile=False, warm_up=False)
-            # The pinned upstream predictor enters a persistent thread-local
-            # autocast context. With warm_up=False nothing follows that entry.
-            # Exit it here on the construction thread; inference uses its own
-            # bounded context, so neither the counter nor RF-DETR inherit BF16.
-            predictor.bf16_context.__exit__(None, None, None)
+            # Both the tracker wrapper and the outer predictor enter persistent
+            # autocast contexts (in that order). Exit BOTH in reverse order on
+            # this construction thread before inference, including warm-up.
+            # Leaving the tracker context open keeps PyTorch's autocast cache
+            # alive across calls and leaks BF16 into other models on this thread.
+            try:
+                predictor.bf16_context.__exit__(None, None, None)
+            finally:
+                predictor.model.tracker.bf16_context.__exit__(None, None, None)
             self.processor = Sam3Processor(predictor.model.detector, device='cuda',
                                            confidence_threshold=float(conf))
             # Only the detector is retained. No tracker/video state is used.

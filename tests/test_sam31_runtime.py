@@ -97,9 +97,12 @@ class Sam31Tests(unittest.TestCase):
             builds.append(kwargs)
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
+            tracker_ctx = torch.autocast('cuda', dtype=torch.bfloat16)
+            tracker_ctx.__enter__()  # The tracker wrapper enters before detector construction.
             ctx = torch.autocast('cuda', dtype=torch.bfloat16)
             ctx.__enter__()  # Exact upstream predictor construction side effect.
-            return SimpleNamespace(model=SimpleNamespace(detector=detector), bf16_context=ctx)
+            return SimpleNamespace(model=SimpleNamespace(detector=detector,
+                                   tracker=SimpleNamespace(bf16_context=tracker_ctx)), bf16_context=ctx)
         fake_modules = {
             'sam3': SimpleNamespace(),
             'sam3.model_builder': SimpleNamespace(build_sam3_predictor=build),
