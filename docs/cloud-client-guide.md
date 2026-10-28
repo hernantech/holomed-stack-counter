@@ -98,6 +98,11 @@ inference weights. No replacement Mac release has been published by this rollout
 
 ## Connect and control
 
+For an iPad rebuild, run `git pull --ff-only` followed by
+`tablet/build_ios.sh --install` on the Mac. The existing connection screen accepts
+the H100 address; it does not need a separate cloud-only app. Each newly paired
+device consumes the current code, which then rotates for the next device.
+
 1. Connect the Mac/iPad to Tailscale. Open **Connect** in the updated client.
 2. Enter **`h100.example`**, port **`8770`**, for remote viewing through H100.
    For local AGX viewing, use **`orin.example`**, port **`8770`**.
@@ -163,6 +168,13 @@ The cloud sends only edge-accepted results, and invalidation can produce empty
 or stale labels that must clear prior overlays.
 
 ## Status and current limits
+
+If an older Mac build fails while packaging `sqldrivers` with missing ODBC,
+Postgres or Mimer libraries, pull the current code and rerun
+`mac/packaging/build_app.sh`. Native plugin deployment is now explicit and the
+helper bundle is recreated, so those unused database plugins are not carried
+forward. The build also selects Apple's `otool` through `xcrun` rather than a
+Conda tool. No database client installation is required for the video viewer.
 
 ```sh
 # AGX
