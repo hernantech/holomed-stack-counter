@@ -5,9 +5,12 @@
 #   - `HolomedStackCounter --selftest` (QT_QPA_PLATFORM=offscreen) exits 0: every module imports, the CoLSR config parses, both
 #     QML screens load and render;
 #   - the self-test wrote nothing inside the bundle;
+#   - the native viewer has bundled Qt/QML/TLS dependencies and launches through --remote with no models;
 #   - `fetch-models --list` runs and reports the 9 files the app needs as missing.
 set -euo pipefail
 APP="$(cd "${1:-dist/HolomedStackCounter.app}" && pwd)"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PY="$APP/Contents/Resources/python/bin/python3.9"
 ROOT="$(mktemp -d)"
 trap 'rm -rf "$ROOT"' EXIT
 fail() { echo "smoke: FAIL: $*" >&2; exit 1; }
@@ -22,6 +25,30 @@ w="$w$(find "$APP/Contents/Resources/app" \( -path '*/colsr/weights' -o -path '*
 [ -z "$w" ] || fail "weights inside the bundle: $w"
 c="$(find "$APP" \( -name __pycache__ -o -name '*.pyc' \) | head -3)"
 [ -z "$c" ] || fail "byte-code caches inside the bundle: $c"
+
+echo "== native remote viewer (bundled Qt, no weights or network)"
+VIEWER="$APP/Contents/Helpers/HoloTablet.app"
+codesign --verify --deep --strict "$VIEWER" || fail "native viewer signature"
+MIN_OS="$(plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist")"
+"$PY" -I -B "$HERE/viewer_bundle.py" "$VIEWER" --outer-minimum "$MIN_OS" || fail "native viewer dependencies"
+mkdir -p "$ROOT/remote-models" "$ROOT/remote-home"
+# Exercise the compiled main entry and remote dispatch, not just the helper.
+# --help loads the deployed platform runtime without requiring Metal or a server.
+"$PY" -I -B - "$APP/Contents/MacOS/HolomedStackCounter" "$ROOT" <<'PYEOF'
+import os, pathlib, subprocess, sys
+root = pathlib.Path(sys.argv[2])
+env = dict(os.environ, HOME=str(root / 'remote-home'), HOLOMED_ROOT=str(root / 'remote-models'), QT_QPA_PLATFORM='offscreen')
+for key in tuple(env):
+    if key.startswith('DYLD_') or key in ('QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'QML_IMPORT_PATH', 'QML2_IMPORT_PATH', 'LD_LIBRARY_PATH', 'LD_PRELOAD'):
+        env.pop(key)
+run = subprocess.run([sys.argv[1], '--remote', '--settings', str(root / 'pairings'), '--help'],
+                     env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30)
+print(run.stdout)
+if run.returncode or '--connect' not in run.stdout or '--settings' not in run.stdout:
+    sys.exit('smoke: native remote entry did not launch successfully')
+if list((root / 'remote-models').iterdir()):
+    sys.exit('smoke: remote launch wrote model files')
+PYEOF
 
 echo "== bundled relay (mediamtx)"
 [ -x "$APP/Contents/Resources/bin/mediamtx" ] || fail "Contents/Resources/bin/mediamtx missing"

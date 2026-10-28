@@ -7,12 +7,13 @@
 # How: a relocatable CPython 3.9 (python-build-standalone, pinned by sha256) goes inside the bundle; the pinned requirements
 # (requirements-mac.txt, constrained by constraints-mac.txt = the validated colsr-mac env) are pip-installed into it as
 # binary wheels; the app's code (git-tracked files only, plus the CoLSR submodule's) is copied next to it; and a small
-# compiled launcher (launcher.c) runs it in-process. The bundle holds NO weights: on first run the app shows where they go
-# and how to fetch them (Contents/MacOS/fetch-models). Unused parts are pruned and universal2 binaries thinned to arm64.
+# compiled launcher (launcher.c) runs it in-process. A nested HoloTablet.app provides remote viewing with its own Qt runtime.
+# The bundle holds NO weights: local mode offers model setup (Contents/MacOS/fetch-models), remote mode skips it.
+# Unused Python parts are pruned and universal2 Python binaries thinned to arm64.
 #
-# Needs: Xcode command line tools (clang, lipo, codesign), git, network for the first run (Python and wheels; cached in
-# build/cache and pip's cache afterwards), about 3 GB free. Env: VERSION, BUILD_DIR (default build/app), CACHE_DIR
-# (default build/cache), DIST_DIR (default dist).
+# Needs: Xcode command line tools, CMake, Ninja, macOS Qt 6.11+ with ShaderTools, git, network for the first run (cached in
+# build/cache and pip's cache afterwards), and disk space for Python/wheels plus both Qt runtimes. Env: VERSION, BUILD_DIR (default build/app), CACHE_DIR
+# (default build/cache), DIST_DIR (default dist), QT_MACOS (default ~/Qt/6.11.0/macos).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -21,6 +22,7 @@ NAME=HolomedStackCounter
 WORK="${BUILD_DIR:-$REPO/build/app}"
 CACHE="${CACHE_DIR:-$REPO/build/cache}"
 DIST="${DIST_DIR:-$REPO/dist}"
+QT="${QT_MACOS:-$HOME/Qt/6.11.0/macos}"
 PBS_TAG=20251031
 PBS_PY=3.9.25
 PBS_FILE="cpython-$PBS_PY+$PBS_TAG-aarch64-apple-darwin-install_only_stripped.tar.gz"
@@ -36,7 +38,22 @@ T0=$(date +%s)
 say() { printf '[build %4ss] %s\n' "$(( $(date +%s) - T0 ))" "$*"; }
 die() { echo "build_app.sh: $*" >&2; exit 1; }
 [ "$(uname -s)/$(uname -m)" = Darwin/arm64 ] || die "build on an Apple-silicon Mac (got $(uname -s)/$(uname -m))"
-for t in clang lipo codesign ditto git shasum install_name_tool; do command -v "$t" >/dev/null || die "$t not found"; done
+# Explicit SDK paths below serve the native build; these variables would leak
+# that SDK's plugins into the separately pinned PySide icon generator.
+unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH
+for t in clang lipo codesign ditto git shasum install_name_tool otool cmake ninja; do command -v "$t" >/dev/null || die "$t not found"; done
+for t in qt-cmake macdeployqt qmake; do
+    [ -x "$QT/bin/$t" ] || die "missing $QT/bin/$t; install the macOS Qt 6.11+ SDK with ShaderTools, or set QT_MACOS"
+done
+QT_VERSION="$("$QT/bin/qmake" -query QT_VERSION)"
+case "$QT_VERSION" in
+    6.*) [ "$(printf '%s' "$QT_VERSION" | cut -d. -f2)" -ge 11 ] || die "Qt 6.11+ required (got $QT_VERSION)" ;;
+    *) die "Qt 6.11+ required (got $QT_VERSION)" ;;
+esac
+[ -f "$QT/lib/cmake/Qt6ShaderTools/Qt6ShaderToolsConfig.cmake" ] || die "Qt ShaderTools missing in $QT; install module qtshadertools"
+for plugin in platforms/libqoffscreen.dylib tls/libqsecuretransportbackend.dylib; do
+    [ -f "$QT/plugins/$plugin" ] || die "Qt SDK is missing $plugin"
+done
 
 cd "$REPO"
 GIT_SHA="$(git rev-parse --short HEAD)"
@@ -96,11 +113,38 @@ PYEOF
 QT_MIN="$(find "$SP" -maxdepth 2 -ipath '*pyside6_essentials-*.dist-info/WHEEL' -exec sed -n 's/^Tag: .*macosx_\([0-9]*\)_\([0-9]*\)_.*/\1.\2/p' {} + | sort -V | tail -1 || true)"
 MIN_OS="${QT_MIN:-13.0}"
 
+# ---------------------------------------------------------------- 2b. native remote viewer (mandatory in every release)
+# Its Qt runtime stays inside this nested app, separate from Python/PySide's Qt.
+say "building remote viewer with Qt $QT_VERSION"
+VIEWER_BUILD="$WORK/tablet-mac"
+"$QT/bin/qt-cmake" -S "$REPO/tablet" -B "$VIEWER_BUILD" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+cmake --build "$VIEWER_BUILD" --parallel "${OMP_NUM_THREADS:-3}"
+VIEWER="$C/Helpers/HoloTablet.app"
+mkdir -p "$C/Helpers"
+ditto "$VIEWER_BUILD/HoloTablet.app" "$VIEWER"
+# Deploy QML imports and the native TLS backend explicitly. The offscreen plugin
+# permits the no-network --remote --help artifact smoke test on CI.
+for plugin in platforms/libqoffscreen.dylib tls/libqsecuretransportbackend.dylib; do
+    mkdir -p "$VIEWER/Contents/PlugIns/$(dirname "$plugin")"
+    ditto "$QT/plugins/$plugin" "$VIEWER/Contents/PlugIns/$plugin"
+done
+"$QT/bin/macdeployqt" "$VIEWER" "-qmldir=$REPO/tablet/app/qml" -always-overwrite \
+    "-executable=$VIEWER/Contents/PlugIns/platforms/libqoffscreen.dylib" \
+    "-executable=$VIEWER/Contents/PlugIns/tls/libqsecuretransportbackend.dylib"
+VIEWER_MIN="$("$PY" -I -B "$HERE/viewer_bundle.py" "$VIEWER" --prepare)"
+MIN_OS="$("$PY" -I -B - "$MIN_OS" "$VIEWER_MIN" <<'PYEOF'
+import sys
+print(max(sys.argv[1:], key=lambda v: tuple(int(p) for p in v.split('.'))))
+PYEOF
+)"
+say "remote viewer deployed; combined minimum macOS $MIN_OS"
+
 # ---------------------------------------------------------------- 3. launchers (before include/ is pruned)
 say "compiling the launchers"
 PYLIB="$RES/python/lib/libpython3.9.dylib"
 PYLIB_ID="$(otool -D "$PYLIB" | tail -1)"
-for exe in "$NAME:mac/gui/qt_app.py" "fetch-models:tools/fetch_models.py"; do
+for exe in "$NAME:mac/gui/launch.py" "fetch-models:tools/fetch_models.py"; do
     out="$C/MacOS/${exe%%:*}"
     clang -arch arm64 -mmacosx-version-min=11.0 -O2 -Wall -Werror -I"$RES/python/include/python3.9" \
         -DSCRIPT="\"${exe#*:}\"" "$HERE/launcher.c" -L"$RES/python/lib" -lpython3.9 -o "$out"
@@ -201,8 +245,11 @@ plutil -lint "$C/Info.plist" >/dev/null
 plutil -insert CFBundleIconFile -string AppIcon "$C/Info.plist"
 find "$APP" \( -name __pycache__ -type d -prune -exec rm -rf {} + \) -o \( -name '*.pyc' -type f -delete \)
 say "signing (ad hoc)"
+codesign --force --deep -s - "$VIEWER"
+codesign --verify --deep --strict "$VIEWER"
 codesign --force --deep -s - "$APP"
 codesign --verify --deep --strict "$APP"
+"$PY" -I -B "$HERE/viewer_bundle.py" "$VIEWER" --outer-minimum "$MIN_OS"
 
 # ---------------------------------------------------------------- 8. dist: .app, zip, sha256
 mkdir -p "$DIST"
