@@ -6,7 +6,7 @@ runs. Today's is `seg7_432` (RF-DETR seg-medium, 7 classes, 432 px, conf 0.5). T
 
     deployment/top_model_serving/registry.json      (written by the export job; list of entries, or {"models": [...]})
       entry: id, label, path (absolute, or relative to the registry's folder), res, classes, tau, deployable, sha256;
-             optional cls_cols (logit column of each class), kind ('onnx' | 'pipeline'), group (classes to group), note.
+             optional cls_cols (logit column of each class), kind ('onnx' | 'pipeline' | 'sam31'), group (classes to group), note.
 
 With a separate data root (macshim.ROOT, e.g. the packaged app) the ONNX files live in ROOT/top_model_serving/onnx/. A
 registry.json there is used if present; otherwise the code root's, with its relative paths resolved against ROOT's folder.
@@ -21,6 +21,7 @@ the frozen RfdetrMasker itself.
 import collections
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 import threading
@@ -65,12 +66,13 @@ def _entry(raw, base):
     return e
 
 
-def load_registry(path=REGISTRY, group7=ALL7):
-    """-> (entries in display order, problem or None). The built-in default is always first and always present."""
+def load_registry(path=REGISTRY, group7=ALL7, cloud=False):
+    """-> (entries, problem). Default stays first; only cloud workers offer optional CUDA SAM3.1."""
     entries, problem = [default_entry(group7)], None
     if os.path.exists(path):
         try:
-            raw = json.load(open(path))
+            with open(path) as registry:
+                raw = json.load(registry)
             rows = raw.get('models', raw) if isinstance(raw, dict) else raw
             if isinstance(rows, dict):
                 rows = [dict(v, id=v.get('id', k)) for k, v in rows.items()]
@@ -85,19 +87,31 @@ def load_registry(path=REGISTRY, group7=ALL7):
                     entries.append(e)
         except Exception as ex:
             problem = f'registry {path}: {ex!r}'[:200]
+    if cloud and not any(e['id'] == 'sam31' for e in entries):
+        from sam31_masker import CHECKPOINT, CHECKPOINT_SHA256
+        entries.append(dict(id='sam31', label='SAM3.1 (text prompt, cloud CUDA)', path=CHECKPOINT,
+                            res=1008, classes=['instrument'], cls_cols=[0], tau=0.5, kind='sam31',
+                            deployable=True, sha256=CHECKPOINT_SHA256, group=['instrument'],
+                            note='Independent frames, text prompt; cloud input resized to 1080p', source='built in'))
     if not any(e['id'].lower().startswith('z1') for e in entries):
         entries.append(dict(id='z1', label='Z1: zoom + crop specialist (2-model pipeline)', path='', res=864, classes=['instrument'],
                             cls_cols=[0], tau=0.385, kind='pipeline', deployable=False, sha256=None, group=['instrument'],
                             note='', source='built in'))
     for e in entries:
         e['enabled'], e['reason'] = True, ''
-        if e['kind'] not in ('onnx', 'legacy') or e['id'].lower().startswith('z1'):
+        if e['kind'] == 'sam31' and not cloud:
+            e['enabled'], e['reason'] = False, 'SAM3.1 requires the cloud CUDA worker'
+        elif e['kind'] not in ('onnx', 'legacy', 'sam31') or e['id'].lower().startswith('z1'):
             e['enabled'], e['reason'] = False, 'not yet supported (two-model zoom + crop pipeline)' if e['id'].lower().startswith('z1') \
                 else f"not yet supported (kind {e['kind']!r}, not a single ONNX)"
         elif not e['path'] or not os.path.isfile(e['path']):
             e['enabled'], e['reason'] = False, 'file missing: ' + (e['path'] or '(no path in the registry)')
         elif e['res'] <= 0:
             e['enabled'], e['reason'] = False, 'registry entry has no res'
+        elif e['kind'] == 'sam31':
+            missing = [name for name in ('sam3', 'torch') if importlib.util.find_spec(name) is None]
+            if missing:
+                e['enabled'], e['reason'] = False, 'optional dependency missing: ' + ', '.join(missing)
     return entries, problem
 
 
@@ -175,6 +189,9 @@ class OnnxMasker:
 
 def build_masker(e, threads=4):
     """Entry -> a masker with the RfdetrMasker call contract. Needs macshim.install() to have run (live_masks patch)."""
+    if e['kind'] == 'sam31':
+        from sam31_masker import Sam31Masker
+        return Sam31Masker(e['path'], conf=e['tau'])
     if e['kind'] == 'legacy':
         import live_masks as LM
         return LM.RfdetrMasker(e['path'], threads=threads, conf=e['tau'])
@@ -247,11 +264,13 @@ class MaskerManager:
             with self._load_lock, (self.lock if self.lock is not None else contextlib.nullcontext()):
                 t0 = time.monotonic()
                 self.info[mid]['t_start'] = t0
-                if e.get('sha256'):
+                if e.get('sha256') and e['kind'] != 'sam31':
                     self.info[mid]['sha_ok'] = sha256_of(e['path']).lower() == str(e['sha256']).lower()
                 m = build_masker(e, self.threads)
+                if e['kind'] == 'sam31':
+                    self.info[mid]['sha_ok'] = True  # adapter enforces the official checksum before construction
                 t1 = time.monotonic()
-                m(np.full((1080, 1920, 3), 127, np.uint8))        # warm-up: the first run builds ORT's buffers
+                m(np.full((1080, 1920, 3), 127, np.uint8))        # warm-up: initialize the backend's inference buffers
                 t2 = time.monotonic()
             with self._lock:
                 if self._dropped:                                 # unload() ran while this loaded (Off): keep nothing in memory
