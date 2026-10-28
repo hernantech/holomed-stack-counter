@@ -44,12 +44,45 @@ feed per connection. Multiple clients can view different forwarded feeds. A
 future two-pane client needs two viewer connections and separate decoders and
 overlay state. It does not require a second Jetson uplink copy for each viewer.
 
-## Which Mac app
+## Mac app: rebuild with remote mode
 
 **The published `HolomedStackCounter.app` v0.3.0 is the local-inference Mac app.**
 It does not automatically use the H100, and its model download does not add a
-remote-compute connection. Remote mode was implemented in the Qt tablet client,
-including its Mac desktop build, `HoloTablet.app`.
+remote-compute connection. Rebuilding the current repository adds a startup
+choice to `HolomedStackCounter.app`: **Connect to server** or **Run locally**.
+Remote mode opens the existing viewer bundled inside the app, with the same
+pairing, feed, inference and overlay controls as the iPad client. It skips local
+model checks and downloads. Local mode retains the existing counting application.
+
+On an Apple-silicon development Mac, install Xcode command-line tools, CMake,
+Ninja, and the macOS Qt 6.11.0 kit including ShaderTools. The iOS kit alone is not
+enough to build the Mac viewer. The default kit location is
+`~/Qt/6.11.0/macos`; set `QT_MACOS` if yours is elsewhere.
+
+```sh
+git pull --ff-only
+git submodule update --init colsr/CoLSR
+mac/packaging/build_app.sh
+open dist/HolomedStackCounter.app
+```
+
+Choose **Connect to server**, then use the connection steps below. Qt frameworks
+and plugins are bundled during packaging; users of the resulting app do not
+need the development SDK. A build missing the remote viewer's prerequisites
+fails rather than silently producing a local-only app. The build produces a
+local artifact; it does not publish or replace the existing v0.3.0 release.
+
+For explicit launch modes:
+
+```sh
+dist/HolomedStackCounter.app/Contents/MacOS/HolomedStackCounter --remote
+dist/HolomedStackCounter.app/Contents/MacOS/HolomedStackCounter --local
+```
+
+Existing local arguments such as `--source`, `--selftest` and `--grab` retain
+their local behavior. A failed remote launch reports an error instead of
+starting model setup. Closing the remote viewer ends that mode; reopen the
+main app to choose local mode.
 
 To use the working remote client on a development Mac with the Qt kit installed:
 
@@ -60,10 +93,8 @@ open build/tablet-mac/HoloTablet.app
 ```
 
 See [tablet build prerequisites](../tablet/README.md#build-and-sideload). This
-does not require downloading inference weights onto the client. To make the
-released v0.3 product use cloud compute, it still needs a remote-client mode
-integrating this transport, decoder, overlay and control path, followed by a new
-Mac release. No such replacement release has been published by this rollout.
+standalone viewer remains useful for development and also needs no client-side
+inference weights. No replacement Mac release has been published by this rollout.
 
 ## Connect and control
 
@@ -100,7 +131,7 @@ can then be adjusted independently within the forwarded feeds. Configure
 RealSense first: currently only the two PTZ feeds are configured, and the three-
 feed modes require all their sources. See [RealSense setup](client-source-setup.md).
 
-## Integrating another client, including a future v0.3 remote mode
+## Integrating another client
 
 Reuse [LinkClient](../tablet/app/linkclient.h) and its
 [implementation](../tablet/app/linkclient.cpp), the platform video decoder, and

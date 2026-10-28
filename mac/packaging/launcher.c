@@ -3,7 +3,7 @@
  * Each one embeds the bundled Python (Contents/Resources/python, python-build-standalone 3.9) in its own process and runs
  * one script from Contents/Resources/app with this process's arguments. Running in-process, rather than exec'ing python,
  * keeps the .app as the main bundle, so macOS shows the app's name and Dock icon. build_app.sh compiles it twice:
- *   HolomedStackCounter   -DSCRIPT='"mac/gui/qt_app.py"'      the Qt app (also: --selftest)
+ *   HolomedStackCounter   -DSCRIPT='"mac/gui/launch.py"'      mode chooser (local Qt app also supports --selftest)
  *   fetch-models          -DSCRIPT='"tools/fetch_models.py"'  the weights fetcher (defaults to the app's data root)
  *
  * Python runs isolated, like `python -I`: PYTHON* variables and ~/.local site-packages are ignored. Byte code is cached in
