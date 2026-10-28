@@ -10,6 +10,8 @@
 set -euo pipefail
 APP="$(cd "${1:-dist/HolomedStackCounter.app}" && pwd)"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$HERE/apple_tools.sh"
+use_apple_tools "${XCRUN:-/usr/bin/xcrun}"
 PY="$APP/Contents/Resources/python/bin/python3.9"
 ROOT="$(mktemp -d)"
 trap 'rm -rf "$ROOT"' EXIT

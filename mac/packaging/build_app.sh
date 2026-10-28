@@ -38,6 +38,8 @@ T0=$(date +%s)
 say() { printf '[build %4ss] %s\n' "$(( $(date +%s) - T0 ))" "$*"; }
 die() { echo "build_app.sh: $*" >&2; exit 1; }
 [ "$(uname -s)/$(uname -m)" = Darwin/arm64 ] || die "build on an Apple-silicon Mac (got $(uname -s)/$(uname -m))"
+source "$HERE/apple_tools.sh"
+use_apple_tools "${XCRUN:-/usr/bin/xcrun}"
 # Explicit SDK paths below serve the native build; these variables would leak
 # that SDK's plugins into the separately pinned PySide icon generator.
 unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH
@@ -51,7 +53,7 @@ case "$QT_VERSION" in
     *) die "Qt 6.11+ required (got $QT_VERSION)" ;;
 esac
 [ -f "$QT/lib/cmake/Qt6ShaderTools/Qt6ShaderToolsConfig.cmake" ] || die "Qt ShaderTools missing in $QT; install module qtshadertools"
-for plugin in platforms/libqoffscreen.dylib tls/libqsecuretransportbackend.dylib; do
+for plugin in platforms/libqcocoa.dylib platforms/libqoffscreen.dylib tls/libqsecuretransportbackend.dylib; do
     [ -f "$QT/plugins/$plugin" ] || die "Qt SDK is missing $plugin"
 done
 
@@ -117,21 +119,14 @@ MIN_OS="${QT_MIN:-13.0}"
 # Its Qt runtime stays inside this nested app, separate from Python/PySide's Qt.
 say "building remote viewer with Qt $QT_VERSION"
 VIEWER_BUILD="$WORK/tablet-mac"
+# Keep incremental object files, but recreate the app so old deployed plugins,
+# frameworks and QML imports cannot survive a rebuild.
+rm -rf "$VIEWER_BUILD/HoloTablet.app"
 "$QT/bin/qt-cmake" -S "$REPO/tablet" -B "$VIEWER_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
 cmake --build "$VIEWER_BUILD" --parallel "${OMP_NUM_THREADS:-3}"
 VIEWER="$C/Helpers/HoloTablet.app"
-mkdir -p "$C/Helpers"
-ditto "$VIEWER_BUILD/HoloTablet.app" "$VIEWER"
-# Deploy QML imports and the native TLS backend explicitly. The offscreen plugin
-# permits the no-network --remote --help artifact smoke test on CI.
-for plugin in platforms/libqoffscreen.dylib tls/libqsecuretransportbackend.dylib; do
-    mkdir -p "$VIEWER/Contents/PlugIns/$(dirname "$plugin")"
-    ditto "$QT/plugins/$plugin" "$VIEWER/Contents/PlugIns/$plugin"
-done
-"$QT/bin/macdeployqt" "$VIEWER" "-qmldir=$REPO/tablet/app/qml" -always-overwrite \
-    "-executable=$VIEWER/Contents/PlugIns/platforms/libqoffscreen.dylib" \
-    "-executable=$VIEWER/Contents/PlugIns/tls/libqsecuretransportbackend.dylib"
+bash "$HERE/deploy_viewer.sh" "$QT" "$VIEWER_BUILD/HoloTablet.app" "$VIEWER" "$REPO/tablet/app/qml"
 VIEWER_MIN="$("$PY" -I -B "$HERE/viewer_bundle.py" "$VIEWER" --prepare)"
 MIN_OS="$("$PY" -I -B - "$MIN_OS" "$VIEWER_MIN" <<'PYEOF'
 import sys

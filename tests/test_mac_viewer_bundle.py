@@ -98,8 +98,11 @@ class PackagingPrerequisiteTests(unittest.TestCase):
             uname = tools / 'uname'
             uname.write_text('#!/bin/sh\ncase "$1" in -s) echo Darwin;; -m) echo arm64;; esac\n')
             uname.chmod(0o755)
+            xcrun = tools / 'xcrun'
+            xcrun.write_text('#!/bin/sh\nprintf "%s\\n" "$TEST_APPLE_OTOOL"\n')
+            xcrun.chmod(0o755)
             sdk = root / 'Qt SDK'
-            env = dict(os.environ, PATH=str(tools) + os.pathsep + os.defpath, QT_MACOS=str(sdk),
+            env = dict(os.environ, PATH=str(tools) + os.pathsep + os.defpath, QT_MACOS=str(sdk), XCRUN=str(xcrun), TEST_APPLE_OTOOL=str(tools / 'otool'),
                        BUILD_DIR=str(root / 'build'), CACHE_DIR=str(root / 'cache'), DIST_DIR=str(root / 'dist'))
             script = MODULE.parent / 'build_app.sh'
             result = subprocess.run(['/bin/bash', str(script)], env=env, capture_output=True, text=True, timeout=5)
