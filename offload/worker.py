@@ -391,7 +391,8 @@ class _Outbox:
                     if current:P.send_message(sock,message)
                 if not messages: P.send_message(sock, dict(type='ping'))
                 write_status(self.connected, self.health())
-        except (OSError, ValueError, ConnectionError):
+        except (OSError, ValueError, ConnectionError) as exc:
+            print(f'worker link write failed: {type(exc).__name__}', flush=True)
             stop.set()
             try: sock.shutdown(socket.SHUT_RDWR)
             except OSError: pass
@@ -524,14 +525,17 @@ def run(args, engine=None, stop=None, engine_factory=None):
                         # context, cached labels and queued results before any new emit.
                         with runtime.cv:
                             if error or decoder.reset_count != previous_reset or (frames and meta['stream_id'] in decode_errors):
+                                print('worker decoder reset: ' + ('decode failed' if error else 'frame discontinuity'), flush=True)
                                 runtime.reset_feed(meta['stream_id']);portal.reset_feed(meta)
                                 if not error:decode_errors.discard(meta['stream_id'])
                             portal.publish_video(meta,au)
                             if error:runtime.set_error(meta['stream_id'],error)
                             else:
                                 for metadata, bgr in frames: runtime.submit(metadata,bgr)
-            except (OSError, ValueError, ConnectionError):
-                pass  # no credentials or source URLs in logs
+            except (OSError, ValueError, ConnectionError) as exc:
+                # Exception text can contain credentials or source URLs. A class
+                # distinguishes timeouts, TLS failures and framing errors safely.
+                print(f'worker link read failed: {type(exc).__name__}', flush=True)
             finally:
                 outbox.connected = False
                 runtime.set_streams({});outbox.invalidate();portal.set_connected(False)
