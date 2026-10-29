@@ -11,6 +11,7 @@ import time
 from types import SimpleNamespace
 
 from . import protocol as P
+from .campaign import CampaignClient, RetryableCampaignError, TAXONOMY, is_campaign
 
 
 class _NullRecorder:
@@ -26,6 +27,9 @@ class InferenceEngine:
         self.error = None
         self.ready = False
         self.track_nid = 0
+        self.campaign_client = CampaignClient()
+        self.campaign_model = None
+        self.campaign_active = None
 
     def configure(self, stream):
         self.stream = P.validate_stream(stream)
@@ -34,6 +38,16 @@ class InferenceEngine:
             self.ready = self.stream['settings']['power'] != 'off'
             return
         try:
+            if is_campaign(self.stream['settings']['mask_model']):
+                # Campaign recipes bypass all legacy loading, grouping and counting.
+                self.close()
+                self.campaign_model = self.stream['settings']['mask_model']
+                row = next((r for r in self.campaign_client.catalog(force=True) if r['id'] == self.campaign_model), None)
+                if not row or not row['enabled']:
+                    raise RuntimeError(row['reason'] if row else 'unknown campaign recipe')
+                self.ready = self.stream['settings']['power'] != 'off'
+                return
+            self.campaign_model = self.campaign_active = None
             self._configure_production()
             self.ready = self.stream['settings']['power'] != 'off'
         except Exception as e:
@@ -133,6 +147,8 @@ class InferenceEngine:
 
     def state(self):
         p, s = self.pipeline, self.stream['settings'] if self.stream else {}
+        if self.campaign_model:
+            return self._campaign_state(s)
         if p:
             models = p.models_state()
             models['mask']['selected'] = s.get('mask_model')
@@ -149,8 +165,34 @@ class InferenceEngine:
             toggles = dict(counter=s.get('counter', False), masks=s.get('masks', False))
         models['mask'].update(prompt=s.get('sam3_prompt', 'surgical instrument'),
                               prompt_supported=s.get('mask_model') == 'sam31')
+        if not self.synthetic:
+            models['mask']['options'] = list(models['mask'].get('options', [])) + self.campaign_client.catalog()
         runtime.update(decoder='software', synthetic=self.synthetic, error=self.error)
         return dict(ready=self.ready, runtime=runtime, models=models, power=power, toggles=toggles, error=self.error)
+
+    def _campaign_state(self, settings):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        mac = os.path.join(root, 'mac')
+        if mac not in sys.path: sys.path.insert(0, mac)
+        import modelzoo
+        entries, _ = modelzoo.load_registry(cloud=True)
+        options = [dict(e, state='idle' if e['enabled'] else 'disabled', cached=False) for e in entries]
+        options += self.campaign_client.catalog()
+        active = self.campaign_active
+        for row in options:
+            if row['id'] == active: row['state'] = 'ready'
+        counter = dict(supported=False, enabled=False, selected=settings.get('counter_heads'), active=None,
+                       reason='Automatic counting is unavailable for campaign recipes',
+                       options=[dict(c, enabled=False, reason='Unavailable for campaign recipes') for c in modelzoo.macshim.COUNTERS])
+        models = dict(mask=dict(selected=self.campaign_model, active=active, options=options, error=self.error,
+                                counter_supported=False, taxonomy=TAXONOMY, prompt_supported=False),
+                      counter=counter, device=dict(selected='campaign_service', running='native_cuda_service' if active else None,
+                                                   options=[dict(id='campaign_service', label='Isolated H100 CUDA runtime', available=True)]))
+        runtime = dict(masker='ready (isolated native CUDA)' if active else 'waiting for a native 4K frame',
+                       counter='unsupported', decoder='software', backend='campaign_http', error=self.error)
+        return dict(ready=self.ready, runtime=runtime, models=models, power=dict(state=settings.get('power', 'off')),
+                    toggles=dict(counter=False, masks=settings.get('masks', False), overlay=True, instances=True,
+                                 boxes=True, points=False, heat=False, minp=.2), error=self.error)
 
     def infer(self, bgr, meta):
         if not self.ready: return None
@@ -161,6 +203,15 @@ class InferenceEngine:
                         synthetic=True, source=self.stream['stream_id'], wall=time.time(), counter=False,
                         mask_model='synthetic', counter_heads='synthetic', n_inst=0, classes={}, t_ms={}, rate_hz=0,
                         stacks=[], instances=[])
+        if self.campaign_model:
+            try:
+                result = self.campaign_client.infer(self.campaign_model, bgr, meta)
+            except Exception as exc:
+                self.error = str(exc)[:500]
+                raise
+            self.error = None
+            self.campaign_active = self.campaign_model
+            return result
         import cv2
         import recorder
         import pipeline as module
@@ -193,3 +244,5 @@ class InferenceEngine:
             p.stop.set()
             p.mm.unload()
             if p.lc is not None: p._drop_counter()
+            self.pipeline = None
+        self.campaign_active = None

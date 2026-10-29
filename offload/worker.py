@@ -14,6 +14,12 @@ import time
 import uuid
 
 from . import protocol as P
+from .campaign import RetryableCampaignError, is_campaign
+
+
+def inference_period(settings):
+    counting = settings['counter'] and not is_campaign(settings['mask_model'])
+    return settings['count_period'] if counting else settings['mask_period']
 
 
 def normalize_fingerprint(value):
@@ -129,14 +135,25 @@ class WorkerRuntime:
                     record.update({k: meta[k] for k in ('stream_id','session_id','config_epoch','seq','capture_monotonic_us')})
                     P.validate_result(record)
                     with self.cv:
-                        if gen == self.generation: self.emit(dict(type='result', result=record))
+                        if gen == self.generation:
+                            if getattr(self.engine, 'campaign_model', None):
+                                self.last_state = self._state(stream)
+                                self.emit(dict(type='state', state=self.last_state))
+                            self.emit(dict(type='result', result=record))
+                except RetryableCampaignError as e:
+                    with self.cv:
+                        if gen == self.generation:
+                            self.last_state = dict(self._state(stream), ready=True, error=str(e))
+                            self.emit(dict(type='state', state=self.last_state))
+                    next_infer = time.monotonic() + e.retry_after
+                    continue
                 except Exception as e:
                     with self.cv:
                         if gen == self.generation:
                             self.last_state = self._state(stream, f'inference failed: {type(e).__name__}: {e}'[:500])
                             self.emit(dict(type='state', state=self.last_state))
                 s = stream['settings']
-                next_infer = start+(s['count_period'] if s['counter'] else s['mask_period'])
+                next_infer = start+inference_period(s)
         finally:
             self.engine.close()
 
@@ -273,13 +290,25 @@ class MultiWorkerRuntime:
                         if not c['state']['ready']:continue
                         started=time.monotonic()
                         record=c['engine'].infer(bgr,meta)
-                        s=stream['settings'];c['next_infer']=started+(s['count_period'] if s['counter'] else s['mask_period'])
+                        s=stream['settings'];c['next_infer']=started+inference_period(s)
                         if record is None:continue
                         record=dict(record,v=1,frame=dict(width=1920,height=1080))
                         record.update({k:meta[k] for k in ('stream_id','session_id','config_epoch','seq','capture_monotonic_us')})
                         P.validate_result(record)
                         with self.cv:
-                            if self._current(feed,c):self.emit(dict(type='result',result=record))
+                            if self._current(feed,c):
+                                if getattr(c['engine'], 'campaign_model', None):
+                                    state=dict(c['engine'].state(), inference_enabled=True)
+                                    state.update({k:stream[k] for k in ('stream_id','session_id','config_epoch')})
+                                    c['state']=state
+                                    self.emit(dict(type='state',state=state))
+                                self.emit(dict(type='result',result=record))
+                except RetryableCampaignError as e:
+                    with self.cv:
+                        if self._current(feed,c):
+                            c['next_infer']=time.monotonic()+e.retry_after
+                            c['state']=dict(c['state'],ready=True,error=str(e))
+                            self.emit(dict(type='state',state=c['state']))
                 except Exception as e:
                     with self.cv:
                         if self._current(feed,c):
