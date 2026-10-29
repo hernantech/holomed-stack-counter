@@ -6,10 +6,17 @@ paired viewer listener relays the uploaded compressed video, with separate cloud
 storage. It defaults off; when enabled, bind explicitly to loopback or the cloud host's Tailscale IPv4 address.
 The cloud does no video encoding and Compose publishes no ports. Jetson ARM/JetPack deployment is separate.
 
-The worker decodes complete H.264/HEVC access units in software with PyAV and resizes decoded BGR frames to
-1920×1080 with `INTER_AREA`. Inference remains fp32, TF32 disabled, with the existing counting/tracking math.
+The worker decodes complete H.264/HEVC access units in software with PyAV. The legacy inference path resizes BGR frames to
+1920×1080 with `INTER_AREA`; SAM and campaign recipes receive the original decoded pixels. Legacy inference remains
+fp32, TF32 disabled, with the existing counting/tracking math.
 It isolates decoder and inference history per feed, serializes inference fairly, and keeps only the newest pending
 frame per inference-enabled feed. Video-only feeds relay compressed bytes without loading inference models.
+
+**Current H100 deployment (2026-10-29):** application `ac25d48` is healthy and connected, with 17 enabled model choices.
+Ten campaign recipes run through the isolated loopback CUDA service using existing checkpoints. Their source qualification
+remains failed/pending; availability is explicitly experimental. They require native 3840×2160 input and bypass legacy
+counting. See the [rollout and rollback record](campaign-rollout-2026-10-29.md) and
+[client selection/rebuild guide](../../docs/cloud-client-guide.md#experimental-campaign-recipes).
 
 ## Pinned stack and compatibility
 
@@ -40,7 +47,8 @@ The pinned checkout and inference algorithms are untouched. The runtime contains
 
 Top-level model dependencies and build tools have exact version pins; apt packages and transitive Python dependencies
 still follow their repositories. For release reproducibility, retain the built image digest and resolved `pip freeze`
-alongside the source commit. This repository does not assert that an image has been published or GPU-validated.
+alongside the source commit. Images are not published to a registry by this change; the dated rollout records identify
+the exact locally built images and bounded GPU checks that have actually passed.
 
 For the separately installed SAM3.1 backend, see [the optional SAM3.1 image and checkpoint recipe](SAM31.md).
 It derives from the existing image, verifies all added wheel hashes, and preserves the validated base dependencies.
@@ -74,9 +82,9 @@ tailscale ping JETSON_TAILNET_NAME
 docker run --rm --gpus all nvidia/cuda:12.8.1-runtime-ubuntu22.04 nvidia-smi
 ```
 
-Read-only H100 inspection on 2026-10-27 found Ubuntu 22.04 x86_64, driver 580.178.04, toolkit 12.9, and no Docker or
-Tailscale. It lacked `libnvcuvid`/`libnvidia-encode`; host FFmpeg 4.4 lacked `fps_mode`. These facts are prerequisites to
-resolve during a later rollout, not completed setup. The software decoder needs neither NVDEC nor NVENC. Future
+The initial H100 inspection on 2026-10-27 found Ubuntu 22.04 x86_64, driver 580.178.04 and toolkit 12.9 before Docker
+and Tailscale were installed for the subsequent live deployment. It lacked `libnvcuvid`/`libnvidia-encode`; host FFmpeg 4.4
+lacked `fps_mode`. The software decoder needs neither NVDEC nor NVENC. Future
 hardware decode requires matching host video-driver libraries and measured decoder validation; `video` capability
 alone cannot create absent libraries or hardware. `preflight --runtime` reports NVDEC library availability separately.
 
@@ -266,8 +274,9 @@ instead: 20 fps, 4 Mbit/s, encoded on the AGX from its decoded frames only while
 `local_reduced` in the feed's portal state. The cloud relay does the same for its remote viewers
 (`offload/viewer_rendition.py`): it decodes the relayed native AUs and re-encodes them with libx264 (about 1.5 cores on the
 H100 host for a 4K HEVC feed), shown as `reduced` in the feed's state. The native stream and the uplink do not change. Source and forwarded dimensions,
-fps, profile and errors are reported separately. Reduced inputs are resized to existing 1080p inference coordinates;
-assess their accuracy separately. Encoder failure appears as a pending/error or failed feed, never an applied quality claim.
+fps, profile and errors are reported separately. Legacy inference resizes reduced inputs to existing 1080p coordinates;
+assess their accuracy separately. Native-4K campaign recipes reject reduced inputs. Encoder failure appears as a
+pending/error or failed feed, never an applied quality claim.
 
 ## Local and cloud viewers
 
@@ -314,12 +323,13 @@ Stop only this Compose project with `docker compose --env-file /etc/holomed/clou
 Keep `/srv/holomed-cloud/data`, token and pairing folder. To revert a cloud image, restore the previous recorded digest
 in `HOLOMED_IMAGE`, pull it, and run `up -d --no-build`. Stop the offload edge before restoring the previous Jetson
 service on shared camera/ports; use the existing [Jetson rollback instructions](../../tablet/jetson/README.md).
-This development iteration does not replace any live Jetson service or change ComfyUI.
+The 2026-10-29 campaign rollout changes only the H100 worker and isolated runtime; AGX and ComfyUI remain unchanged.
 
-Completed development checks are lightweight static/config/shell/unit and model-bundle tests, including tiny model-free
-TLS transport/viewer fixtures. A fresh AGX NVENC probe could not execute because SSH timed out; earlier live PTZ decode
-verification does not establish native hardware encoding behavior. The H100 lacked Docker and Tailscale at inspection,
-so image build and rollout remain operator work. The following remain acceptance work, **not run by this implementation**:
+Initial development checks covered static/config/shell/unit and model-bundle behavior, including tiny model-free
+TLS transport/viewer fixtures. Subsequent image builds, actual CUDA checks and live rollouts are recorded in
+[SAM rollout](sam31-rollout-2026-10-27.md) and [campaign rollout](campaign-rollout-2026-10-29.md).
+Those bounded checks do not constitute full hardware/network/accuracy qualification. For a new host or a broader
+acceptance campaign, validate the following separately:
 
 - Build the actual image, run `pip check`, inspect image history/context for secrets and retain digest/dependency inventory.
 - Run GPU preflight on H100 and RTX PRO 6000 Blackwell; verify the extension imports and executes on each architecture.

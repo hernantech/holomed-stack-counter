@@ -169,6 +169,34 @@ its own model resize. Returned masks and boxes use the existing 1080p overlay
 grid. Lower-resolution uplink profiles reduce the input pixels available to SAM.
 See [SAM image and checkpoint installation](../deploy/cloud/SAM31.md).
 
+## Experimental campaign recipes
+
+The H100 now advertises ten additional choices under **Mask model**: five
+segmentation recipes and five segmentation-plus-family recipes. Their IDs start
+with `campaign_`. Select a forwarded feed using **native** quality and an actual
+3840×2160 camera source, choose the recipe, then choose **Run**. Reduced-resolution
+input is rejected with an explicit error; it is never enlarged to satisfy the
+recipe. Each recipe uses the pinned L2 / parent-seed-42 variant and, for family
+classification, head-seed-42.
+
+The worker sends original decoded frames to an isolated native CUDA service on
+the same H100. Clients still receive compressed video and separate polygons in
+the 1920×1080 overlay grid. Segmentation-only results are generic instruments;
+classification recipes return seven instrument families with distinct colors.
+These recipes do not support the legacy stack-counting pipeline. Per-family
+instance totals describe returned masks, not estimates of hidden stacked items.
+
+All ten are available for **experimental execution**. This is not successful
+H100 source-parity qualification: the five segmentation recipes failed that
+comparison and the five classifier comparisons remain pending. The rebuilt
+client shows this status and disables unsupported counting controls. Existing
+clients can receive the dynamic model catalog, but rebuild for the explanatory
+status, capability controls and neutral generic/unknown colors. No new client
+binary was built or installed during this rollout.
+
+See [client behavior](tablet-campaign-selector.md) and the
+[deployment and verification record](../deploy/cloud/campaign-rollout-2026-10-29.md).
+
 ## Integrating another client
 
 Reuse [LinkClient](../tablet/app/linkclient.h) and its
@@ -234,6 +262,7 @@ sudo docker exec holomed-cloud-worker-1 cat /run/holomed/status.json
 Check `connected`, `error`, per-feed power/readiness and portal source status,
 not just Docker health. The live setup has passed a short 4K video and accepted
 CUDA segmentation/count check. It has not passed a sustained all-three-feed
-uplink benchmark. The ten new research configurations are a separate integration
-and qualification task; their presence in a staging folder does not make them
-available in the live model selector. See [active workstreams](active-workstreams.md).
+uplink benchmark. The ten campaign recipes are now selectable, with qualification
+still failed/pending as described above. The rollout preserved PTZ 5x on SAM 3.1
+with power **Off**; choose **Run** when ready to process frames. See
+[active workstreams](active-workstreams.md).
