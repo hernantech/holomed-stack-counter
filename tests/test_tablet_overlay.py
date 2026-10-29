@@ -45,7 +45,7 @@ class TabletOverlayTests(unittest.TestCase):
         # Read the production emission order; rasterize a minimal witness using
         # those passes, colors and widths. Qt-specific rendering stays untested.
         rebuild = self.cpp.split('void Overlay::rebuild()', 1)[1]
-        order = sorted(((rebuild.index('shapes.at(kPalette'), 'instances'),
+        order = sorted(((rebuild.index('shapes.at(instanceColor'), 'instances'),
                         (rebuild.index('shapes.at(c,'), 'stacks')))
         for state, color, width in [('settled', (63,182,168), 3), ('occluded', (229,115,106), 3),
                                     ('lost', (154,157,163), 3), ('counter-off', (106,112,118), 1)]:
@@ -63,6 +63,31 @@ class TabletOverlayTests(unittest.TestCase):
         self.assertIn('shapes.at(c, (skipped ?', rebuild)
         self.assertIn('const int style = (!skipped && (occ || lost)) ? 2 : 1;', rebuild)
         self.assertIn('color: model.textColor', self.qml)
+
+    def test_campaign_sentinels_use_neutral_distinct_colors_without_legacy_remap(self):
+        generic = re.search(r'kCampaignGeneric\((0x[0-9A-Fa-f]+), (0x[0-9A-Fa-f]+), (0x[0-9A-Fa-f]+)\)', self.cpp)
+        unknown = re.search(r'kCampaignUnknown\((0x[0-9A-Fa-f]+), (0x[0-9A-Fa-f]+), (0x[0-9A-Fa-f]+)\)', self.cpp)
+        neutral = [tuple(int(c, 16) for c in match.groups()) for match in (generic, unknown)]
+        self.assertEqual(len(set(self.palette[:7] + neutral)), 9)
+        self.assertTrue(all(len(set(color)) == 1 for color in neutral))
+        helper = self.cpp.split('QColor instanceColor(', 1)[1].split('const QColor kQuinn', 1)[0]
+        self.assertIn('if (campaign && cid == 7)\n        return kCampaignGeneric;', helper)
+        self.assertIn('if (campaign && cid == 8)\n        return kCampaignUnknown;', helper)
+        self.assertIn('return kPalette[((cid % 8) + 8) % 8];', helper)
+        rebuild = self.cpp.split('void Overlay::rebuild()', 1)[1]
+        self.assertIn('m_rec.value(QStringLiteral("taxonomy")).toString() == QLatin1String("instrument_families_v1")', rebuild)
+        self.assertIn('stacks = campaign ? QJsonArray()', rebuild)
+        self.assertIn('counter = !campaign &&', rebuild)
+        # Raster witness for all seven original IDs plus the two sentinels.
+        image = np.zeros((30, 9 * 30, 3), np.uint8)
+        for cid, color in enumerate(self.palette[:7] + neutral):
+            points = np.array([[cid*30+3,3],[cid*30+25,3],[cid*30+25,25],[cid*30+3,25]], np.int32)
+            cv2.polylines(image, [points], True, color, 2)
+            self.assertEqual(tuple(image[3,cid*30+10]), color)
+        # Legacy IDs7 and8 still follow the original palette/wrap fallback.
+        self.assertNotIn(self.palette[7], neutral)
+        self.assertNotEqual(self.palette[0], neutral[1])
+
 
     def test_count_pulse_keeps_tag_cue_without_recoloring_class_contours(self):
         pulse = self.qml.split('model: backend.pulseModel', 1)[1].split('model: backend.glanceModel', 1)[0]

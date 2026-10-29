@@ -17,6 +17,19 @@ namespace {
 // mac/gui/overlay_draw.py constants, BGR there, RGB here
 const QColor kPalette[8] = {QColor(0x28, 0x96, 0xFF), QColor(0x6E, 0xD2, 0xC8), QColor(0xAA, 0x6E, 0xE6), QColor(0x96, 0xDC, 0x96),
                             QColor(0x96, 0xC8, 0xFF), QColor(0xAA, 0xAA, 0xAA), QColor(0x50, 0x78, 0xC8), QColor(0xC8, 0xE6, 0xB4)};
+// Campaign sentinels are presentation-only IDs, not legacy classes7/0.
+const QColor kCampaignGeneric(0xDC, 0xDC, 0xDC), kCampaignUnknown(0x78, 0x78, 0x78);
+
+QColor instanceColor(const QJsonObject &instance, bool campaign)
+{
+    const int cid = instance.value(QStringLiteral("class_id")).toInt();
+    if (campaign && cid == 7)
+        return kCampaignGeneric;
+    if (campaign && cid == 8)
+        return kCampaignUnknown;
+    return kPalette[((cid % 8) + 8) % 8];
+}
+
 const QColor kQuinn(0xFF, 0x8C, 0x00), kQuentin(0xFF, 0x00, 0xFF);
 const QColor kBoxHi(0x00, 0xFF, 0xFF), kBoxLo(0x6E, 0x6E, 0x6E);
 const QColor kStackOk(0x3F, 0xB6, 0xA8), kStackOcc(0xE5, 0x73, 0x6A), kStackSkip(0x6A, 0x70, 0x76);
@@ -257,9 +270,12 @@ void Overlay::rebuild()
         return out;
     };
 
-    const QJsonArray stacks = m_rec.value(QStringLiteral("stacks")).toArray();
+    const bool campaign = m_rec.value(QStringLiteral("taxonomy")).toString() == QLatin1String("instrument_families_v1");
+    const QJsonArray stacks = campaign ? QJsonArray() : m_rec.value(QStringLiteral("stacks")).toArray();
     const QJsonArray inst = m_rec.value(QStringLiteral("instances")).toArray();
-    const bool counter = m_rec.value(QStringLiteral("counter")).toBool();
+    const bool counter = !campaign && m_rec.value(QStringLiteral("counter")).toBool();
+    if (campaign)
+        m_pulses->setRows({});
     Groups shapes;
 
     if (m_opt.boxes)
@@ -295,8 +311,7 @@ void Overlay::rebuild()
     if (m_opt.instances)
         for (const auto &v : inst) {
             const QJsonObject d = v.toObject();
-            const int cid = d.value(QStringLiteral("class_id")).toInt();
-            shapes.at(kPalette[((cid % 8) + 8) % 8], std::max(1.0, 2 * s) * iz) += polys(d.value(QStringLiteral("polys")).toArray());
+            shapes.at(instanceColor(d, campaign), std::max(1.0, 2 * s) * iz) += polys(d.value(QStringLiteral("polys")).toArray());
         }
     m_shapes->setRows(shapes.rows());
 
