@@ -34,6 +34,34 @@ QJsonObject obj(const QJsonObject &o, const char *k)
     return o.value(QLatin1String(k)).toObject();
 }
 
+QJsonObject activeMaskOption(const QJsonObject &st)
+{
+    const QJsonObject mask = obj(obj(st, "models"), "mask");
+    const QString id = mask.value(QStringLiteral("active")).toString(mask.value(QStringLiteral("selected")).toString());
+    for (const auto &v : mask.value(QStringLiteral("options")).toArray())
+        if (v.toObject().value(QStringLiteral("id")).toString() == id)
+            return v.toObject();
+    return {};
+}
+
+bool counterSupported(const QJsonObject &st)
+{
+    const QJsonObject models = obj(st, "models"), counter = obj(models, "counter");
+    return obj(models, "mask").value(QStringLiteral("counter_supported")) != QJsonValue(false)
+        && counter.value(QStringLiteral("supported")) != QJsonValue(false)
+        && counter.value(QStringLiteral("enabled")) != QJsonValue(false)
+        && activeMaskOption(st).value(QStringLiteral("counter_supported")) != QJsonValue(false);
+}
+
+QString counterUnavailableNote(const QJsonObject &st)
+{
+    const QJsonObject counter = obj(obj(st, "models"), "counter");
+    const QString reason = counter.value(QStringLiteral("reason")).toString();
+    return reason.isEmpty() ? QStringLiteral("Counting is unavailable for this model. Instance masks are shown without stack counts.")
+                            : QStringLiteral("Counting unavailable: %1").arg(reason);
+}
+
+
 QString elapsed(double s)
 {
     const int t = int(s);
@@ -55,6 +83,8 @@ QString size(double b)
 QList<QVariantMap> stackRows(const QJsonObject &st)
 {
     QList<QVariantMap> out;
+    if (!counterSupported(st))
+        return out;
     const QJsonObject r = obj(st, "result");
     for (const auto &v : r.value(QStringLiteral("stacks")).toArray()) {
         const QJsonObject x = v.toObject();
@@ -93,6 +123,8 @@ QString emptyNote(const QJsonObject &st)
     const QString power = obj(st, "power").value(QStringLiteral("state")).toString(QStringLiteral("running"));
     if (tg.value(QStringLiteral("masks")) == QJsonValue(false))
         return QStringLiteral("Segmentation is off. Turn it on in Layers.");
+    if (!counterSupported(st))
+        return counterUnavailableNote(st);
     if (!tg.value(QStringLiteral("counter")).toBool())
         return QStringLiteral("The counter is off.");
     if (r.isEmpty()) {
@@ -138,20 +170,22 @@ QVariantMap chrome(const QJsonObject &st)
         m[QStringLiteral("sourceDetail")] = QString();
 
     const QString power = P.value(QStringLiteral("state")).toString(QStringLiteral("running"));
+    const bool canCount = counterSupported(st);
     QString ut;
     const char *utint = FAINT;
     if (!r.isEmpty()) {
         const double age = r.value(QStringLiteral("age_s")).toDouble();
         const double took = obj(r, "t_ms").value(QStringLiteral("total")).toDouble() / 1000.0;
         ut = QStringLiteral("%1 updated %2 s ago, %3 s per update")
-                 .arg(r.value(QStringLiteral("counter")).toBool() ? QStringLiteral("Count") : QStringLiteral("Masks"))
+                 .arg(canCount && r.value(QStringLiteral("counter")).toBool() ? QStringLiteral("Count") : QStringLiteral("Masks"))
                  .arg(std::lround(age)).arg(took, 0, 'f', 1);
         utint = age < 12 ? ACCENT : age < 30 ? WARN : BAD;
         if (power != QLatin1String("running"))
-            ut = QStringLiteral("%1, last count %2 s ago").arg(power == QLatin1String("paused") ? QStringLiteral("Paused") : QStringLiteral("Off")).arg(std::lround(age)),
+            ut = (canCount ? QStringLiteral("%1, last count %2 s ago") : QStringLiteral("%1, last update %2 s ago")).arg(power == QLatin1String("paused") ? QStringLiteral("Paused") : QStringLiteral("Off")).arg(std::lround(age)),
             utint = MUTED;
     } else {
-        ut = !tg.value(QStringLiteral("counter")).toBool() ? QStringLiteral("Counter off") : QStringLiteral("Waiting for the first count");
+        ut = !canCount ? QStringLiteral("Waiting for instance masks · counting unavailable")
+                      : !tg.value(QStringLiteral("counter")).toBool() ? QStringLiteral("Counter off") : QStringLiteral("Waiting for the first count");
         if (power != QLatin1String("running"))
             ut = power == QLatin1String("paused") ? QStringLiteral("Paused") : QStringLiteral("Models off");
     }
@@ -167,7 +201,7 @@ QVariantMap chrome(const QJsonObject &st)
     const char *ptint = FAINT;
     const double since = P.value(QStringLiteral("since_s")).toDouble();
     if (power == QLatin1String("paused"))
-        pt = QStringLiteral("Paused: models in memory, no counting"), ptint = WARN;
+        pt = canCount ? QStringLiteral("Paused: models in memory, no counting") : QStringLiteral("Paused: models in memory, no inference"), ptint = WARN;
     else if (power == QLatin1String("off")) {
         const double freed = P.value(QStringLiteral("rss_before_gb")).toDouble() - P.value(QStringLiteral("rss_after_gb")).toDouble();
         pt = QStringLiteral("Models off") + (P.value(QStringLiteral("rss_after_gb")).isDouble() && freed > 0.05
@@ -178,7 +212,7 @@ QVariantMap chrome(const QJsonObject &st)
     else if (P.value(QStringLiteral("pending")).toString() == QLatin1String("resume"))
         pt = QStringLiteral("Resuming…"), ptint = ACCENT;
     else if (P.value(QStringLiteral("first_update_s")).isDouble() && since < 20)
-        pt = QStringLiteral("Counting again %1 s after %2").arg(P.value(QStringLiteral("first_update_s")).toDouble(), 0, 'f', 1)
+        pt = (canCount ? QStringLiteral("Counting again %1 s after %2") : QStringLiteral("Inference resumed %1 s after %2")).arg(P.value(QStringLiteral("first_update_s")).toDouble(), 0, 'f', 1)
                  .arg(P.value(QStringLiteral("load_s")).isDouble() ? QStringLiteral("reloaded") : QStringLiteral("resumed")),
         ptint = ACCENT;
     m[QStringLiteral("powerText")] = pt;
@@ -209,7 +243,7 @@ QVariantMap widgetState(const QJsonObject &st)
     const QString kind = src.value(QStringLiteral("kind")).toString();
     const QString power = obj(st, "power").value(QStringLiteral("state")).toString(QStringLiteral("running"));
     QVariantMap w{
-        {QStringLiteral("tgCounter"), tg.value(QStringLiteral("counter")).toBool()},
+        {QStringLiteral("tgCounter"), counterSupported(st) && tg.value(QStringLiteral("counter")).toBool()},
         {QStringLiteral("tgMasks"), tg.value(QStringLiteral("masks")).toBool()},
         {QStringLiteral("tgInstances"), tg.value(QStringLiteral("instances")).toBool()},
         {QStringLiteral("tgOverlay"), tg.value(QStringLiteral("overlay")).toBool()},
@@ -233,7 +267,8 @@ QList<QVariantMap> serverRows(const QJsonObject &st)
     QList<QVariantMap> out;
     const QJsonObject rt = obj(st, "runtime"), models = obj(st, "models"), r = obj(st, "result");
     const QJsonObject counter = obj(models, "counter");
-    out << row(QStringLiteral("Counter"), counter.value(QStringLiteral("label")).toString(QStringLiteral("–")));
+    out << row(QStringLiteral("Counter"), counterSupported(st) ? counter.value(QStringLiteral("label")).toString(QStringLiteral("–"))
+                                                             : counterUnavailableNote(st));
     out << row(QStringLiteral("Mask model"), r.value(QStringLiteral("mask_model")).toString(QStringLiteral("–")));
     out << row(QStringLiteral("Device"), rt.value(QStringLiteral("device")).toString(QStringLiteral("–")));
     out << row(QStringLiteral("Threads"), rt.value(QStringLiteral("threads")).toString(QStringLiteral("–")));
@@ -260,8 +295,47 @@ QString cap(QString s)
     return s;
 }
 
+QString campaignOptionNote(const QJsonObject &o)
+{
+    const QJsonObject input = obj(o, "input"), output = obj(o, "output");
+    const int iw = input.value(QStringLiteral("width")).toInt(o.value(QStringLiteral("input_width")).toInt());
+    const int ih = input.value(QStringLiteral("height")).toInt(o.value(QStringLiteral("input_height")).toInt());
+    const int ow = output.value(QStringLiteral("width")).toInt(o.value(QStringLiteral("output_width")).toInt());
+    const int oh = output.value(QStringLiteral("height")).toInt(o.value(QStringLiteral("output_height")).toInt());
+    QStringList bits;
+    if (iw > 0 && ih > 0)
+        bits << (iw == 3840 && ih == 2160 ? QStringLiteral("Native 4K input (%1×%2)") : QStringLiteral("Native input %1×%2")).arg(iw).arg(ih);
+    if (ow > 0 && oh > 0)
+        bits << QStringLiteral("%1×%2 output").arg(ow).arg(oh);
+    const QJsonValue qualification = o.value(QStringLiteral("qualification"));
+    const QJsonObject q = qualification.toObject();
+    const QString status = qualification.isString() ? qualification.toString()
+        : q.value(QStringLiteral("status")).toString(q.value(QStringLiteral("state")).toString(q.value(QStringLiteral("label")).toString(QStringLiteral("pending"))));
+    bits << QStringLiteral("Qualification: %1").arg(status.isEmpty() ? QStringLiteral("pending") : status);
+    const QString task = o.value(QStringLiteral("task")).toString();
+    if (!task.isEmpty())
+        bits << task;
+    const int nc = o.value(QStringLiteral("classes")).toArray().size();
+    if (nc > 0)
+        bits << (nc == 1 ? QStringLiteral("one class") : QStringLiteral("%1 classes").arg(nc));
+    if (o.value(QStringLiteral("counter_supported")) == QJsonValue(false))
+        bits << QStringLiteral("counting unavailable");
+    const QString reason = o.value(QStringLiteral("reason")).toString(q.value(QStringLiteral("reason")).toString());
+    if (!reason.isEmpty())
+        bits << cap(reason);
+    const QString state = o.value(QStringLiteral("state")).toString();
+    if (state == QLatin1String("loading"))
+        bits << QStringLiteral("loading…");
+    else if (state == QLatin1String("failed"))
+        bits << QStringLiteral("last load failed");
+    return bits.join(QStringLiteral(" · "));
+}
+
+
 QString maskOptionNote(const QJsonObject &o, bool active)
 {
+    if (o.value(QStringLiteral("kind")).toString() == QLatin1String("campaign"))
+        return campaignOptionNote(o);
     if (!o.value(QStringLiteral("enabled")).toBool()) {
         QString r = o.value(QStringLiteral("reason")).toString();
         if (r.startsWith(QStringLiteral("file missing: "))) {
@@ -313,8 +387,10 @@ QList<QVariantMap> modelOptions(const QJsonObject &st, const QString &kind)
             QStringList hs;
             for (const auto &x : h)
                 hs << x.toString();
-            out << opt(label, true, h.size() < 6 ? hs.join(QStringLiteral(", ")) : QStringLiteral("all six heads"),
-                       id == m.value(QStringLiteral("selected")).toString());
+            const bool ok = counterSupported(st) && o.value(QStringLiteral("enabled")) != QJsonValue(false);
+            const QString note = !ok ? o.value(QStringLiteral("reason")).toString(counterUnavailableNote(st))
+                                     : h.size() < 6 ? hs.join(QStringLiteral(", ")) : QStringLiteral("all six heads");
+            out << opt(label, ok, note, ok && id == m.value(QStringLiteral("selected")).toString());
         } else {
             const bool ok = !(o.value(QStringLiteral("available")).isBool() && !o.value(QStringLiteral("available")).toBool());
             const QString note = ok ? o.value(QStringLiteral("note")).toString()
@@ -382,8 +458,11 @@ QVariantMap modelNotes(const QJsonObject &st)
         dnote = QStringLiteral("Running on the %1%2.").arg(dl.value(run, run), dv.value(QStringLiteral("warm_up_s")).isDouble()
                                                                                      ? QStringLiteral(", GPU warm-up %1 s").arg(f(dv.value(QStringLiteral("warm_up_s")), 1))
                                                                                      : QString());
-    return {{QStringLiteral("maskNote"), note}, {QStringLiteral("maskNoteTint"), QString::fromLatin1(tint)},
-            {QStringLiteral("counterNote"), heads.isEmpty() ? QString() : QStringLiteral("Averaging ") + heads.join(QStringLiteral(", "))},
+    const bool canCount = counterSupported(st);
+    if (!canCount)
+        dnote = counterUnavailableNote(st), dtint = MUTED;
+    return {{QStringLiteral("counterSupported"), canCount}, {QStringLiteral("maskNote"), note}, {QStringLiteral("maskNoteTint"), QString::fromLatin1(tint)},
+            {QStringLiteral("counterNote"), !canCount ? counterUnavailableNote(st) : heads.isEmpty() ? QString() : QStringLiteral("Averaging ") + heads.join(QStringLiteral(", "))},
             {QStringLiteral("deviceNote"), dnote}, {QStringLiteral("deviceNoteTint"), QString::fromLatin1(dtint)}};
 }
 

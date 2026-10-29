@@ -610,6 +610,10 @@ void Backend::applyState(const QJsonObject &st)
     const QVariantMap mn = vm::modelNotes(st);
     for (auto it = mn.cbegin(); it != mn.cend(); ++it)
         setUi(it.key(), it.value());
+    // An experimental taxonomy does not inherit the legacy counting controls.
+    for (const char *name : {"tgCounter", "selDevice"})
+        if (QObject *control = m_controls.value(QString::fromLatin1(name)))
+            control->setProperty("enabled", mn.value(QStringLiteral("counterSupported")).toBool());
     setUi(QStringLiteral("modelsVisible"), m_maskOpts->count() > 0);
     const QJsonObject mask = st.value(QStringLiteral("models")).toObject().value(QStringLiteral("mask")).toObject();
     const bool promptVisible = mask.value(QStringLiteral("selected")).toString() == QLatin1String("sam31")

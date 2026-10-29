@@ -1,0 +1,11 @@
+# Experimental campaign models on the tablet
+
+Campaign catalog rows flow through the existing mask selector without a local recipe allowlist. The client uses `kind: campaign`, `id`, `label`, `enabled`, `task`, `classes`, `reason`, `counter_supported`, `input: {width,height}`, `output: {width,height}` and `qualification`. Qualification is shown verbatim when a string, or uses an object's `status`, `state` or `label` (default pending); the object's reason is a fallback. Flat `input_width/input_height/output_width/output_height` fields are also accepted.
+
+A 3840×2160 row shows “Native 4K input (3840×2160)” and its 1920×1080 output separately. Qualification and reasons remain visible for disabled rows. Server `enabled` controls selection: experimental availability does not become a claim of successful qualification. The tablet does not repair/upscale an incompatible input or change inference thresholds.
+
+Counting is unavailable when `models.mask.counter_supported`, the active mask option's `counter_supported`, `models.counter.supported` or `models.counter.enabled` is explicitly false. The counter switch is unchecked and disabled, the counter device selector is disabled, and counter option `enabled:false`/reasons are respected. The counter dropdown remains inspectable to show unavailable reasons. No “averaging heads” or “waiting for first count” message is shown for unsupported counting. Missing capability fields retain legacy behavior, and returning to a supported model re-enables its controls.
+
+For result `taxonomy: instrument_families_v1`, original known-family IDs0–6 keep the existing seven distinct palette colors and wire names. Generic instrument ID7 uses light gray `#dcdcdc`; unknown ID8 uses dark gray `#787878`, both distinct from known colors. Other taxonomies retain the legacy modulo-eight palette, including legacy ID7 and ID8. Campaign results suppress legacy stack/count/pulse decorations. The client does not remap source class/query IDs or round scores.
+
+Quick validation: `python -m pytest -q tests/test_tablet_campaign_selector.py tests/test_tablet_overlay.py` covers source-contract wiring and raster witnesses for color/layering. These checks do not compile Qt or render the application on a device; a rebuilt client is needed to observe the change.
