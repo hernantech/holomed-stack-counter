@@ -12,7 +12,9 @@ fp32, TF32 disabled, with the existing counting/tracking math.
 It isolates decoder and inference history per feed, serializes inference fairly, and keeps only the newest pending
 frame per inference-enabled feed. Video-only feeds relay compressed bytes without loading inference models.
 
-**Current H100 deployment (2026-10-29):** application `ac25d48` is healthy and connected, with 17 enabled model choices.
+**Current H100 deployment (2026-11-02):** application `5c17809` (image `holomed-cloud:5c178095a2af-campaign`) is healthy and connected, with 19 enabled model choices: the 17 below plus `campaign_k1_mp1` (MP1 seven-family classifier) and `campaign_segcls_count_pbmap` (H_PB + PB-MAP image count, the only campaign recipe with `counter_supported`). See the [adapters rollout record](campaign-adapters-rollout-2026-11-02.md). Rolled out on the Flex-start clone `holomed-h100-use4a`; repeat it on `h100x1-flex-euw3a` with the same identities.
+
+**Previous (2026-10-29):** application `ac25d48` was healthy and connected, with 17 enabled model choices.
 Ten campaign recipes run through the isolated loopback CUDA service using existing checkpoints. Their source qualification
 remains failed/pending; availability is explicitly experimental. They require native 3840×2160 input and bypass legacy
 counting. See the [rollout and rollback record](campaign-rollout-2026-10-29.md) and
