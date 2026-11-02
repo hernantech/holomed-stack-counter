@@ -11,7 +11,7 @@ import time
 from types import SimpleNamespace
 
 from . import protocol as P
-from .campaign import CampaignClient, RetryableCampaignError, TAXONOMY, is_campaign
+from .campaign import COUNTERS, PREFIX, CampaignClient, RetryableCampaignError, TAXONOMY, is_campaign
 
 
 class _NullRecorder:
@@ -181,17 +181,23 @@ class InferenceEngine:
         active = self.campaign_active
         for row in options:
             if row['id'] == active: row['state'] = 'ready'
-        counter = dict(supported=False, enabled=False, selected=settings.get('counter_heads'), active=None,
-                       reason='Automatic counting is unavailable for campaign recipes',
+        # A campaign count recipe supplies its own image count; the legacy
+        # Quinn/Quentin counter heads never run on campaign routes.
+        counting = (self.campaign_model or '')[len(PREFIX):] in COUNTERS
+        counter = dict(supported=counting, enabled=counting, selected=settings.get('counter_heads'),
+                       active='campaign_pb_map' if counting and active else None,
+                       reason=('Image count from the selected campaign count recipe (PB-MAP); legacy counter heads unused'
+                               if counting else 'Automatic counting is unavailable for campaign recipes'),
                        options=[dict(c, enabled=False, reason='Unavailable for campaign recipes') for c in modelzoo.macshim.COUNTERS])
         models = dict(mask=dict(selected=self.campaign_model, active=active, options=options, error=self.error,
-                                counter_supported=False, taxonomy=TAXONOMY, prompt_supported=False),
+                                counter_supported=counting, taxonomy=TAXONOMY, prompt_supported=False),
                       counter=counter, device=dict(selected='campaign_service', running='native_cuda_service' if active else None,
                                                    options=[dict(id='campaign_service', label='Isolated H100 CUDA runtime', available=True)]))
         runtime = dict(masker='ready (isolated native CUDA)' if active else 'waiting for a native 4K frame',
-                       counter='unsupported', decoder='software', backend='campaign_http', error=self.error)
+                       counter='campaign recipe image count' if counting else 'unsupported',
+                       decoder='software', backend='campaign_http', error=self.error)
         return dict(ready=self.ready, runtime=runtime, models=models, power=dict(state=settings.get('power', 'off')),
-                    toggles=dict(counter=False, masks=settings.get('masks', False), overlay=True, instances=True,
+                    toggles=dict(counter=counting, masks=settings.get('masks', False), overlay=True, instances=True,
                                  boxes=True, points=False, heat=False, minp=.2), error=self.error)
 
     def infer(self, bgr, meta):

@@ -11,7 +11,7 @@ from unittest.mock import patch
 import numpy as np
 
 from offload import protocol as P
-from offload.campaign import CampaignClient, FAMILIES, MODEL_IDS, PREFIX, RetryableCampaignError, TAXONOMY
+from offload.campaign import COUNTERS, CampaignClient, FAMILIES, MODEL_IDS, PREFIX, RetryableCampaignError, TAXONOMY
 from offload.inference import InferenceEngine
 from offload.worker import MultiWorkerRuntime, WorkerRuntime, inference_period
 from test_offload_protocol import stream, meta
@@ -36,9 +36,9 @@ class BridgeTests(unittest.TestCase):
         cls.frame = np.zeros((2160, 3840, 3), np.uint8)
         cls.frame[0, 0] = [1, 2, 253]
 
-    def test_fallback_keeps_all_ten_visible_but_disabled(self):
+    def test_fallback_keeps_all_campaign_recipes_visible_but_disabled(self):
         rows = CampaignClient('').catalog()
-        self.assertEqual(len(rows), 10)
+        self.assertEqual(len(rows), 12)
         self.assertFalse(any(r['enabled'] for r in rows))
         self.assertTrue(all(r['input'] == {'width': 3840, 'height': 2160} for r in rows))
 
@@ -49,7 +49,7 @@ class BridgeTests(unittest.TestCase):
         client = CampaignClient('http://127.0.0.1:8091')
         with patch.object(client, '_request', return_value=response): rows=client.catalog()
         self.assertTrue(all(r['enabled'] and not r['deployable'] and 'failed' in r['qualification'] for r in rows))
-        self.assertTrue(all(r['counter_supported'] is False for r in rows))
+        self.assertTrue(all(r['counter_supported'] is (r['recipe_id'] in COUNTERS) for r in rows))
 
     def test_endpoint_cannot_forward_camera_pixels_off_host(self):
         for url in ('https://127.0.0.1:8091', 'http://example.com', 'http://user@localhost', 'http://localhost/path'):

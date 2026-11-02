@@ -19,8 +19,12 @@ TAXONOMY = 'instrument_families_v1'
 FAMILIES = ['forceps_scissors', 'tweezers_scalpel', 'hand_retractor',
             'rake_retractor', 'long_retractor', 'self_retainer', 'suction']
 SEGMENTERS = ('soup_y7_tile', 'y7_tile', 'soup_r1536', 'as05_tile', 'as06_tile')
-CLASSIFIERS = ('k1_native_pca', 'k1_axis7', 'k1_query_appearance_fusion', 'k1_axis8_to7', 'k1_mp4')
-MODEL_IDS = SEGMENTERS + CLASSIFIERS
+CLASSIFIERS = ('k1_native_pca', 'k1_axis7', 'k1_query_appearance_fusion', 'k1_axis8_to7', 'k1_mp4', 'k1_mp1')
+# Count recipes return generic instrument masks plus one image-level count. The
+# count is the service's own value (PB-MAP over the recipe's query probabilities),
+# never the legacy Quinn/Quentin counter or a client-side tally.
+COUNTERS = ('segcls_count_pbmap',)
+MODEL_IDS = SEGMENTERS + CLASSIFIERS + COUNTERS
 MAX_RESPONSE = 64 * 1024 * 1024
 
 
@@ -92,15 +96,18 @@ class CampaignClient:
             qualification = 'H100 variant qualified' if qualified else (
                 'Experimental; H100 source replay failed' if 'failed' in parity else 'Experimental; H100 source replay pending')
             enabled = raw.get('enabled') is True
-            task = 'segmentation' if mid in SEGMENTERS else 'classification'
-            rows.append(dict(id=PREFIX + mid, recipe_id=mid, label=mid.replace('_', ' ') + ' — ' + ('masks' if task == 'segmentation' else 'masks + families'),
+            task = 'segmentation' if mid in SEGMENTERS else 'count' if mid in COUNTERS else 'classification'
+            counting = task == 'count'
+            rows.append(dict(id=PREFIX + mid, recipe_id=mid, label=mid.replace('_', ' ') + ' — ' + {'segmentation': 'masks', 'count': 'masks + image count'}.get(task, 'masks + families'),
                              kind='campaign', enabled=enabled, reason=raw.get('reason', unavailable),
                              qualification=qualification, qualification_detail=detail, deployable=qualified,
                              input=dict(width=3840, height=2160), output=dict(width=1920, height=1080),
-                             classes=['instrument'] if task == 'segmentation' else list(FAMILIES),
-                             task=task, counter_supported=False, taxonomy=TAXONOMY,
+                             classes=list(FAMILIES) if task == 'classification' else ['instrument'],
+                             task=task, counter_supported=counting, taxonomy=TAXONOMY,
+                             count_source='campaign_recipe' if counting else None,
                              state='idle' if enabled else 'disabled', cached=False,
-                             note='Native 4K input required; automatic counting unavailable'))
+                             note='Native 4K input required; ' + ('image count from this recipe (PB-MAP); legacy counter unused'
+                                                                  if counting else 'automatic counting unavailable')))
         self.rows, self.checked_at = rows, time.monotonic()
         return copy.deepcopy(rows)
 
@@ -125,7 +132,7 @@ class CampaignClient:
         if (metadata.get('coordinate_space') != 'eval_pixels_1920x1080' or metadata.get('output_mask_hw') != [1080, 1920]
                 or metadata.get('input_native_wh') != [3840, 2160]):
             raise ValueError('campaign response coordinate contract mismatch')
-        expected_head = None if mid in SEGMENTERS else 42
+        expected_head = 42 if mid in CLASSIFIERS else None
         if (metadata.get('fold'), metadata.get('parent_seed'), metadata.get('head_seed')) != ('L2', 42, expected_head):
             raise ValueError('campaign response variant mismatch')
         instances = raw.get('instances')
@@ -157,11 +164,31 @@ class CampaignClient:
         timings = raw.get('timings_ms', {})
         if not isinstance(timings, dict) or any(not _finite(v) for v in timings.values()):
             raise ValueError('invalid campaign timing data')
+        counting = mid in COUNTERS
+        count = None
+        if counting:
+            source = raw.get('count')
+            value = source.get('value') if isinstance(source, dict) else None
+            ids = source.get('query_ids') if isinstance(source, dict) else None
+            # The recipe's count is the number of unique emitted nonempty query
+            # masks; every one must arrive, with its query identity, or nothing is accepted.
+            if (type(value) is not int or value < 0 or not isinstance(ids, list) or len(ids) != value
+                    or len(set(ids)) != value or sorted(i['source_query_id'] for i in display) != sorted(ids)
+                    or any(i['source_class_id'] is not None for i in display)):
+                raise ValueError('campaign count/mask identity mismatch')
+            count = dict(value=value, kind=source.get('kind'), policy=source.get('policy'),
+                         pb_map_unclipped=source.get('pb_map_unclipped'), capacity_shortfall=source.get('capacity_shortfall'),
+                         masks_empty_on_output_grid=source.get('masks_empty_on_output_grid'),
+                         recorded_heldout=source.get('recorded_heldout'), scope=source.get('scope'))
         elapsed = time.monotonic() - started
-        return dict(type='update', uid=identity, seq=meta['seq'], wall=time.time(), source=meta['stream_id'],
-                    counter=False, counter_heads='none', mask_model=model_id, n_inst=len(display),
-                    classes=dict(Counter(i['name'] for i in display)), instances=display, stacks=[],
-                    t_ms=dict(timings, bridge_total=elapsed * 1000), rate_hz=1/max(elapsed, 1e-9),
-                    taxonomy=TAXONOMY, source_taxonomy=raw.get('taxonomy'),
-                    campaign=dict(model_id=mid, frame_identity=identity, metadata=metadata,
-                                  qualification=raw.get('service', {})), counter_supported=False)
+        record = dict(type='update', uid=identity, seq=meta['seq'], wall=time.time(), source=meta['stream_id'],
+                      counter=counting, counter_heads='campaign_pb_map' if counting else 'none', mask_model=model_id,
+                      n_inst=len(display), classes=dict(Counter(i['name'] for i in display)), instances=display, stacks=[],
+                      t_ms=dict(timings, bridge_total=elapsed * 1000), rate_hz=1/max(elapsed, 1e-9),
+                      taxonomy=TAXONOMY, source_taxonomy=raw.get('taxonomy'),
+                      campaign=dict(model_id=mid, frame_identity=identity, metadata=metadata,
+                                    qualification=raw.get('service', {})), counter_supported=counting)
+        if counting:
+            record['count'] = count
+            record['campaign']['count'] = count
+        return record
