@@ -33,8 +33,9 @@ class SerializedTLSTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def pair(self, timeout=5.):
-        """A connected TLS pair over loopback, both ends wrapped like the worker link's."""
+    def pair(self, timeout=5., bufsize=None):
+        """A connected TLS pair over loopback, both ends wrapped like the worker link's.
+        bufsize: small kernel socket buffers, so writers keep hitting EAGAIN while the other thread reads."""
         server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         server_ctx.load_cert_chain(self.cert, self.key)
         client_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -42,13 +43,22 @@ class SerializedTLSTests(unittest.TestCase):
         listener = socket.create_server(('127.0.0.1', 0))
         accepted = {}
 
+        def small(sock):
+            if bufsize:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, bufsize)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, bufsize)
+            return sock
+        small(listener)
+
         def accept():
             raw, _ = listener.accept()
-            raw.settimeout(5.)
+            small(raw).settimeout(5.)
             accepted['sock'] = server_ctx.wrap_socket(raw, server_side=True)
         thread = threading.Thread(target=accept)
         thread.start()
-        raw = socket.create_connection(listener.getsockname(), timeout=5.)
+        raw = small(socket.socket())
+        raw.settimeout(5.)
+        raw.connect(listener.getsockname())
         client = client_ctx.wrap_socket(raw, server_hostname='localhost')
         thread.join(5)
         listener.close()
@@ -60,16 +70,24 @@ class SerializedTLSTests(unittest.TestCase):
         return server, client
 
     def test_concurrent_reader_and_writer_on_both_ends(self):
-        server, client = self.pair(timeout=20.)
-        n, errors, got = 300, [], {'server': [], 'client': []}
+        self.stress(self.pair(timeout=20.), n=300, max_json=200_000, max_au=600_000)
+
+    def test_concurrent_reader_and_writer_with_full_socket_buffers(self):
+        # Small kernel buffers and slightly slow readers: each writer keeps hitting EAGAIN while the
+        # other thread of the same end is inside an SSL read (the worker link's real pattern).
+        self.stress(self.pair(timeout=20., bufsize=16384), n=400, max_json=40_000, max_au=120_000, read_pause=.0005)
+
+    def stress(self, ends, n, max_json, max_au, read_pause=0.):
+        server, client = ends
+        errors, got = [], {'server': [], 'client': []}
 
         def payloads(seed):
             rng = random.Random(seed)
             for i in range(n):
                 if rng.random() < .5:
-                    yield 'json', dict(type='result', i=i, blob='x' * rng.randrange(0, 200_000))
+                    yield 'json', dict(type='result', i=i, blob='x' * rng.randrange(0, max_json))
                 else:
-                    yield 'video', (meta(i), rng.randbytes(rng.randrange(1, 600_000)))
+                    yield 'video', (meta(i), rng.randbytes(rng.randrange(1, max_au)))
 
         def writer(sock, seed):
             try:
@@ -87,6 +105,8 @@ class SerializedTLSTests(unittest.TestCase):
                         errors.append(('mismatch', name, kind))
                         return
                     got[name].append(kind)
+                    if read_pause:
+                        time.sleep(read_pause)
             except Exception as exc:
                 errors.append(('reader', name, repr(exc)))
         threads = [threading.Thread(target=writer, args=(client, 1)), threading.Thread(target=reader, args=(server, 'server', 1)),
