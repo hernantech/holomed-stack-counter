@@ -32,9 +32,19 @@ class InferenceEngine:
         self.campaign_model = None
         self.campaign_active = None
         self.engines = EngineRegistry.from_env()  # bad HOLOMED_ENGINES fails worker start
+        mode = os.environ.get('HOLOMED_WORKER_MODE', '').strip() or 'full'
+        if mode not in ('full', 'engines'):
+            raise ValueError('HOLOMED_WORKER_MODE must be full or engines')
+        # Engine-only (the box): engine rows only; modelzoo, campaign, torch and ORT are never touched.
+        self.engine_only = mode == 'engines'
+        self.engine_default = os.environ.get('HOLOMED_ENGINE_DEFAULT_MODEL', '').strip() or None
+        if self.engine_default:
+            EngineRegistry.resolve(self.engine_default)  # a malformed id fails worker start
+        self.engine_route = False  # this configure went to the engine branch
         self.engine_model = None
         self.engine_active = None
         self.engine_tracker = None
+        self.engine_note = None
 
     def configure(self, stream):
         self.stream = P.validate_stream(stream)
@@ -44,19 +54,20 @@ class InferenceEngine:
             return
         try:
             mid = self.stream['settings']['mask_model']
-            if is_engine(mid):
+            if is_engine(mid) or self.engine_only:
                 # Engine models bypass all legacy loading, grouping and counting;
                 # counts come from the engine, islands keep ids via the tracker.
                 self.close()
                 self.campaign_model = self.campaign_active = None
-                self.engine_model, self.engine_active = mid, None
+                self.engine_route, self.engine_model, self.engine_note = True, None, None
                 self.engine_tracker = IslandTracker()
-                row = next((r for r in self.engines.catalog(force=True) if r['id'] == mid), None)
-                if not row or not row['enabled']:
-                    raise RuntimeError(row['reason'] if row else self.engines.missing_reason(mid))
+                self.engine_model, self.engine_note, waiting = self._pick_engine_model(mid)
                 self.ready = self.stream['settings']['power'] != 'off'
+                # Engine not up yet (start order is free): the feed stays alive and reads retry.
+                self.error = waiting
                 return
-            self.engine_model = self.engine_active = self.engine_tracker = None
+            self.engine_route = False
+            self.engine_model = self.engine_active = self.engine_tracker = self.engine_note = None
             if is_campaign(self.stream['settings']['mask_model']):
                 # Campaign recipes bypass all legacy loading, grouping and counting.
                 self.close()
@@ -71,6 +82,26 @@ class InferenceEngine:
             self.ready = self.stream['settings']['power'] != 'off'
         except Exception as e:
             self.error = f'{type(e).__name__}: {e}'[:500]
+
+    def _pick_engine_model(self, asked):
+        """-> (engine model to serve, note or None, retry reason or None); raises when none can be served."""
+        rows = {r['id']: r for r in self.engines.catalog(force=True)}
+        candidates = [asked] if is_engine(asked) else []
+        if self.engine_only and self.engine_default and self.engine_default != asked:
+            candidates.append(self.engine_default)
+        for mid in candidates:
+            row, down = rows.get(mid), self.engines.unreachable(mid)
+            if (row and row['enabled']) or down:
+                note = None if mid == asked else f"Edge asked for {asked}; this box serves {row['label'] if row else mid}"
+                return mid, note, down
+        if is_engine(asked):
+            row = rows.get(asked)
+            raise RuntimeError(row['reason'] if row else self.engines.missing_reason(asked))
+        reason = 'This worker serves engine models only; pick one in the model menu'
+        if self.engine_default:
+            row = rows.get(self.engine_default)
+            reason += f" (default {self.engine_default}: {row['reason'] if row else self.engines.missing_reason(self.engine_default)})"
+        raise RuntimeError(reason)
 
     def _configure_production(self):
         # Configure thread env before the first torch/ORT import. torch loads CUDA
@@ -166,7 +197,7 @@ class InferenceEngine:
 
     def state(self):
         p, s = self.pipeline, self.stream['settings'] if self.stream else {}
-        if self.engine_model:
+        if self.engine_route or self.engine_only:
             return self._engine_state(s)
         if self.campaign_model:
             return self._campaign_state(s)
@@ -224,21 +255,28 @@ class InferenceEngine:
                                  boxes=True, points=False, heat=False, minp=.2), error=self.error)
 
     def _engine_state(self, settings):
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        mac = os.path.join(root, 'mac')
-        if mac not in sys.path: sys.path.insert(0, mac)
-        import modelzoo
-        entries, _ = modelzoo.load_registry(cloud=True)
-        options = [dict(e, state='idle' if e['enabled'] else 'disabled', cached=False) for e in entries]
-        options += self.campaign_client.catalog()
+        counters = []
+        if self.engine_only:
+            options = []
+        else:
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            mac = os.path.join(root, 'mac')
+            if mac not in sys.path: sys.path.insert(0, mac)
+            import modelzoo
+            entries, _ = modelzoo.load_registry(cloud=True)
+            options = [dict(e, state='idle' if e['enabled'] else 'disabled', cached=False) for e in entries]
+            options += self.campaign_client.catalog()
+            counters = modelzoo.macshim.COUNTERS
         rows = self.engines.catalog()
         options += rows
         active = self.engine_active
         for row in options:
             if row['id'] == active: row['state'] = 'ready'
-        row = next((r for r in rows if r['id'] == self.engine_model), {})
+        wish = settings.get('mask_model')
+        served = self.engine_model or (wish if is_engine(wish) else self.engine_default) or ''
+        row = next((r for r in rows if r['id'] == served), {})
         try:
-            name, mid = self.engines.resolve(self.engine_model)
+            name, mid = self.engines.resolve(served)
         except ValueError:
             name, mid = row.get('engine', 'unknown'), row.get('model_id', 'unknown')
         info = self.engines.info(name)
@@ -251,9 +289,11 @@ class InferenceEngine:
                        active='engine_' + name if on and active else None,
                        reason=('Counts come from the selected engine; legacy counter heads unused' if counting
                                else 'This engine model does not count'),
-                       options=[dict(c, enabled=False, reason='Unavailable for engine models') for c in modelzoo.macshim.COUNTERS])
+                       options=[dict(c, enabled=False, reason='Unavailable for engine models') for c in counters])
         device = (info.get('health') or {}).get('device') or 'local'
-        models = dict(mask=dict(selected=self.engine_model, active=active, options=options, error=self.error,
+        # selected = the edge's wish, active = what this worker really serves (they differ when a box
+        # serves its default engine model for an edge that asked for a legacy one).
+        models = dict(mask=dict(selected=wish, active=active, options=options, error=self.error,
                                 counter_supported=counting, taxonomy=row.get('taxonomy', f'engine/{name}/{mid}'),
                                 prompt_supported=False),
                       counter=counter,
@@ -263,8 +303,11 @@ class InferenceEngine:
                        counter=('engine per-island count' if per_island else 'engine image count') if on
                        else 'off' if counting else 'unsupported',
                        decoder='software', backend='engine_http', error=self.error, engine=info)
+        notes = [self.engine_note] if self.engine_note else []
         if settings.get('power') in ('paused', 'off'):
-            runtime['note'] = 'Pause/Off stops frames to the engine; the engine process keeps running'
+            notes.append('Pause/Off stops frames to the engine; the engine process keeps running')
+        if notes:
+            runtime['note'] = '; '.join(notes)
         return dict(ready=self.ready, runtime=runtime, models=models, power=dict(state=settings.get('power', 'off')),
                     toggles=dict(counter=on, masks=settings.get('masks', False), overlay=True, instances=True,
                                  boxes=False, points=False, heat=False, minp=.2), error=self.error)

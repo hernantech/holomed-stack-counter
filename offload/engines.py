@@ -239,13 +239,14 @@ def validate_response(raw, model, model_id, identity, width, height):
             raise bad('area')
         if item.get('attrs') is not None and not isinstance(item['attrs'], dict):
             raise bad('attrs')
-        count = item.get('count')
-        if counting['per_instance']:
+        # An instance with `count` is a counted region (a stack row); one without it is drawn only.
+        if 'count' in item:
+            count = item['count']
+            if not counting['per_instance']:
+                raise bad('instance count from a model without per-instance counting')
             if (not isinstance(count, dict) or 'value' not in count or not _count_value(count['value'])
                     or not isinstance(count.get('source', ''), str)):
                 raise bad('instance count must be {"value": int >= 0 or null, "source": str}')
-        elif count is not None:
-            raise bad('instance count from a model without per-instance counting')
     count = raw.get('count')
     if counting['image']:
         if (not isinstance(count, dict) or 'value' not in count or not _count_value(count['value'])
@@ -451,7 +452,7 @@ class EngineRegistry:
         except Exception as exc:
             unreachable = isinstance(exc, RetryableCampaignError)
             reason = (f'engine unreachable: {exc}' if unreachable else f'invalid engine catalog: {exc}')[:240]
-            self.status[name] = dict(reachable=False, reason=reason, health=self.status.get(name, {}).get('health'))
+            self.status[name] = dict(reachable=not unreachable, reason=reason, health=self.status.get(name, {}).get('health'))
             if not unreachable:  # a schema we do not know: stop sending it frames
                 for row in self.specs.values():
                     if row['engine'] == name:
@@ -504,7 +505,16 @@ class EngineRegistry:
         status = self.status.get(name, {})
         if not status.get('reachable'):
             return status.get('reason') or f'engine {name} unreachable'
-        return f'engine {name} does not advertise model {mid!r}'
+        return status.get('reason') or f'engine {name} does not advertise model {mid!r}'
+
+    def unreachable(self, full_id):
+        """The transport failure reason when this model's engine is down right now, else None."""
+        try:
+            name, _ = self.resolve(full_id)
+        except ValueError:
+            return None
+        status = self.status.get(name, {})
+        return None if name not in self.clients or status.get('reachable', True) else status.get('reason')
 
     def infer(self, full_id, frame, meta, counter=True, tracker=None):
         import numpy as np

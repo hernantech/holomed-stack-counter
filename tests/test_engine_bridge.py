@@ -330,7 +330,6 @@ class ContractTests(EngineTestCase):
             xyxy_len3=inst(xyxy=[1, 2, 3]),
             xyxy_outside=inst(xyxy=[0, 0, 4000, 10]),
             polygon_two_points=inst(polys=[[[1, 2], [3, 4]]]),
-            count_missing=lambda r, h: r['instances'][0].pop('count') and None,
             count_float=inst(count=dict(value=5.0, source='hinge')),
             count_negative=inst(count=dict(value=-1, source='hinge')),
             count_bool=inst(count=dict(value=True, source='hinge')),
@@ -346,6 +345,16 @@ class ContractTests(EngineTestCase):
         for name, mutate in cases.items():
             with self.subTest(name):
                 self.check_rejected(mutate)
+
+    def test_only_instances_with_count_become_stacks(self):
+        def mutate(r, h):
+            r['instances'][2].pop('count')  # drawn, not counted (e.g. needles inside a counted box)
+        self.engine.server.behaviour['mutate'] = mutate
+        record = self.registry.infer(MID, self.frame, meta())
+        self.assertEqual(len(record['instances']), 3)
+        self.assertEqual([s['shown'] for s in record['stacks']], [5, 8])
+        self.assertEqual([s['track'] for s in record['stacks']], [i['track'] for i in record['instances'][:2]])
+        wire(record)
 
     def test_counts_on_a_model_that_does_not_count_are_rejected(self):
         from engines.reference.server import catalog
@@ -556,7 +565,6 @@ class RoutingTests(EngineTestCase):
         for engine, mid, reason in ((make_engine(self.engine.url), 'engine_reference_nope', "does not advertise model 'nope'"),
                                     (make_engine(self.engine.url), 'engine_other_ref_islands', "engine 'other' is not configured"),
                                     (make_engine(self.engine.url), 'engine_Bad', 'invalid engine model id'),
-                                    (make_engine(dead_url()), MID, 'engine unreachable'),
                                     (make_engine(), MID, "engine 'reference' is not configured")):
             with self.subTest(mid=mid, reason=reason):
                 engine.configure(engine_stream(mask_model=mid))
@@ -567,6 +575,25 @@ class RoutingTests(EngineTestCase):
                 self.assertEqual(state['models']['mask']['selected'], mid)
                 self.assertEqual(state['error'], engine.error)
                 self.assertIsNone(engine.infer(self.frame, meta()))
+
+    def test_engine_down_at_configure_keeps_feed_alive_until_it_starts(self):
+        url = dead_url()
+        engine = make_engine(url)
+        engine.configure(engine_stream())
+        self.assertTrue(engine.ready)  # start order is free: no hard failure
+        self.assertIn('engine unreachable', engine.error)
+        self.assertIn('engine unreachable', engine.state()['error'])
+        with self.assertRaises(RetryableEngineError):
+            engine.infer(self.frame, meta())
+        late = make_server(int(url.rsplit(':', 1)[1]), 'reference')
+        thread = threading.Thread(target=late.serve_forever, daemon=True)
+        thread.start()
+        try:
+            record = engine.infer(self.frame, meta(1))
+            self.assertEqual([x['shown'] for x in record['stacks']], [5, 8, 1])
+            self.assertIsNone(engine.error)
+        finally:
+            late.shutdown(); late.server_close(); thread.join()
 
     def test_campaign_and_legacy_routes_are_unchanged(self):
         engine = make_engine(self.engine.url)
@@ -730,6 +757,131 @@ class EndToEndTests(EngineTestCase):
             self.assertEqual(runtime.states()[s['stream_id']]['models']['counter']['active'], 'engine_reference')
         finally:
             runtime.close()
+
+
+
+def box_engine(url, default=MID):
+    """An InferenceEngine as the box builds it (engine-only mode)."""
+    patched = patch.dict(os.environ, {'HOLOMED_WORKER_MODE': 'engines', 'HOLOMED_ENGINES': f'reference={url}',
+                                      'HOLOMED_ENGINE_DEFAULT_MODEL': default or ''})
+    patched.start()
+    try:
+        return InferenceEngine()
+    finally:
+        patched.stop()
+
+
+class EngineOnlyTests(EngineTestCase):
+    def setUp(self):
+        super().setUp()
+        # Nothing heavy or legacy may be imported in the box.
+        self.blocked = patch.dict('sys.modules', modelzoo=None, torch=None, onnxruntime=None, pipeline=None)
+        self.blocked.start()
+        self.addCleanup(self.blocked.stop)
+
+    def test_menu_is_engine_rows_only_and_no_legacy_imports(self):
+        engine = box_engine(self.engine.url)
+        with patch.object(engine.campaign_client, 'catalog', side_effect=AssertionError('campaign catalog fetched')), \
+             patch.object(engine, '_configure_production', side_effect=AssertionError('legacy path called')):
+            engine.configure(engine_stream())
+            state = engine.state()
+        P.validate_state(dict(state, **identity(stream())))
+        self.assertEqual([o['id'] for o in state['models']['mask']['options']], [MID])
+        self.assertEqual(state['models']['counter']['options'], [])
+        self.assertTrue(engine.ready)
+        self.assertNotIn('note', state['runtime'])  # asked for the engine id itself
+
+    def test_legacy_model_asked_serves_the_default_engine_model(self):
+        engine = box_engine(self.engine.url)
+        s = stream()  # the edge's default: seg7_432
+        with patch.object(engine.campaign_client, 'catalog', side_effect=AssertionError('campaign catalog fetched')):
+            engine.configure(s)
+            self.assertTrue(engine.ready)
+            self.assertIsNone(engine.error)
+            record = engine.infer(self.frame, meta())
+            state = engine.state()
+        self.assertEqual(record['mask_model'], MID)
+        self.assertEqual([x['shown'] for x in record['stacks']], [5, 8, 1])
+        wire(record)
+        self.assertEqual(state['models']['mask']['selected'], 'seg7_432')
+        self.assertEqual(state['models']['mask']['active'], MID)
+        self.assertEqual(state['runtime']['note'], 'Edge asked for seg7_432; this box serves Reference islands (fixed 5/8/1)')
+        P.validate_state(dict(state, **identity(s)))
+
+    def test_without_default_a_legacy_model_is_refused_with_engine_rows_listed(self):
+        engine = box_engine(self.engine.url, default=None)
+        for asked in ('seg7_432', CAMPAIGN + 'y7_tile'):
+            with self.subTest(asked):
+                s = stream()
+                s['settings']['mask_model'] = asked
+                engine.configure(s)
+                self.assertFalse(engine.ready)
+                self.assertIn('This worker serves engine models only', engine.error)
+                state = engine.state()
+                P.validate_state(dict(state, **identity(s)))
+                self.assertEqual([o['id'] for o in state['models']['mask']['options']], [MID])
+                self.assertIsNone(engine.infer(self.frame, meta()))
+
+    def test_default_engine_down_at_start_is_served_once_up(self):
+        url = dead_url()
+        engine = box_engine(url)
+        engine.configure(stream())
+        self.assertTrue(engine.ready)
+        self.assertIn('engine unreachable', engine.error)
+        self.assertEqual(engine.engine_model, MID)
+        options = engine.state()['models']['mask']['options']
+        self.assertEqual([(o['id'], o['enabled']) for o in options], [('engine_reference', False)])  # offline row
+
+    def test_bad_mode_or_default_fails_worker_start(self):
+        for values in (dict(HOLOMED_WORKER_MODE='box'), dict(HOLOMED_ENGINE_DEFAULT_MODEL='seg7_432')):
+            with self.subTest(**values), patch.dict(os.environ, values), self.assertRaises(ValueError):
+                InferenceEngine()
+
+
+class BoxSmokeTests(EngineTestCase):
+    """Frames in, accepted results out: engine-only worker + reference engine + a real edge."""
+    def test_edge_accepts_box_results_and_shows_island_counts(self):
+        import tempfile
+        from offload.edge import EdgeGateway
+
+        class Worker:  # the edge's view of its worker link
+            def __init__(self):
+                self.streams, self.aus = [], []
+            def set_stream(self, s): self.streams.append(s)
+            def publish(self, m, au): self.aus.append((m, au))
+            def status(self): return {'connected': True}
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        link = Worker()
+        edge = EdgeGateway(link, None, folder.name, stale_after=10)
+        self.addCleanup(edge.stop)
+        edge.attach_source('cam102', SimpleNamespace(
+            passthrough_codec='h264', stream={'width': 1920, 'height': 1080}, nominal_fps=10, label='test',
+            status='running', error=None, close=lambda: None, ref_of=lambda n: {'index': n}))
+        descriptor = link.streams[-1]
+        self.assertEqual(descriptor['settings']['mask_model'], 'seg7_432')  # unmodified edge default
+
+        emitted, url = [], self.engine.url
+        with patch.dict('sys.modules', modelzoo=None, torch=None):
+            runtime = MultiWorkerRuntime(lambda feed: box_engine(url), emitted.append)
+            try:
+                runtime.set_streams({descriptor['stream_id']: descriptor})
+                until(self, lambda: runtime.states()[descriptor['stream_id']]['ready'])
+                for n in (1, 2):
+                    edge.fanout.au(n, b'\x00\x00\x01\x65test')
+                    runtime.submit(link.aus[-1][0], self.frame)
+                    until(self, lambda: sum(e['type'] == 'result' for e in emitted) == n)
+                    result = [e['result'] for e in emitted if e['type'] == 'result'][-1]
+                    self.assertTrue(edge.on_result(result))
+                state = runtime.states()[descriptor['stream_id']]
+            finally:
+                runtime.close()
+        shown = edge.state()['result']['stacks']
+        self.assertEqual([x['shown'] for x in shown], [5, 8, 1])
+        self.assertEqual([x['track'] for x in shown], [1, 2, 3])
+        self.assertEqual(edge.state()['result']['mask_model'], MID)
+        self.assertEqual(state['models']['mask']['active'], MID)
+        P.validate_state(state)
 
 
 if __name__ == '__main__':
