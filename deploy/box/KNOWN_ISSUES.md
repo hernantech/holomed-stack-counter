@@ -21,8 +21,19 @@ On `frame_live.png` itself the engine reads 29 (islands 4, 9, 8, 8). On the H.26
 
 Follow-up: measure count parity on real camera video (native 4K HEVC → worker decode → INTER_AREA to 1080p) against Sean's app on the same trays before calling the box path qualified. `tools/engine_probe.py --video <recording> --vote` and `--resample cubic` (bicubic vs the worker's INTER_AREA) are the tools for it. Same question as spec open question 3.
 
-## 2. Worker link drops with SSLEOFError (~2 s reconnect)
+## 2. Worker link drops with SSLEOFError — fixed in `9a18536`
 
-Drops seen so far: unboxed run 2 in 120 s; boxed runs 0 in 170 s, 0 in 75 s, 2 in 150 s (the crash-test run). During the unboxed run the worker link dropped twice in 120 s: both ends saw a bare EOF on the TLS socket (edge `write failed: SSLEOFError` / `read failed: ConnectionError`, worker `link read failed: ConnectionError`), with no video-queue overflow logged. Each time the worker reconnected within ~2 s; the edge rotated the session, the feed reconfigured and the vote restarted (MOVING → READING) and settled on the same counts. The boxed run (~170 s) had no drop.
+Symptom: every few minutes in the box runs (2 in 120 s unboxed, 2 in 150 s boxed) the worker link died with a bare EOF on both ends (edge `write failed: SSLEOFError` / `read failed: ConnectionError`, worker `link read failed: ConnectionError`), no queue overflow; the worker reconnected in ~2 s, the edge rotated the session and the vote restarted.
 
-This matches the known concurrent-TLS issue on the worker socket (reader and writer threads on one `SSLSocket`) described in `deploy/cloud/sam31-rollout-2026-10-27.md`; the engine work does not touch the transport. Follow-up: a soak test (hours, real camera rate) counting reconnects, then a transport fix (e.g. one I/O thread per socket, or a lock around SSL reads and writes) if the rate matters. Cost while it happens: one count restart (~13 s to a new final) and a brief gap in results.
+Root cause: both ends of the worker link use one `ssl.SSLSocket` from two threads (edge: `WorkerServer._serve` reader + `worker-writer`; worker: the read loop + `Outbox.write`). OpenSSL objects must not be used concurrently and CPython releases the GIL inside SSL_read/SSL_write; when a writer hits EAGAIN while the other thread is inside an SSL read, the shared connection state is misread and the link dies. Evidence:
+- `tests/test_offload_tls_link.py::test_concurrent_reader_and_writer_with_full_socket_buffers` (small kernel buffers, slightly slow readers) with the pre-fix raw socket: fails 5/5 on the Thor (Python 3.12, OpenSSL 3.0.13) with the field signature — writer `SSLEOFError(8, 'EOF occurred in violation of protocol')` on a live connection, reader bare EOF or timeout; fails 3/3 on the Mac (writer `BlockingIOError`, the same family as the AGX note in `deploy/cloud/sam31-rollout-2026-10-27.md`).
+- `tools/link_soak.sh` on the Thor with box-like traffic (`SOURCE=` the 1080p still clip, `ENGINE=reference`: a result plus a state message per frame while video flows the other way), loopback test ports, CPU only:
+
+| Code | Duration | Engine reads | Mid-run link drops |
+|---|---|---|---|
+| before (`d0cbd10`) | 601 s | 5,669 | 33 (one every ~18 s) |
+| after (`9a18536`) | 901 s | 10,402 | 0 |
+
+  (Each run's last edge `read failed`/`write failed` and the worker's last `read failed` are the worker stopping at `--duration`; the light synthetic soak, 960x540 video and tiny results, showed 0 drops even before the fix.)
+
+Fix: `offload/protocol.SerializedTLS`, applied right after the handshake on both ends (`pinned_connect`, `WorkerServer._serve`): the socket becomes non-blocking and every SSL read/write runs under one per-connection lock, while `poll()` waits for the network outside it, so an idle blocked reader never holds up the writer. Timeouts keep the blocking-socket meaning; `shutdown()` wakes a waiting reader. Wire protocol, threads, queues, backpressure and newest-frame behaviour are unchanged. The viewer links already use one I/O thread per client and are untouched. Same transport as the H100 worker and the AGX portal: they get the fix with their next build from this branch.
