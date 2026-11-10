@@ -36,4 +36,6 @@ Root cause: both ends of the worker link use one `ssl.SSLSocket` from two thread
 
   (Each run's last edge `read failed`/`write failed` and the worker's last `read failed` are the worker stopping at `--duration`; the light synthetic soak, 960x540 video and tiny results, showed 0 drops even before the fix.)
 
+Boxed check with the fix (`holomed-box:8e262c7` on `holomed-tvbox:v1` = 4b528a0, isolated test box beside the live one: project `tvbox-test`, engine :8784, file-source portal on 127.0.0.1:8774/8775), 180 s: 0 link drops, 116 edge results / 116 accepted, vote provisional ×2 → final with CHECK on 2 islands → resolved → HOLD at [4, 8, 10, 8], container healthy, `preflight --health` ok.
+
 Fix: `offload/protocol.SerializedTLS`, applied right after the handshake on both ends (`pinned_connect`, `WorkerServer._serve`): the socket becomes non-blocking and every SSL read/write runs under one per-connection lock, while `poll()` waits for the network outside it, so an idle blocked reader never holds up the writer. Timeouts keep the blocking-socket meaning; `shutdown()` wakes a waiting reader. Wire protocol, threads, queues, backpressure and newest-frame behaviour are unchanged. The viewer links already use one I/O thread per client and are untouched. Same transport as the H100 worker and the AGX portal: they get the fix with their next build from this branch.
