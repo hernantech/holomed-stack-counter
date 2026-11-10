@@ -33,6 +33,11 @@ COPY tools tools
 COPY deploy deploy
 COPY models.json models-bundle.json ./
 COPY engines/trayvision engines/trayvision
+# Engine entry point for the box worker layer (FROM this image; spec 2.9). /state and /run/holomed are writable by holomedx
+# even without a mount (the worker's HOLOMED_STATUS_FILE lives in /run/holomed). `python -m offload.worker` runs from
+# /opt/holomed/app with venv_app (PyAV, cv2, numpy).
+COPY engines/trayvision/run_engine.sh /opt/engine/run_engine.sh
+RUN mkdir -p /state /run/holomed && chown holomedx:holomedx /state /run/holomed
 # Mounts: /models/sean (Sean's models, ro), /models/colsr/{weights,CoLSR/checkpoints} (CoLSR + BERT, ro),
 # /models/testdata (warm-up frame, ro), /state (writable: frame run dir + live_loop.log).
 ENV TV_HOME=/opt/holomed TV_ENGINE_DIR=/opt/holomed/app/engines/trayvision TV_MODELS=/models/sean \
@@ -45,4 +50,4 @@ ENV TV_HOME=/opt/holomed TV_ENGINE_DIR=/opt/holomed/app/engines/trayvision TV_MO
 USER holomedx:holomedx
 HEALTHCHECK --interval=15s --timeout=5s --start-period=600s --retries=3 CMD ["python3", "-c", \
   "import json,os,sys,urllib.request as u; sys.exit(0 if json.load(u.urlopen('http://127.0.0.1:%s/health' % os.environ['TV_ENGINE_PORT'], timeout=4)).get('ready') else 1)"]
-CMD ["/home/holomedx/holomed/venv_app/bin/python", "/opt/holomed/app/engines/trayvision/server.py"]
+CMD ["/opt/engine/run_engine.sh"]

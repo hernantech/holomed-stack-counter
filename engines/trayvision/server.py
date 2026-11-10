@@ -15,12 +15,26 @@ WARMUP = env('TV_WARMUP_FRAME', H + '/testdata/frame_live.png')
 PORT = int(env('TV_ENGINE_PORT', '8781')); BIND = env('TV_ENGINE_BIND', '127.0.0.1'); POLY = env('TV_TRAY_POLYGON', E + '/tray_polygon.json')
 APPROX_PX = float(env('TV_POLY_APPROX_PX', '1.5'))
 LOG = env('TV_LOG', E + '/live_loop.log')   # container: the code dir is read-only, so the log goes to the state volume
-MODEL_ID = 'tv_h229a'; SCHEMA = 'holomed-engine/1'
+MODEL_ID = 'tv_h229a'; SCHEMA = 'holomed-engine/1'; ENGINE = dict(name='trayvision', version='tv_20261109')
+
+def scene_polygon(path):
+    """The normalised (0..1) tray polygon the harness stillness gate watches (spec 6.1); None if the file is missing or not normalised."""
+    try:
+        p = json.load(open(path)); p = p.get('polygon') if isinstance(p, dict) else p
+    except (OSError, ValueError):
+        return None
+    ok = isinstance(p, list) and len(p) >= 3 and all(isinstance(q, (list, tuple)) and len(q) == 2 and
+                                                     all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in q) for q in p)
+    return [[float(x), float(y)] for x, y in p] if ok else None
+
+SCENE = scene_polygon(POLY)
+# counting.vote / scene.polygon (spec 6.1): the read policy Sean's app was validated with; the harness runs the vote, the engine stays one read per call.
 MODEL = dict(id=MODEL_ID, label='TrayVision (Sean) — SAM 3 + namer + CoLSR h229a hinge count', task='count',
              input=dict(accepts=[[1920, 1080]], color='bgr8', note='validated on 1080p frames (ffmpeg downscale of the 4K camera)'),
              output=dict(grid_wh=[1920, 1080]), classes=['forceps_stack', 'fork', 'retractor', 'scalpel_handle', 'scissors',
-             'self_retainer', 'suction', 'suction_accessory', 'tweezers'], counting=dict(per_instance=True, image=True),
-             enabled=True, reason='', qualification='single read per frame; Sean\'s 3-read vote + CHECK not applied (harness job)')
+             'self_retainer', 'suction', 'suction_accessory', 'tweezers'], counting=dict(per_instance=True, image=True,
+             vote=dict(reads=3, interval_s=1.0, match=0.08, floor=1, fixed_sources=['namer_other'], recheck=dict(equal=3, cap=9))),
+             **(dict(scene=dict(polygon=SCENE)) if SCENE else {}), enabled=True, reason='', qualification='single read per frame; Sean\'s 3-read vote + CHECK not applied (harness job)')
 ST = dict(ready=False, error=None, warmup_s=None, started=time.time(), n=0); LOCK = threading.Lock(); PROC = [None]
 
 def start_loop():
@@ -76,7 +90,7 @@ def to_contract(d, ident, w, h, wall):
                          count=dict(value=int(round(cv)) if isinstance(cv, (int, float)) else None, source='namer_other' if other else 'hinge'),
                          attrs=dict(namer=dict(cls=nm.get('cls'), p_forceps=nm.get('p_forceps'), sku=nm.get('model')),
                                     hinge=dict(n=hi.get('n'), flip=hi.get('flip'), error=hi.get('error'), boxes=hi.get('boxes'), near=hi.get('near')))))
-    return dict(schema=SCHEMA, model_id=MODEL_ID, frame_identity=ident,
+    return dict(schema=SCHEMA, model_id=MODEL_ID, frame_identity=ident, engine=dict(ENGINE),
                 metadata=dict(coordinate_space='input_pixels', input_wh=[w, h], output_hw=[h, w], polys='island mask outlines (approxPolyDP %.1f px)' % APPROX_PX, off_tray=d.get('off_tray')),
                 instances=inst, count=dict(value=int(round(d['final'])) if isinstance(d.get('final'), (int, float)) else None, kind='single_read_sum'),
                 timings_ms=dict({k: round(v * 1000, 1) for k, v in (d.get('timing_s') or {}).items() if isinstance(v, (int, float))}, engine_wall=round(wall * 1000, 1)))
@@ -88,12 +102,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if retry_after: self.send_header('Retry-After', str(retry_after))
         self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
-        if self.path == '/models': return self.send(200, dict(schema=SCHEMA, engine=dict(name='trayvision', version='tv_20261109', source='vendor/VENDOR_SOURCE'), models=[MODEL]))
+        if self.path == '/models': return self.send(200, dict(schema=SCHEMA, engine=dict(ENGINE, source='vendor/VENDOR_SOURCE'), models=[MODEL]))
         if self.path == '/health':
             tail = open(LOG).read()[-600:].splitlines()[-4:] if os.path.exists(LOG) else []
             return self.send(200, dict(schema=SCHEMA, ready=ST['ready'], error=ST['error'], process_alive=PROC[0] is not None and PROC[0].poll() is None,
                                        warmup_s=ST['warmup_s'], frames=ST['n'], log_tail=tail,
-                                       models={MODEL_ID: 'ready' if ST['ready'] else ('error' if ST['error'] else 'loading')}, device='cuda'))
+                                       models={MODEL_ID: dict(ready=ST['ready'], error=ST['error'])}, device='cuda'))
         self.send(404, dict(error='not_found'))
     def do_POST(self):
         if self.path != '/infer': return self.send(404, dict(error='not_found'))
