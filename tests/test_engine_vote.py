@@ -230,6 +230,20 @@ class GateTests(unittest.TestCase):
         self.assertFalse(gate.moving)
         self.assertEqual(gate.period, 1)
 
+    def test_brightness_step_alone_is_not_movement(self):
+        still, inside, _ = self.frames()
+        gate = SceneGate(SCENE['polygon'])
+        for t in range(8):
+            gate.update(still, t / 4)
+        for step in (3, 8, -6):  # sun / exposure drift across a blocking read: same tray, brighter or darker
+            lit = np.clip(still.astype(np.int16) + step, 0, 255).astype(np.uint8)
+            self.assertFalse(gate.update(lit, 2.5), step)
+            self.assertLess(gate.energy, .5)
+            gate.update(still, 2.75)
+        moved_and_lit = np.clip(inside.astype(np.int16) + 4, 0, 255).astype(np.uint8)
+        self.assertTrue(gate.update(moved_and_lit, 3.))  # a real change still trips it, lit or not
+        self.assertGreater(gate.energy, 2.)
+
     def test_change_inside_polygon_moves_outside_does_not(self):
         still, inside, outside = self.frames()
         gate = SceneGate(SCENE['polygon'])

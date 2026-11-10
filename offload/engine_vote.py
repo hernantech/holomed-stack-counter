@@ -213,7 +213,12 @@ class Recheck:
 
 
 class SceneGate:
-    """Sean's stillness rule (app.py:101-123): blurred 480-wide grey difference inside the scene polygon."""
+    """Sean's stillness rule (app.py:101-123): blurred 480-wide grey difference inside the scene polygon.
+
+    One change from Sean's 5 fps gate: the mean brightness shift inside the polygon is removed before the
+    difference is taken. Across a blocking ~4 s read the gate compares frames seconds apart, and sun or exposure
+    drift alone moved an untouched tray's energy to 3.46 (mean grey 84.8 -> 87.9) on Thor re-check frames;
+    compensated it is 1.29, and frames without a lighting step change by < 0.25."""
     def __init__(self, polygon=None, energy_thr=2.0, still_s=1.0, width=480):
         self.polygon, self.thr, self.still_s, self.sw = polygon, energy_thr, still_s, width
         self.prev = self.mask = self.still_since = None
@@ -234,7 +239,11 @@ class SceneGate:
                 mask = np.zeros(g.shape, np.uint8)
                 cv2.fillPoly(mask, [np.array([[x * self.sw, y * sh] for x, y in self.polygon], np.int32)], 1)
                 self.mask = mask.astype(bool)
-        self.energy = math.inf if self.prev is None else float(np.abs(g.astype(np.int16) - self.prev.astype(np.int16))[self.mask].mean())
+        if self.prev is None:
+            self.energy = math.inf
+        else:
+            d = (g.astype(np.float32) - self.prev.astype(np.float32))[self.mask]
+            self.energy = float(np.abs(d - d.mean()).mean())  # a uniform brightness step is not movement
         self.prev = g
         if self.energy > self.thr:
             self.moving, self.still_since = True, None
