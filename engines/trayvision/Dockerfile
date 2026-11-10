@@ -6,16 +6,17 @@
 FROM nvidia/cuda:13.0.2-base-ubuntu24.04
 ARG DEBIAN_FRONTEND=noninteractive
 # System Python 3.12 + GStreamer 1.24 (the Thor's NVIDIA plugins are injected at start and built against it).
-# The python3-* packages are the ones both venvs import from the host's dist-packages (include-system-site-packages = true):
-# numpy 1.26.4 with reference BLAS, yaml, requests, jinja2, matplotlib's deps... Same packages here = same numerics as native.
+# The python3-* packages are the ones the native engine loads from the host's dist-packages (venvs have
+# include-system-site-packages = true): traced across server + live_loop + hinge_server on 2026-11-09, plus the venvs'
+# declared deps. numpy 1.26.4 (reference BLAS) and pandas 2.1.4 among them. Same packages here = same numerics as native.
 RUN apt-get -o Acquire::Retries=8 update \
  && apt-get -o Acquire::Retries=8 install -y --no-install-recommends \
       python3 python3.12 python3-venv ca-certificates openssl libgl1 libglib2.0-0 \
       python3-gi gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-tools \
       gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
-      python3-numpy python3-yaml python3-requests python3-jinja2 python3-markupsafe python3-click python3-certifi \
-      python3-idna python3-packaging python3-contourpy python3-cycler python3-fonttools python3-pyparsing \
-      python3-dateutil python3-wcwidth python3-brotli \
+      python3-numpy python3-pandas python3-tz python3-six python3-yaml python3-requests python3-urllib3 python3-chardet \
+      python3-certifi python3-idna python3-colorama python3-jinja2 python3-markupsafe python3-click python3-packaging \
+      python3-contourpy python3-cycler python3-fonttools python3-pyparsing python3-dateutil python3-wcwidth python3-brotli \
  && rm -rf /var/lib/apt/lists/* \
  && (userdel -r ubuntu 2>/dev/null || true) \
  && groupadd -g 1000 holomedx && useradd -u 1000 -g 1000 -m -s /bin/bash holomedx
