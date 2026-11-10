@@ -355,17 +355,22 @@ class VoteSession:
         if self.state == 'RECHECK':
             if t - self.recheck.last_t < self.cfg['interval_s']:
                 return self.heartbeat(meta)
-            outcome = self.recheck.add(self._read(frame, meta), t)
+            read = self._read(frame, meta)
+            outcome = 'restart' if self.last_read.get('engine_swapped') else self.recheck.add(read, t)
             if outcome == 'restart':
                 self.stats['restarts'] += 1
-                self.log(f'engine vote recheck feed={self.feed} period={self.gate.period} islands changed on 2 reads: fresh count')
+                self.log(f'engine vote recheck feed={self.feed} period={self.gate.period} islands or engine changed: fresh count')
                 self.job = dict(period=self.gate.period, reads=[], last_t=None, t0=self.clock())
                 self.final = self.recheck = None
                 self.state, self.last_record = 'READING', None
                 return self.heartbeat(meta, empty=True)
-            if outcome in ('resolved', 'cap'):
+            done = outcome in ('resolved', 'cap')
+            if done:
                 self.stats['resolved' if outcome == 'resolved' else 'unresolved'] += 1
                 self._log_final(f'recheck {outcome} after {self.recheck.extra} extra read(s)')
-                self.state, self.recheck = 'HOLD', None
-            return self._record(meta, self.final, provisional=False)
+                self.state = 'HOLD'
+            record = self._record(meta, self.final, provisional=False)
+            if done:
+                self.recheck = None
+            return record
         return self.heartbeat(meta)  # HOLD: no engine calls until the scene moves

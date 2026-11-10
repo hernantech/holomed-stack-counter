@@ -347,6 +347,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(final['stacks'][2]['check'], 'open')
         self.assertEqual(final['stacks'][2]['reads'], [9, 10, 9])
         resolved = reads[-1]
+        self.assertEqual((resolved['engine']['vote']['state'], resolved['engine']['vote']['extra']), ('HOLD', 2))
         self.assertEqual(resolved['stacks'][2]['check'], 'resolved')
         self.assertNotIn('confirmed', resolved['stacks'][2])
         self.assertEqual(resolved['stacks'][2]['shown'], 9)
