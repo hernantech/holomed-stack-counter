@@ -10,7 +10,10 @@ server's `behaviour` dict (it may be changed between requests):
                                          return a dict or raw bytes to send
     ready                                /health readiness (default True)
 
-Run: python -m engines.reference.server --port 8799
+`vote` / `scene` (make_server or --vote) add the optional counting.vote and scene.polygon
+blocks (spec 6.1) so the worker runs its multi-read vote over this model.
+
+Run: python -m engines.reference.server --port 8799 [--vote]
 """
 import argparse
 import json
@@ -22,6 +25,8 @@ SCHEMA = 'holomed-engine/1'
 MODEL_ID = 'ref_islands'
 CLASSES = ['forceps_stack', 'other']
 ACCEPTS = [[1920, 1080]]
+VOTE = dict(reads=3, interval_s=1.0, match=0.08, floor=1, fixed_sources=['fixed_other'], recheck=dict(equal=3, cap=9))
+SCENE = dict(polygon=[[0.06, 0.04], [0.95, 0.05], [0.94, 0.97], [0.05, 0.96]])
 MAX_FRAME = 3840 * 2160 * 3
 # (class, score, box, count) in 1920x1080 input pixels.
 ISLANDS = [('forceps_stack', .95, (300, 300, 600, 700), 5),
@@ -29,12 +34,16 @@ ISLANDS = [('forceps_stack', .95, (300, 300, 600, 700), 5),
            ('other', .6, (1400, 400, 1600, 600), 1)]
 
 
-def catalog(name):
-    return dict(schema=SCHEMA, engine=dict(name=name, version='ref_1', source='engines/reference'),
-                models=[dict(id=MODEL_ID, label='Reference islands (fixed 5/8/1)', task='count',
-                             input=dict(accepts=ACCEPTS, color='bgr8'), output=dict(grid_wh=[1920, 1080]),
-                             classes=CLASSES, counting=dict(per_instance=True, image=True),
-                             enabled=True, reason='', qualification='test fixture; not a model')])
+def catalog(name, vote=None, scene=None, version='ref_1'):
+    counting = dict(per_instance=True, image=True)
+    if vote is not None:
+        counting['vote'] = vote
+    model = dict(id=MODEL_ID, label='Reference islands (fixed 5/8/1)', task='count',
+                 input=dict(accepts=ACCEPTS, color='bgr8'), output=dict(grid_wh=[1920, 1080]),
+                 classes=CLASSES, counting=counting, enabled=True, reason='', qualification='test fixture; not a model')
+    if scene is not None:
+        model['scene'] = scene
+    return dict(schema=SCHEMA, engine=dict(name=name, version=version, source='engines/reference'), models=[model])
 
 
 def islands(w, h):
@@ -77,7 +86,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         server = self.server
         if self.path == '/models':
-            return self._send(200, catalog(server.engine_name))
+            return self._send(200, catalog(server.engine_name, server.vote, server.scene, server.version))
         if self.path == '/health':
             ready = server.behaviour.get('ready', True)
             return self._send(200, dict(schema=SCHEMA, ready=ready, error=None if ready else 'warming up',
@@ -125,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
             response = dict(schema=SCHEMA, model_id=model, frame_identity=identity,
                             metadata=dict(coordinate_space='input_pixels', input_wh=[w, h], output_hw=[h, w], off_tray=0),
                             instances=inst, count=dict(value=sum(i['count']['value'] for i in inst), kind='single_read_sum'),
-                            timings_ms=dict(engine_wall=1.0))
+                            timings_ms=dict(engine_wall=1.0), engine=dict(name=server.engine_name, version=server.version))
             if b.get('mutate'):
                 changed = b['mutate'](response, dict(self.headers.items()))
                 response = response if changed is None else changed
@@ -134,10 +143,10 @@ class Handler(BaseHTTPRequestHandler):
             server.busy.release()
 
 
-def make_server(port=0, name='reference', behaviour=None, host='127.0.0.1'):
+def make_server(port=0, name='reference', behaviour=None, host='127.0.0.1', vote=None, scene=None, version='ref_1'):
     server = ThreadingHTTPServer((host, port), Handler)
     server.daemon_threads = True
-    server.engine_name = name
+    server.engine_name, server.vote, server.scene, server.version = name, vote, scene, version
     server.behaviour = behaviour if behaviour is not None else {}
     server.busy = threading.Lock()
     server.frames = 0
@@ -149,8 +158,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--port', type=int, default=8799)
     ap.add_argument('--name', default='reference')
+    ap.add_argument('--vote', action='store_true', help='advertise the 3-read vote and a scene polygon')
     a = ap.parse_args(argv)
-    server = make_server(a.port, a.name)
+    server = make_server(a.port, a.name, vote=VOTE if a.vote else None, scene=SCENE if a.vote else None)
     print(f'reference engine {a.name!r} on http://127.0.0.1:{server.server_port}', flush=True)
     try:
         server.serve_forever()

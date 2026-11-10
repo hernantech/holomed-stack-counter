@@ -22,6 +22,7 @@ import urllib.request
 from collections import Counter
 
 from .campaign import RetryableCampaignError
+from .engine_vote import parse_polygon, parse_vote
 
 SCHEMA = 'holomed-engine/1'
 PREFIX = 'engine_'
@@ -178,9 +179,23 @@ def validate_catalog(raw):
                                        and isinstance(q.get('reason', ''), str)
                                        and type(q.get('deployable', False)) is bool)):
             raise bad('qualification')
+        # Optional additions (spec 6.1, 8.2). A bad vote or scene block disables only this model's row.
+        problems, vote, polygon = [], None, None
+        if counting.get('vote') is not None:
+            try:
+                vote = parse_vote(counting['vote'])
+            except ValueError as exc:
+                problems.append(f'invalid vote block: {exc}')
+        try:
+            polygon = parse_polygon(m.get('scene'))
+        except ValueError as exc:
+            problems.append(f'invalid scene block: {exc}')
+        artifacts = m.get('artifacts')
+        artifacts = {str(k)[:128]: str(v)[:128] for k, v in list(artifacts.items())[:64]} if isinstance(artifacts, dict) else None
         out.append(dict(id=mid, label=label, task=m['task'], accepts=[list(a) for a in accepts], classes=list(classes),
                         counting=dict(per_instance=counting.get('per_instance', False), image=counting.get('image', False)),
-                        enabled=m['enabled'], reason=reason, qualification=_trim(q)))
+                        enabled=m['enabled'], reason=reason, qualification=_trim(q),
+                        vote=vote, scene_polygon=polygon, artifacts=artifacts, problems=problems))
     return dict(engine=dict(name=engine['name'], version=version, source=str(engine.get('source', ''))[:240]), models=out)
 
 
@@ -257,6 +272,10 @@ def validate_response(raw, model, model_id, identity, width, height):
     timings = raw.get('timings_ms', {})
     if not isinstance(timings, dict) or not all(_finite(v) for v in timings.values()):
         raise bad('timings_ms must be an object of finite numbers')
+    echo = raw.get('engine')
+    if echo is not None and (not isinstance(echo, dict) or not all(isinstance(echo.get(k, ''), str) for k in ('name', 'version'))
+                             or echo.get('name', model.get('engine')) != model.get('engine')):
+        raise bad('engine echo must be {"name": the engine name, "version": str}')
     try:  # also catches 1e999 overflow inside free-form metadata/attrs
         json.dumps(raw, allow_nan=False)
     except ValueError:
@@ -432,17 +451,24 @@ class EngineRegistry:
         width, height = m['accepts'][0]
         what = ('per-island counts' if counting['per_instance'] else 'image count') + ' from this engine' if supported \
             else 'no automatic counting'
+        if supported and m.get('vote'):
+            what += f" ({m['vote']['reads']}-read vote in the worker)"
+        problems = m.get('problems', [])
+        enabled = m['enabled'] and not problems
+        reason = '; '.join(problems) if problems else m['reason'] or ('' if m['enabled'] else 'disabled by the engine')
         return dict(id=f'{PREFIX}{name}_{m["id"]}', model_id=m['id'], engine=name, engine_version=version,
                     label=m['label'],
                     kind='campaign',  # deployed clients pick the input/output/qualification note formatter on this
                     service='engine',
-                    enabled=m['enabled'], reason=m['reason'] or ('' if m['enabled'] else 'disabled by the engine'),
+                    enabled=enabled, reason=reason,
                     qualification=copy.deepcopy(q), deployable=isinstance(q, dict) and q.get('deployable') is True,
                     input=dict(width=width, height=height), accepts=copy.deepcopy(m['accepts']),
                     output=dict(width=GRID[0], height=GRID[1]), classes=list(m['classes']), task=m['task'],
                     counter_supported=supported, counting=dict(counting),
                     count_source='engine' if supported else None, taxonomy=f'engine/{name}/{m["id"]}',
-                    state='idle' if m['enabled'] else 'disabled', cached=False,
+                    vote=copy.deepcopy(m.get('vote')), scene_polygon=copy.deepcopy(m.get('scene_polygon')),
+                    artifacts=copy.deepcopy(m.get('artifacts')),
+                    state='idle' if enabled else 'disabled', cached=False,
                     note=f'Isolated engine; {what}; legacy counter unused')
 
     def _refresh(self, name):
@@ -516,7 +542,8 @@ class EngineRegistry:
         status = self.status.get(name, {})
         return None if name not in self.clients or status.get('reachable', True) else status.get('reason')
 
-    def infer(self, full_id, frame, meta, counter=True, tracker=None):
+    def read(self, full_id, frame, meta):
+        """One validated engine read, scaled to the 1920x1080 overlay grid; no tracks, no record."""
         import numpy as np
         started = time.monotonic()
         name, mid = self.resolve(full_id)
@@ -538,7 +565,10 @@ class EngineRegistry:
         send, sent_w, sent_h = fit_frame(frame, row['accepts'])
         identity = frame_identity(meta)
         raw = client.infer_raw(row, send, identity)
-
+        echo = raw.get('engine')
+        swapped = isinstance(echo, dict) and echo.get('version', row['engine_version']) != row['engine_version']
+        if swapped:  # another engine build answered: refresh the catalog on the next look
+            self.cache.pop(name, None)
         sx, sy = GRID[0] / sent_w, GRID[1] / sent_h
         inst = []
         for item in raw['instances']:
@@ -548,18 +578,40 @@ class EngineRegistry:
                              polys=[[[round(x * sx, 1), round(y * sy, 1)] for x, y in poly] for poly in item['polys']],
                              centre=None if centre is None else [round(centre[0] * sx, 2), round(centre[1] * sy, 2)],
                              area=None if area is None else area * sx * sy))
+        return dict(full_id=full_id, name=name, model_id=mid, row=row, identity=identity, sent_wh=[sent_w, sent_h],
+                    raw=raw, instances=inst, elapsed_ms=(time.monotonic() - started) * 1000, engine_swapped=swapped)
+
+    def blank_read(self, full_id):
+        """A read-shaped context with no instances (for records before the first read), or None if the row is unknown."""
+        row = self.specs.get(full_id)
+        if row is None:
+            return None
+        name, mid = self.resolve(full_id)
+        return dict(full_id=full_id, name=name, model_id=mid, row=row, identity=None, sent_wh=None,
+                    raw=dict(metadata={}, timings_ms={}), instances=[], elapsed_ms=0., engine_swapped=False)
+
+    def to_record(self, read, meta, counter=True, tracker=None, items=None, count=None, vote=None, assign=True):
+        """Map a read (or the vote's islands, `items`) into the worker's update record.
+
+        items: instance dicts (grid pixels); a dict `count` makes one a stack row and `vote` flags are merged into it.
+        count: the image count to report instead of the engine's. vote: the session state for record.engine.vote.
+        assign=False keeps the tracker untouched (heartbeats)."""
+        row, name, full_id = read['row'], read['name'], read['full_id']
+        inst = [dict(i) for i in (read['instances'] if items is None else items)]
         tracker = tracker or IslandTracker()
         before = copy.deepcopy(tracker.__dict__)
-        for item, track in zip(inst, tracker.assign(inst)):
-            item['track'] = track
-
+        if assign:
+            for item, track in zip(inst, tracker.assign(inst)):
+                item['track'] = track
+        identity = frame_identity(meta)
         classes = row['classes']
         show_counts = bool(counter and row['counting']['per_instance'])
-        elapsed = time.monotonic() - started
+        heads = PREFIX + name + (f"_vote{row['vote']['reads']}" if vote is not None and row.get('vote') else '')
+        raw, elapsed = read['raw'], read['elapsed_ms']
         record = dict(
             type='update', uid=identity, seq=meta['seq'], wall=time.time(), source=meta['stream_id'],
             mask_model=full_id, counter=show_counts,
-            counter_heads=PREFIX + name if show_counts else 'none',
+            counter_heads=heads if show_counts else 'none',
             counter_supported=row['counter_supported'],
             taxonomy=row['taxonomy'],  # never instrument_families_v1: that string hides stacks in clients
             n_inst=len(inst), classes=dict(Counter(i['class_name'] for i in inst)),
@@ -569,13 +621,18 @@ class EngineRegistry:
                          pool=None if i['count']['value'] is None else float(i['count']['value']),
                          polys=i['polys'], roi=i['xyxy'], skipped=False, occluded=False,
                          name=i['class_name'], count_source=i['count'].get('source'),
-                         centre=i['centre'], area=i['area'], score=i['score'], attrs=i.get('attrs'))
-                    for i in inst if 'count' in i] if show_counts else [],
-            t_ms=dict(raw.get('timings_ms', {}), bridge_total=elapsed * 1000, total=elapsed * 1000),
-            rate_hz=1 / max(elapsed, 1e-9),
-            engine=dict(name=name, version=row['engine_version'], model_id=mid, frame_identity=identity,
-                        metadata=raw['metadata'], sent_wh=[sent_w, sent_h]))
-        if row['counting']['image'] and counter:
+                         centre=i.get('centre'), area=i.get('area'), score=i['score'], attrs=i.get('attrs'),
+                         **i.get('vote', {}))
+                    for i in inst if isinstance(i.get('count'), dict)] if show_counts else [],
+            t_ms=dict(raw.get('timings_ms', {}), bridge_total=elapsed, total=elapsed),
+            rate_hz=1000 / max(elapsed, 1e-6),
+            engine=dict(name=name, version=row['engine_version'], model_id=read['model_id'], frame_identity=read['identity'],
+                        metadata=raw['metadata'], sent_wh=read['sent_wh']))
+        if vote is not None:
+            record['engine']['vote'] = vote
+        if counter and count is not None:
+            record['count'] = count
+        elif counter and row['counting']['image'] and items is None:
             record['count'] = dict(value=raw['count']['value'], kind=raw['count'].get('kind'), source='engine')
         if _encoded_size(record) > SOFT_RECORD:
             for stack in record['stacks']:
@@ -583,4 +640,14 @@ class EngineRegistry:
             if _encoded_size(record) > HARD_RECORD:
                 tracker.__dict__.update(before)  # nothing from this response is accepted
                 raise ValueError('engine contract violation: result exceeds 3.5 MB even without attrs')
+        return record
+
+    def infer(self, full_id, frame, meta, counter=True, tracker=None):
+        """Single read -> record (phase 1)."""
+        read = self.read(full_id, frame, meta)
+        started = time.monotonic()
+        record = self.to_record(read, meta, counter, tracker)
+        extra = (time.monotonic() - started) * 1000
+        record['t_ms'].update(bridge_total=read['elapsed_ms'] + extra, total=read['elapsed_ms'] + extra)
+        record['rate_hz'] = 1000 / max(record['t_ms']['total'], 1e-6)
         return record
