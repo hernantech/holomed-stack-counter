@@ -12,7 +12,19 @@ from types import SimpleNamespace
 
 from . import protocol as P
 from .campaign import COUNTERS, PREFIX, CampaignClient, RetryableCampaignError, TAXONOMY, is_campaign
+from .engine_vote import SceneGate, VoteSession
 from .engines import EngineRegistry, IslandTracker, is_engine
+
+
+def _positive_env(key, default, zero=False):
+    raw = os.environ.get(key, '').strip()
+    try:
+        value = float(raw) if raw else default
+    except ValueError:
+        value = -1.
+    if not (value == value and value != float('inf') and (value >= 0 if zero else value > 0)):
+        raise ValueError(f'{key} must be a {"non-negative" if zero else "positive"} number')
+    return value
 
 
 class _NullRecorder:
@@ -45,6 +57,14 @@ class InferenceEngine:
         self.engine_active = None
         self.engine_tracker = None
         self.engine_note = None
+        # Multi-read vote (spec 6): auto = follow the model's counting.vote, off = single reads.
+        self.vote_mode = os.environ.get('HOLOMED_ENGINE_VOTE', '').strip() or 'auto'
+        if self.vote_mode not in ('auto', 'off'):
+            raise ValueError('HOLOMED_ENGINE_VOTE must be auto or off')
+        self.still_energy = _positive_env('HOLOMED_VOTE_STILL_ENERGY', 2.0)
+        self.still_s = _positive_env('HOLOMED_VOTE_STILL_S', 1.0, zero=True)
+        self.vote_session, self.vote_decided = None, False
+        self.engine_stats = dict(retries=0, contract_violations=0, last_latency_ms=None)
 
     def configure(self, stream):
         self.stream = P.validate_stream(stream)
@@ -61,6 +81,7 @@ class InferenceEngine:
                 self.campaign_model = self.campaign_active = None
                 self.engine_route, self.engine_model, self.engine_note = True, None, None
                 self.engine_tracker = IslandTracker()
+                self.vote_session, self.vote_decided = None, False
                 self.engine_model, self.engine_note, waiting = self._pick_engine_model(mid)
                 self.ready = self.stream['settings']['power'] != 'off'
                 # Engine not up yet (start order is free): the feed stays alive and reads retry.
@@ -68,6 +89,7 @@ class InferenceEngine:
                 return
             self.engine_route = False
             self.engine_model = self.engine_active = self.engine_tracker = self.engine_note = None
+            self.vote_session, self.vote_decided = None, False
             if is_campaign(self.stream['settings']['mask_model']):
                 # Campaign recipes bypass all legacy loading, grouping and counting.
                 self.close()
@@ -82,6 +104,29 @@ class InferenceEngine:
             self.ready = self.stream['settings']['power'] != 'off'
         except Exception as e:
             self.error = f'{type(e).__name__}: {e}'[:500]
+
+    def _vote_session(self):
+        """The feed's VoteSession when the served model asks for a vote and the counter is on; decided once per configure,
+        as soon as the model's row is known (the engine may still be starting at configure)."""
+        if self.vote_decided:
+            return self.vote_session
+        model = self.engine_model
+        row = self.engines.specs.get(model)
+        if row is None:
+            self.engines.catalog(force=True)
+            row = self.engines.specs.get(model)
+        if row is None:
+            return None  # the single read raises the right (retryable) error
+        self.vote_decided = True
+        if row.get('vote') and self.stream['settings']['counter'] and self.vote_mode != 'off':
+            tracker = self.engine_tracker
+
+            def to_record(read, meta, items, count, vote, assign=True):
+                return self.engines.to_record(read, meta, True, tracker, items=items, count=count, vote=vote, assign=assign)
+            self.vote_session = VoteSession(lambda frame, meta: self.engines.read(model, frame, meta), to_record, row['vote'],
+                                            SceneGate(row.get('scene_polygon'), self.still_energy, self.still_s),
+                                            blank_read=self.engines.blank_read(model))
+        return self.vote_session
 
     def _pick_engine_model(self, asked):
         """-> (engine model to serve, note or None, retry reason or None); raises when none can be served."""
@@ -285,8 +330,10 @@ class InferenceEngine:
         counting = bool(row.get('counter_supported'))
         on = counting and settings.get('counter', False)
         per_island = bool(row.get('counting', {}).get('per_instance'))
+        session = self.vote_session
+        heads = 'engine_' + name + (f"_vote{session.cfg['reads']}" if session else '')
         counter = dict(supported=counting, enabled=counting, selected=settings.get('counter_heads'),
-                       active='engine_' + name if on and active else None,
+                       active=heads if on and active else None,
                        reason=('Counts come from the selected engine; legacy counter heads unused' if counting
                                else 'This engine model does not count'),
                        options=[dict(c, enabled=False, reason='Unavailable for engine models') for c in counters])
@@ -299,9 +346,13 @@ class InferenceEngine:
                       counter=counter,
                       device=dict(selected='engine_service', running='engine_service' if active else None,
                                   options=[dict(id='engine_service', label=f'Engine {name} ({device})', available=True)]))
+        info.update(self.engine_stats)
+        if session:
+            info['vote'] = dict(session.stats, state=session.state, period=session.gate.period, reads=session.cfg['reads'])
+        what = ('engine per-island count' if per_island else 'engine image count') + (
+            f" ({session.cfg['reads']}-read vote)" if session else '')
         runtime = dict(masker=f'ready (engine {name} {version})' if active else 'waiting for the engine',
-                       counter=('engine per-island count' if per_island else 'engine image count') if on
-                       else 'off' if counting else 'unsupported',
+                       counter=what if on else 'off' if counting else 'unsupported',
                        decoder='software', backend='engine_http', error=self.error, engine=info)
         notes = [self.engine_note] if self.engine_note else []
         if settings.get('power') in ('paused', 'off'):
@@ -323,12 +374,23 @@ class InferenceEngine:
                         stacks=[], instances=[])
         if self.engine_model:
             try:
-                result = self.engines.infer(self.engine_model, bgr, meta, counter=s['counter'], tracker=self.engine_tracker)
+                session = self._vote_session()
+                if session:
+                    result = session.step(bgr, meta)  # None between reads and heartbeats
+                else:
+                    result = self.engines.infer(self.engine_model, bgr, meta, counter=s['counter'], tracker=self.engine_tracker)
             except Exception as exc:
+                if isinstance(exc, RetryableCampaignError):
+                    self.engine_stats['retries'] += 1
+                elif 'contract violation' in str(exc):
+                    self.engine_stats['contract_violations'] += 1
                 self.error = str(exc)[:500]
                 raise
             self.error = None
-            self.engine_active = self.engine_model
+            if result is not None:
+                self.engine_active = self.engine_model
+                if not result.get('engine', {}).get('vote', {}).get('heartbeat'):
+                    self.engine_stats['last_latency_ms'] = round(result['t_ms'].get('total', 0.), 1)
             return result
         if self.campaign_model:
             try:
@@ -374,3 +436,4 @@ class InferenceEngine:
             self.pipeline = None
         self.campaign_active = None
         self.engine_active = None
+        self.vote_session, self.vote_decided = None, False

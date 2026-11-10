@@ -884,5 +884,132 @@ class BoxSmokeTests(EngineTestCase):
         P.validate_state(state)
 
 
+
+class VoteContractTests(unittest.TestCase):
+    """Task 14: vote/scene/artifacts in the catalog, optional engine echo in /infer."""
+    @classmethod
+    def setUpClass(cls):
+        from engines.reference.server import SCENE, VOTE
+        cls.engine = Engine(behaviour={})
+        cls.engine.server.vote, cls.engine.server.scene = VOTE, SCENE
+        cls.frame = np.zeros((1080, 1920, 3), np.uint8)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.engine.close()
+
+    def setUp(self):
+        self.engine.server.behaviour.clear()
+        self.engine.server.version = 'ref_1'
+        self.registry = EngineRegistry({'reference': self.engine.url})
+
+    def test_reference_engine_advertises_vote(self):
+        row = self.registry.catalog()[0]
+        self.assertTrue(row['enabled'])
+        self.assertEqual((row['vote']['reads'], row['vote']['match'], row['vote']['recheck']), (3, .08, dict(equal=3, cap=9)))
+        self.assertEqual(len(row['scene_polygon']), 4)
+
+    def test_engine_echo_is_checked_and_a_new_version_is_flagged(self):
+        rd = self.registry.read(MID, self.frame, meta())
+        self.assertFalse(rd['engine_swapped'])
+        self.engine.server.version = 'ref_2'  # the engine was swapped under us
+        rd = self.registry.read(MID, self.frame, meta(1))
+        self.assertTrue(rd['engine_swapped'])
+        self.assertNotIn('reference', self.registry.cache)  # catalog refresh forced
+        self.assertEqual(self.registry.catalog()[0]['engine_version'], 'ref_2')
+        self.engine.server.behaviour['mutate'] = lambda r, h: r.update(engine=dict(name='other', version='ref_2'))
+        with self.assertRaisesRegex(ValueError, 'engine echo'):
+            self.registry.read(MID, self.frame, meta(2))
+
+
+class VoteRoutingTests(unittest.TestCase):
+    """Task 18: vote model + counter on -> VoteSession; counter off or HOLOMED_ENGINE_VOTE=off -> single read."""
+    @classmethod
+    def setUpClass(cls):
+        from engines.reference.server import SCENE, VOTE
+        cls.engine = Engine()
+        cls.engine.server.vote, cls.engine.server.scene = VOTE, SCENE
+        cls.frame = np.random.default_rng(1).integers(0, 256, (1080, 1920, 3), dtype=np.uint8)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.engine.close()
+
+    def setUp(self):
+        self.modelzoo = patch.dict('sys.modules', modelzoo=FAKE_MODELZOO)
+        self.modelzoo.start()
+        self.addCleanup(self.modelzoo.stop)
+
+    def make(self, **extra):
+        patched = patch.dict(os.environ, dict(HOLOMED_ENGINES=f'reference={self.engine.url}', **extra))
+        patched.start()
+        try:
+            return InferenceEngine()
+        finally:
+            patched.stop()
+
+    @staticmethod
+    def timed(k, dt=.25):
+        m = meta(k)
+        m['capture_monotonic_us'] = int(k * dt * 1e6)
+        return m
+
+    def test_vote_model_with_counter_runs_the_session(self):
+        engine = self.make()
+        engine.configure(engine_stream(counter=True))
+        before = self.engine.server.frames
+        records = [engine.infer(self.frame, self.timed(k)) for k in range(24)]
+        self.assertIsNotNone(engine.vote_session)
+        emitted = [r for r in records if r is not None]
+        reads = [r for r in emitted if not r['engine']['vote']['heartbeat']]
+        self.assertEqual([r['count']['kind'] for r in reads], ['provisional', 'provisional', 'vote'])
+        self.assertEqual([[x['shown'] for x in r['stacks']] for r in reads], [[5, 8, 1]] * 3)
+        self.assertEqual(reads[-1]['counter_heads'], 'engine_reference_vote3')
+        self.assertEqual(self.engine.server.frames - before, 3)  # then HOLD: no more engine calls
+        for k, r in zip(range(24), records):
+            if r is not None:
+                wire(r, self.timed(k))
+        state = engine.state()
+        self.assertEqual(state['runtime']['engine']['vote']['finals'], 1)
+        self.assertEqual(state['runtime']['engine']['vote']['state'], 'HOLD')
+        self.assertEqual(state['models']['counter']['active'], 'engine_reference_vote3')
+        self.assertEqual(state['runtime']['counter'], 'engine per-island count (3-read vote)')
+        P.validate_state(dict(state, **identity(stream())))
+
+    def test_counter_off_or_vote_off_is_single_read(self):
+        for engine, settings in ((self.make(), dict(counter=False)), (self.make(HOLOMED_ENGINE_VOTE='off'), dict(counter=True))):
+            with self.subTest(**settings):
+                engine.configure(engine_stream(**settings))
+                record = engine.infer(self.frame, self.timed(0))
+                self.assertIsNone(engine.vote_session)
+                self.assertNotIn('vote', record['engine'])
+                self.assertEqual(record['counter_heads'], 'engine_reference' if settings['counter'] else 'none')
+
+    def test_bad_vote_env_fails_worker_start(self):
+        for values in (dict(HOLOMED_ENGINE_VOTE='maybe'), dict(HOLOMED_VOTE_STILL_ENERGY='0'), dict(HOLOMED_VOTE_STILL_S='-1')):
+            with self.subTest(**values), self.assertRaises(ValueError):
+                self.make(**values)
+
+    def test_worker_runtime_vote_end_to_end(self):
+        emitted = []
+        runtime = WorkerRuntime(self.make(), emitted.append)
+        try:
+            runtime.set_stream(engine_stream())
+            until(self, lambda: runtime.last_state is not None and runtime.last_state['ready'])
+            for k in range(24):
+                runtime.submit(self.timed(k), self.frame)
+                until(self, lambda: runtime.pending_count == 0)
+                time.sleep(.03)
+            until(self, lambda: any(e['type'] == 'result' and e['result'].get('count', {}).get('kind') == 'vote' for e in emitted))
+        finally:
+            runtime.close()
+        results = [e['result'] for e in emitted if e['type'] == 'result']
+        reads = [r for r in results if not r['engine']['vote']['heartbeat']]
+        self.assertEqual([r['count']['kind'] for r in reads], ['provisional', 'provisional', 'vote'])
+        self.assertEqual({tuple(x['track'] for x in r['stacks']) for r in reads}, {(1, 2, 3)})
+        seqs = [r['seq'] for r in results]
+        self.assertEqual(seqs, sorted(set(seqs)))
+
+
 if __name__ == '__main__':
     unittest.main()
