@@ -78,7 +78,13 @@ def island_masks(d, isl):
     return out
 
 def to_contract(d, ident, w, h, wall):
-    isl, hin, nam, ori = (d.get(k) or [] for k in ('islands', 'hinge_islands', 'namer_islands', 'orientation'))
+    allisl, hin, nam, ori = (d.get(k) or [] for k in ('islands', 'hinge_islands', 'namer_islands', 'orientation'))
+    # live_loop's islands[] also lists islands it dropped (flag GATED: eroded area < 400 px or edge band); the
+    # orientation/hinge/namer lists hold the kept islands only, in the same order. Pair only kept islands with them.
+    isl = [a for a in allisl if a.get('flag') != 'GATED']
+    gated = [dict(xyxy=a.get('roi'), area=a.get('area')) for a in allisl if a.get('flag') == 'GATED']
+    if len(isl) != len(ori) or (hin and len(hin) != len(isl)) or (nam and len(nam) != len(isl)):
+        raise ValueError(f'island lists misaligned: kept {len(isl)}, orientation {len(ori)}, hinge {len(hin)}, namer {len(nam)}')
     inst = []; mk = island_masks(d, isl)
     for i, a in enumerate(isl):
         hi = hin[i] if i < len(hin) else {}; nm = nam[i] if i < len(nam) else {}; o = ori[i] if i < len(ori) else {}
@@ -91,7 +97,7 @@ def to_contract(d, ident, w, h, wall):
                          attrs=dict(namer=dict(cls=nm.get('cls'), p_forceps=nm.get('p_forceps'), sku=nm.get('model')),
                                     hinge=dict(n=hi.get('n'), flip=hi.get('flip'), error=hi.get('error'), boxes=hi.get('boxes'), near=hi.get('near')))))
     return dict(schema=SCHEMA, model_id=MODEL_ID, frame_identity=ident, engine=dict(ENGINE),
-                metadata=dict(coordinate_space='input_pixels', input_wh=[w, h], output_hw=[h, w], polys='island mask outlines (approxPolyDP %.1f px)' % APPROX_PX, off_tray=d.get('off_tray')),
+                metadata=dict(coordinate_space='input_pixels', input_wh=[w, h], output_hw=[h, w], polys='island mask outlines (approxPolyDP %.1f px)' % APPROX_PX, off_tray=d.get('off_tray'), gated=gated),
                 instances=inst, count=dict(value=int(round(d['final'])) if isinstance(d.get('final'), (int, float)) else None, kind='single_read_sum'),
                 timings_ms=dict({k: round(v * 1000, 1) for k, v in (d.get('timing_s') or {}).items() if isinstance(v, (int, float))}, engine_wall=round(wall * 1000, 1)))
 
