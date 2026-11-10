@@ -187,7 +187,11 @@ class EdgeGateway:
         self.feeds = copy.deepcopy(DEFAULT_FEEDS if feeds is None else feeds)
         self.src, self.src_kind, self.fanout = None, 'none', None
         self.session_id, self.config_epoch = str(uuid.uuid4()), 0
-        self.settings = dict(power='running', mask_model='seg7_432', counter_heads='pool_v1', counter=True,
+        # HOLOMED_DEFAULT_MASK_MODEL: start feeds on another model (e.g. a box's engine model); unset = seg7_432.
+        default_mask = os.environ.get('HOLOMED_DEFAULT_MASK_MODEL', '').strip()
+        if len(default_mask) > 256 or any(c.isspace() for c in default_mask):
+            raise ValueError('HOLOMED_DEFAULT_MASK_MODEL must be a model id')
+        self.settings = dict(power='running', mask_model=default_mask or 'seg7_432', counter_heads='pool_v1', counter=True,
                              masks=True, min_rings=4, n=9, count_period=0.0, mask_period=2.0, device='cuda',
                              sam3_prompt='surgical instrument')
         self.display = dict(overlay=True, instances=True, boxes=False, points=False, heat=False, minp=.5)

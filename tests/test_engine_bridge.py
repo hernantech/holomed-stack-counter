@@ -635,6 +635,36 @@ class RoutingTests(EngineTestCase):
         self.assertEqual(worker_env['HOLOMED_ENGINES'], '${HOLOMED_ENGINES:-}')
         self.assertEqual(EngineRegistry.from_env({'HOLOMED_ENGINES': '', 'HOLOMED_ENGINE_TIMEOUT_S': ''}).catalog(), [])
 
+    def test_edge_default_mask_model_env(self):
+        import tempfile
+        from offload.edge import EdgeGateway
+
+        class Link:
+            def __init__(self): self.streams = []
+            def set_stream(self, s): self.streams.append(s)
+            def publish(self, m, au): pass
+            def status(self): return {'connected': False}
+        source = SimpleNamespace(passthrough_codec='h264', stream={'width': 1920, 'height': 1080}, nominal_fps=10, label='t',
+                                 status='running', error=None, close=lambda: None, ref_of=lambda n: {'index': n})
+        for value, want in ((MID, MID), ('', 'seg7_432'), (None, 'seg7_432')):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as folder:
+                patched = env()
+                if value is not None:
+                    os.environ['HOLOMED_DEFAULT_MASK_MODEL'] = value
+                else:
+                    os.environ.pop('HOLOMED_DEFAULT_MASK_MODEL', None)
+                try:
+                    link = Link()
+                    edge = EdgeGateway(link, None, folder)
+                finally:
+                    os.environ.pop('HOLOMED_DEFAULT_MASK_MODEL', None)
+                    patched.stop()
+                try:
+                    edge.attach_source('cam102', source)
+                    self.assertEqual(link.streams[-1]['settings']['mask_model'], want)
+                finally:
+                    edge.stop()
+
     def test_bad_engine_env_fails_worker_start(self):
         patched = env(HOLOMED_ENGINES='tv=http://10.1.2.3:8781')
         try:
