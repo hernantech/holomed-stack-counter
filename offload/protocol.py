@@ -4,9 +4,12 @@ import errno
 import json
 import math
 import os
+import select
 import socket
+import ssl
 import stat
 import struct
+import threading
 import time
 import uuid
 
@@ -26,6 +29,96 @@ def _json(obj, limit):
         raise ValueError('invalid JSON') from e
     if len(data) > limit: raise ValueError('JSON limit exceeded')
     return data
+
+
+class SerializedTLS:
+    """A TLS socket shared by a reader thread and a writer thread, made safe.
+
+    OpenSSL forbids using one SSL object from two threads at once, and CPython releases the GIL inside
+    SSL_read/SSL_write, so a blocking recv in one thread racing a sendall in another corrupts the
+    connection (seen as bare EOFs / SSLEOFError on the worker link). Here the socket is non-blocking
+    and every SSL call runs under one lock, while waiting for the network happens outside it, so a
+    reader blocked on an idle link never holds up the writer. Timeouts keep the blocking-socket
+    meaning: socket.timeout after `timeout` seconds without progress (per recv, per sent chunk).
+    """
+
+    def __init__(self, sock):
+        self.sock = sock  # ssl.SSLSocket after the handshake
+        self.lock = threading.Lock()
+        self.timeout = sock.gettimeout()
+        sock.setblocking(False)
+
+    def settimeout(self, value):
+        self.timeout = value
+
+    def gettimeout(self):
+        return self.timeout
+
+    def fileno(self):
+        return self.sock.fileno()
+
+    def getpeercert(self, binary_form=False):
+        return self.sock.getpeercert(binary_form)
+
+    def _deadline(self):
+        return None if self.timeout is None else time.monotonic() + self.timeout
+
+    def _wait(self, writable, deadline):
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            raise socket.timeout('timed out')
+        fd = self.sock.fileno()
+        if fd < 0:
+            raise OSError(errno.EBADF, 'socket closed')
+        if hasattr(select, 'poll'):
+            poller = select.poll()
+            poller.register(fd, select.POLLOUT if writable else select.POLLIN)
+            poller.poll(None if remaining is None else remaining * 1000)
+        else:
+            select.select([] if writable else [fd], [fd] if writable else [], [fd], remaining)
+        # Readiness, an error, a hangup or the deadline: the next SSL attempt (or _wait) tells which.
+
+    def recv(self, size):
+        deadline = self._deadline()
+        while True:
+            with self.lock:
+                try:
+                    return self.sock.recv(size)
+                except (ssl.SSLWantReadError, BlockingIOError):
+                    writable = False
+                except ssl.SSLWantWriteError:  # e.g. a TLS 1.3 key update reply
+                    writable = True
+            self._wait(writable, deadline)
+
+    def sendall(self, data):
+        view, sent = memoryview(data).cast('B'), 0
+        deadline = self._deadline()
+        while sent < len(view):
+            with self.lock:
+                try:
+                    sent += self.sock.send(view[sent:])
+                    deadline = self._deadline()
+                    continue
+                except (ssl.SSLWantWriteError, BlockingIOError):
+                    writable = True
+                except ssl.SSLWantReadError:
+                    writable = False
+            self._wait(writable, deadline)
+
+    def shutdown(self, how):
+        # The plain socket shutdown: wakes a waiting reader (EOF) and keeps the SSL object intact,
+        # unlike SSLSocket.shutdown, which would let a concurrent recv read raw ciphertext.
+        with self.lock:
+            socket.socket.shutdown(self.sock, how)
+
+    def close(self):
+        with self.lock:
+            self.sock.close()
+
+
+def serialize_tls(sock):
+    """Wrap a real TLS socket for reader/writer threads; plain sockets (tests, fixtures) pass through."""
+    return SerializedTLS(sock) if isinstance(sock, ssl.SSLSocket) else sock
 
 
 def _object(data):

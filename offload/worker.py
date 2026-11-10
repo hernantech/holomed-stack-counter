@@ -42,7 +42,8 @@ def pinned_connect(host, port, fingerprint):
         actual = hashlib.sha256(sock.getpeercert(binary_form=True)).hexdigest()
         if not hmac.compare_digest(actual, pin): raise ValueError('edge certificate fingerprint mismatch')
         sock.settimeout(8.)
-        return sock
+        # The link's reader and writer threads share this socket: serialize every SSL call.
+        return P.serialize_tls(sock)
     except Exception:
         sock.close()
         raise
