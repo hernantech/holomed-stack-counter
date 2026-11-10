@@ -45,7 +45,7 @@ services:
       - ${HOME}/holomed/deployment/colsr/weights:/models/colsr/weights:ro
       - ${HOME}/holomed/deployment/colsr/CoLSR/checkpoints:/models/colsr/CoLSR/checkpoints:ro
       - ${HOME}/holomed/testdata:/models/testdata:ro
-      - ${HOME}/holomed/state/tvbox:/state
+      - ${HOLOMED_BOX_STATE:-${HOME}/holomed/state/tvbox-box}:/state   # must exist, owned by uid 1000
     # healthcheck: baked in the image (entrypoint.py preflight --health = worker heartbeat)
     logging:
       driver: json-file
