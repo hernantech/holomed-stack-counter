@@ -7,7 +7,8 @@ Both runs used a portal (`offload.portal`) on `127.0.0.1:8770/8771` with a file 
 | Run | Engine | Edge results | Vote | Edge held | Health |
 |---|---|---|---|---|---|
 | Unboxed (`unboxed.sh`, branch `9c5857b`), 120 s | native `tv-engine` :8781 | 54 ACKs, 53 accepted (1 during a reconnect) | provisional ×2 → final with CHECK on 2 islands → re-reads resolved → HOLD heartbeats ~1 s | 4 islands, tracks 1–4, shown [4, 8, 10, 8], count 30 | ok (connected, feed ready) |
-| Boxed (`holomed-box:869dd5a` on `holomed-tvbox:v1`, `compose.yaml`, engine :8783), ~170 s | in the box | 120 results, 120 accepted | first provisional ~32 s after start (engine warm-up), final with CHECK on island 3 (10, 9, 10) → resolved after 2 extra reads → HOLD | shown [4, 8, 10, 8], count 30, tracks 1–4 | container healthy, 0 restarts, `preflight --health` ok |
+| Boxed (`holomed-box:869dd5a` on `holomed-tvbox:v1` = d40542e, `compose.yaml`, engine :8783), ~170 s | in the box | 120 results, 120 accepted | first provisional ~32 s after start (engine warm-up), final with CHECK on island 3 (10, 9, 10) → resolved after 2 extra reads → HOLD | shown [4, 8, 10, 8], count 30, tracks 1–4 | container healthy, 0 restarts, `preflight --health` ok |
+| Boxed (`holomed-box:667b5ff` on `holomed-tvbox:v1` = 1a2bf5d, gated-island pairing fix), ~75 s | in the box | 29 results, 29 accepted | engine `/health` ready (warm-up 28 s); provisional ×2 → final with CHECK on island 3 (10, 9, 9) → resolved after 1 extra read → HOLD | shown [4, 8, 9, 8], count 29, tracks 1–4 | container healthy, 0 restarts, `preflight --health` ok |
 
 Every record carried `mask_model = engine_trayvision_tv_h229a` although the edge asked for `seg7_432` (the box's default model), and `counter_heads = engine_trayvision_vote3`. Engine time ~4.0 s per read.
 
@@ -15,7 +16,7 @@ Not yet run: killing the engine process inside the box to watch the restart poli
 
 ## 1. Video vs still: counts on compressed video differ from the PNG
 
-On `frame_live.png` itself the engine reads 29 (islands 4, 9, 8, 8). On the H.264 copy of the same frame (CRF 18, decoded by the worker) the engine's own per-read totals are 29–31 (`count.frame_totals` e.g. [30, 29, 30]); one island reads 9 or 10 and the vote settles it at 10, total 30. The harness reports what the engine reads; the difference comes from the lossy re-encode in front of the hinge counter.
+On `frame_live.png` itself the engine reads 29 (islands 4, 9, 8, 8). On the H.264 copy of the same frame (CRF 18, decoded by the worker) the engine's own per-read totals are 29–31 (`count.frame_totals` e.g. [30, 29, 30]); one island reads 9 or 10. With engine d40542e the vote settled that island at 10 (total 30); with 1a2bf5d (gated-island pairing fix) it settled at 9 (total 29, frame totals [30, 29, 29]). The harness reports what the engine reads; the remaining 9/10 flip comes from the lossy re-encode in front of the hinge counter.
 
 Follow-up: measure count parity on real camera video (native 4K HEVC → worker decode → INTER_AREA to 1080p) against Sean's app on the same trays before calling the box path qualified. `tools/engine_probe.py --video <recording> --vote` and `--resample cubic` (bicubic vs the worker's INTER_AREA) are the tools for it. Same question as spec open question 3.
 
