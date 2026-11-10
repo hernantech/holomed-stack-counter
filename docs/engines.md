@@ -35,9 +35,27 @@ Errors are `{"error": code, "detail": text}`. 503 (`not_ready`, `inference_busy`
 - With the counter on, every counted instance becomes a legacy-shaped `stacks[]` row (`track`, `shown`, `pool`, `polys`), so deployed clients draw the outline, count pill and panel row with no client change. The image total goes to `record.count`. With the counter off, only `instances[]` are sent.
 - Pause/Off and masks-off send no requests. The engine process lifecycle is outside the worker.
 
+## Engine-only worker (the box)
+
+`HOLOMED_WORKER_MODE=engines` makes the worker serve engine models only: the menu lists the engine rows, and modelzoo, the campaign catalog, torch and ONNX Runtime are never touched (the worker half needs only `offload/` + numpy + PyAV + OpenCV). `HOLOMED_ENGINE_DEFAULT_MODEL=engine_<name>_<model>` is served when the edge asks for something this worker cannot serve (an unmodified edge starts on `seg7_432`); `runtime.note` says so and records carry the served id. Optional on the edge: `HOLOMED_DEFAULT_MASK_MODEL` starts feeds on the engine id directly. Packaging and the Thor run: `deploy/box/README.md`.
+
+## Multi-read vote (optional, per model)
+
+A model opts in with `counting.vote` in `/models` (and optionally `scene.polygon`, normalised 0..1):
+
+```json
+"counting": {"per_instance": true, "image": true,
+             "vote": {"reads": 3, "interval_s": 1.0, "match": 0.08, "floor": 1,
+                      "fixed_sources": ["namer_other"], "recheck": {"equal": 3, "cap": 9}}},
+"scene": {"polygon": [[0.06, 0.04], [0.95, 0.05], [0.94, 0.97], [0.05, 0.96]]}
+```
+
+With the counter on, the worker (`offload/engine_vote.py`) then runs Sean's count procedure: a stillness gate inside the polygon starts one count per still period (1 s still); the newest frame is read `reads` times at least `interval_s` apart; islands are matched across reads and voted (mode, else round-half-up median, at least `floor`; `fixed_sources` are labels, not measurements); islands whose reads disagreed are re-read until the last `equal` values agree or `cap` extra reads; then no engine calls until the scene moves. Records use flags deployed clients already render: `warmup: true` while reading (amber "settling"), `confirmed: false` + `check: open|unresolved` for CHECK islands, `check: resolved` once settled; `count.kind` is `provisional` or `vote`; heartbeats (`engine.vote.heartbeat`) repeat the last record once a second so nothing goes stale. A bad `vote` or `scene` block disables that row with the reason. `HOLOMED_ENGINE_VOTE=off` forces single reads; `HOLOMED_VOTE_STILL_ENERGY` (2.0) and `HOLOMED_VOTE_STILL_S` (1.0) tune the gate. Optional `/infer` field `engine: {name, version}`: a new version mid-count restarts the count and refreshes the catalog.
+
 ## Adding an engine
 
 1. Run it as its own process on the worker host, listening on `127.0.0.1:<port>`, implementing the three calls above. `engines/reference/server.py` (stdlib only) is a complete minimal example: `python -m engines.reference.server --port 8799`.
 2. Pick a name, add `name=http://127.0.0.1:<port>` to `HOLOMED_ENGINES`, restart the worker. The models appear in the mask menu after the campaign rows; a down engine shows as a disabled "(offline)" row.
 3. Check it against the contract before pointing a feed at it: `HOLOMED_ENGINES=name=http://127.0.0.1:<port> python tools/engine_probe.py --frame some_1080p.png` prints the catalog, health, one validated record and the per-island counts.
-4. Tests: `python -m pytest -q tests/test_engine_bridge.py tests/test_engine_tracker.py` (no GPU).
+4. Replay a clip the way the worker paces it: `tools/engine_probe.py --video clip.mp4 [--vote]`.
+5. Tests: `python -m pytest -q tests/test_engine_bridge.py tests/test_engine_tracker.py tests/test_engine_vote.py tests/test_box_entrypoint.py` (no GPU).
