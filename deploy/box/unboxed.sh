@@ -12,6 +12,10 @@ STATE=${STATE:-$HOME/holomed/state/box-unboxed}
 SOURCE=${1:?usage: unboxed.sh <clip|file://...|rtsp://...> [seconds]}
 SECS=${2:-120}
 case $SOURCE in rtsp://*|file://*) URL=$SOURCE ;; *) URL=file://$(realpath "$SOURCE") ;; esac
+if [ "${URL#file://}" != "$URL" ]; then  # the portal's GStreamer source assumes the cameras' HEVC unless told the clip's codec
+    CODEC=${SOURCE_CODEC:-$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "${URL#file://}" 2>/dev/null)}
+    case $CODEC in h264) export HOLOMED_CAM_CODEC_CAM102=h264 ;; hevc|h265) export HOLOMED_CAM_CODEC_CAM102=h265 ;; esac
+fi
 mkdir -p "$STATE" && chmod 700 "$STATE"
 [ -f "$STATE/worker_token" ] || (umask 077 && "$PY" -c 'import secrets; print(secrets.token_hex(32))' > "$STATE/worker_token")
 cd "$ROOT"
