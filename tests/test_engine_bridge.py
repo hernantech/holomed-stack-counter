@@ -600,6 +600,14 @@ class RoutingTests(EngineTestCase):
         engine.configure(s)
         self.assertFalse(any(o.get('service') == 'engine' for o in engine.state()['models']['mask']['options']))
 
+    def test_compose_passes_engines_through_with_empty_default(self):
+        import yaml
+        from pathlib import Path
+        compose = yaml.safe_load((Path(__file__).resolve().parents[1] / 'deploy/cloud/compose.yaml').read_text())
+        worker_env = compose['services']['worker']['environment']
+        self.assertEqual(worker_env['HOLOMED_ENGINES'], '${HOLOMED_ENGINES:-}')
+        self.assertEqual(EngineRegistry.from_env({'HOLOMED_ENGINES': '', 'HOLOMED_ENGINE_TIMEOUT_S': ''}).catalog(), [])
+
     def test_bad_engine_env_fails_worker_start(self):
         patched = env(HOLOMED_ENGINES='tv=http://10.1.2.3:8781')
         try:
