@@ -7,7 +7,7 @@ name: tvbox-worker
 services:
   box:
     image: ${HOLOMED_BOX_IMAGE:-holomed-box:v1}
-    container_name: tvbox-box
+    container_name: ${HOLOMED_BOX_NAME:-tvbox-box}   # a test box next to a live one: another name, project and TV_ENGINE_PORT
     runtime: nvidia                # Thor: CSV-mode NVIDIA runtime injects libcuda, device nodes and the NV GStreamer plugins
     network_mode: host
     init: true
