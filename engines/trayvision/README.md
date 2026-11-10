@@ -30,7 +30,8 @@ verified `~/holomed/venv_app` + `venv_hf` (`stage_venvs.py`; identical files sto
     docker exec tvbox-engine sh -c 'grep -l MultiScaleDeformableAttention /proc/[0-9]*/maps'   # hinge kernel loaded
     docker exec -i tvbox-engine /home/holomedx/holomed/venv_app/bin/python - < verify_box.py      # GPU, NV GStreamer, ORT, kernel
 
-2026-11-09, `holomed-tvbox:1a2bf5d` (4.08 GB compressed): `replay.py 12` 12/12 frames + 48/48 islands and `replay.py gated`
+2026-11-09, `holomed-tvbox:4b528a0` (4.08 GB compressed): crash test (kill -9 live_loop) → watchdog exit 3, Docker restart,
+ready again in 29 s; `replay.py 12` 12/12 frames + 48/48 islands and `replay.py gated`
 14/14 reads + 194/194 islands identical to Sean's logs;
 3.8–4.1 s/frame, same as native (SAM 3 0.9 s, namer 0.33 s, landmarks + hinge + crops 2.3 s); kernel mapped in
 hinge_server, max |kernel − reference| 1.8e-6; NV GStreamer elements visible as uid 1000; ORT on CUDA EP;
