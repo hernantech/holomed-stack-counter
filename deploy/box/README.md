@@ -40,6 +40,5 @@ HOLOMED_EDGE=127.0.0.1:8771 HOLOMED_FINGERPRINT=<sha256> HOLOMED_TOKEN_PATH=/abs
 docker exec tvbox-box /home/holomedx/holomed/venv_app/bin/python /opt/holomed/deploy/box/entrypoint.py preflight --health
 ```
 
-The engine image must provide `/opt/engine/run_engine.sh`. Until it does, set
-`HOLOMED_BOX_ENGINE_CMD="/home/holomedx/holomed/venv_app/bin/python /opt/holomed/app/engines/trayvision/server.py"` (the engine image's own CMD).
-Do not run the box on port 8781 while the native `tv-engine` service holds it: stop that service first, or set `TV_ENGINE_PORT=8782` for the box.
+The engine image (`holomed-tvbox:v1`) provides `/opt/engine/run_engine.sh`, which starts `server.py` on `${TV_ENGINE_BIND:-127.0.0.1}:${TV_ENGINE_PORT:-8781}`; the worker layer adds this branch's `offload/` at `/opt/holomed/offload` (the image's own tree at `/opt/holomed/app` is left as it is).
+On the Thor's host network 8781 is the native `tv-engine` service and 8782 box-builder's `tvbox-engine` test container, so `compose.yaml` gives the box's engine `TV_ENGINE_PORT=8783` (the entrypoint points `HOLOMED_ENGINES` there).

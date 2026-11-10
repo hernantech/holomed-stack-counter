@@ -30,8 +30,11 @@ services:
       HOLOMED_THREADS: ${HOLOMED_THREADS:-4}
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: all
-      TV_ENGINE_PORT: ${TV_ENGINE_PORT:-8781}   # must match the port in HOLOMED_ENGINES (baked: 8781)
+      # Host network on the Thor: 8781 = native tv-engine, 8782 = box-builder's tvbox-engine test container.
+      # The entrypoint points HOLOMED_ENGINES at this port.
+      TV_ENGINE_PORT: ${TV_ENGINE_PORT:-8783}
       MPLCONFIGDIR: /tmp/matplotlib
+      YOLO_CONFIG_DIR: /tmp/Ultralytics   # read-only root: Ultralytics would warn and fall back
     volumes:
       - type: bind
         source: ${HOLOMED_TOKEN_PATH:?Set absolute mode-0600 worker token path}
