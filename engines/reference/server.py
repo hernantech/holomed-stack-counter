@@ -66,7 +66,10 @@ class Handler(BaseHTTPRequestHandler):
         for key, value in (headers or {}).items():
             self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):  # client gave up (e.g. bounded read)
+            self.close_connection = True
 
     def _error(self, status, code, detail='', headers=None):
         self._send(status, dict(error=code, detail=detail[:300]), headers)
