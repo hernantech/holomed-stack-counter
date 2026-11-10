@@ -123,14 +123,27 @@ def cluster(reads, match):
 
 
 def island_value(members, cfg):
-    """(count, check, measured reads) of one cluster's members (islands)."""
+    """(count or None, check, measured reads, null reads) of one cluster's members (islands).
+
+    A member whose engine count is null ("could not count this island on this frame") is a missing read for
+    that island: it never becomes a value, and never the floor, so an engine bug cannot inflate a total.
+    An island with no counted read at all stays unknown (None, shown as "-")."""
+    nulls = sum(1 for m in members if m['value'] is None)
+    members = [m for m in members if m['value'] is not None]
+    if not members:
+        return None, False, [], nulls
     fixed = [m for m in members if m['fixed']]
     if 2 * len(fixed) > len(members):  # a fixed rule constant ("other tool counts 1") wins as a label; a tie goes to measured
-        values = [m['value'] for m in fixed if m['value'] is not None]
-        return (mode_or_median(values) if values else cfg['floor']), False, []
-    h = [m['value'] for m in members if not m['fixed'] and m['value'] is not None]
-    rd = h + [0] * (len(members) - len(h))  # a fixed or uncounted member enters the vote as 0 (Sean's split namer call)
-    return max(mode_or_median(rd), cfg['floor']), len(set(h)) > 1, h
+        return mode_or_median([m['value'] for m in fixed]), False, [], nulls
+    h = [m['value'] for m in members if not m['fixed']]
+    rd = h + [0] * len(fixed)  # a fixed member in a measured island enters the vote as 0 (Sean's split namer call)
+    return max(mode_or_median(rd), cfg['floor']), len(set(h)) > 1, h, nulls
+
+
+def _total(islands):
+    """Sum of the island counts, or None while any island is unknown (an unknown never counts as 0 or 1)."""
+    counts = [i['count'] for i in islands]
+    return None if any(c is None for c in counts) else sum(counts)
 
 
 def vote(reads, cfg):
@@ -141,12 +154,12 @@ def vote(reads, cfg):
     for c in cluster(per_read, cfg['match']):
         if 2 * len(c) < n:
             continue  # seen in fewer than half the reads
-        count, check, h = island_value([m[1] for m in c], cfg)
+        count, check, h, nulls = island_value([m[1] for m in c], cfg)
         latest = max(c, key=lambda m: m[0])[1]
         islands.append(dict(cx=_mean(c, 'cx'), cy=_mean(c, 'cy'), count=count, check=check, reads=h, n_seen=len(c),
-                            fixed=latest['fixed'], inst=latest['inst']))
+                            null_reads=nulls, fixed=latest['fixed'], inst=latest['inst']))
     islands.sort(key=lambda i: (i['cy'], i['cx']))
-    return dict(islands=islands, total=sum(i['count'] for i in islands), frame_totals=[r.get('total') for r in reads])
+    return dict(islands=islands, total=_total(islands), frame_totals=[r.get('total') for r in reads])
 
 
 class Recheck:
@@ -181,11 +194,14 @@ class Recheck:
             j = near[0][1]
             used.add(j)
             x = islands[j]
-            v = (x['value'] if x['value'] is not None else floor) if x['fixed'] else max(floor, x['value'] or 0)
+            if x['value'] is None:  # a null count is a missing read for this island, not a value
+                island['null_reads'] = island.get('null_reads', 0) + 1
+                continue
+            v = x['value'] if x['fixed'] else max(floor, x['value'])
             island['reads'] = island['reads'] + [v]
             if settled(island['reads'], equal) is not None:
                 island.update(count=v, check='resolved')
-        self.final['total'] = sum(i['count'] for i in final)
+        self.final['total'] = _total(final)
         if all(final[i]['check'] == 'resolved' for i in self.open):
             return 'resolved'
         if self.extra >= self.cfg['recheck']['cap']:
@@ -284,6 +300,8 @@ class VoteSession:
             inst = dict(island['inst'])
             inst['count'] = dict(value=island['count'], source=(island['inst'].get('count') or {}).get('source'))
             flags = dict(reads=list(island['reads']), n_seen=island['n_seen'])
+            if island.get('null_reads'):
+                flags['null_reads'] = island['null_reads']  # reads where the engine could not count this island
             if provisional:
                 flags['warmup'] = True
             elif island['check'] in (True, 'open', 'unresolved'):
@@ -295,6 +313,10 @@ class VoteSession:
         items += [i for i in self.last_read['instances'] if not isinstance(i.get('count'), dict)]  # drawn, not counted
         count = dict(value=result['total'], kind='provisional' if provisional else 'vote', source='harness_vote',
                      frame_totals=list(result['frame_totals']), period=self.gate.period)
+        nulls = sum(i.get('null_reads', 0) for i in result['islands'])
+        if nulls:
+            count['null_reads'] = nulls
+            count['unknown_islands'] = sum(1 for i in result['islands'] if i['count'] is None)
         record = self.to_record(self.last_read, meta, items, count, self._vote_info())
         return self._emit(record, meta['capture_monotonic_us'] / 1e6)
 

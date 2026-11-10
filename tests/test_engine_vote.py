@@ -22,8 +22,8 @@ def isl(cx, value, cy=.5, fixed=False):
 
 
 def read(*values, xs=(.2, .4, .6, .8), total=None):
-    """One read: islands at fixed x positions; None in `values` = island absent."""
-    islands = [isl(x, v) for x, v in zip(xs, values) if v is not None]
+    """One read: islands at fixed x positions; None = island absent, 'null' = present with a null engine count."""
+    islands = [isl(x, None if v == 'null' else v) for x, v in zip(xs, values) if v is not None]
     return dict(islands=islands, total=total)
 
 
@@ -43,7 +43,7 @@ class HistoryParityTests(unittest.TestCase):
                 else:  # measured reads; any read without a measured value enters as an uncounted member
                     members = [dict(fixed=False, value=v) for v in e['h']]
                     members += [dict(fixed=False, value=None)] * (final['n_reads'] - len(e['h']))
-                count, check, _ = island_value(members, CFG)
+                count, check, _, _ = island_value(members, CFG)
                 self.assertEqual((count, check), (e['shown'], e['check']), e)
                 islands += 1
                 total += count
@@ -145,7 +145,35 @@ class ValueTests(unittest.TestCase):
         self.assertEqual(self.value('fixed', 'fixed', 7)[:2], (1, False))  # fixed majority: the label, never CHECK
         self.assertEqual(self.value(5, 'fixed', 6)[:2], (5, True))  # split namer call: the odd read enters as 0
         self.assertEqual(self.value('fixed', 7)[0], 4)  # a tie goes to measured: [7, 0] -> 4
-        self.assertEqual(island_value([dict(fixed=False, value=None)] * 3, dict(CFG, floor=0))[0], 0)  # needles: floor 0
+        self.assertEqual(island_value([dict(fixed=False, value=0)] * 3, dict(CFG, floor=0))[0], 0)  # needles: floor 0
+
+
+class NullCountTests(unittest.TestCase):
+    """An engine count of null is a missing read for that island: never a value, never the floor."""
+    def members(self, *vals):
+        return [dict(fixed=v == 'fixed', value=1 if v == 'fixed' else v) for v in vals]
+
+    def test_null_read_drops_out_of_the_island_vote(self):
+        self.assertEqual(island_value(self.members(9, None, 10), CFG), (10, True, [9, 10], 1))
+        self.assertEqual(island_value(self.members(8, None, 8), CFG), (8, False, [8, 8], 1))
+        self.assertEqual(island_value(self.members('fixed', None, None), CFG), (1, False, [], 2))
+
+    def test_all_null_island_stays_unknown_not_one(self):
+        self.assertEqual(island_value(self.members(None, None, None), CFG), (None, False, [], 3))
+        final = vote([read(4, 'null', 9), read(4, 'null', 9), read(4, 'null', 9)], CFG)
+        self.assertEqual([i['count'] for i in final['islands']], [4, None, 9])
+        self.assertEqual([i['null_reads'] for i in final['islands']], [0, 3, 0])
+        self.assertIsNone(final['total'])  # never 4 + 1 + 9
+
+    def test_recheck_skips_null_reads(self):
+        final = vote([read(4, 9), read(4, 10), read(4, 9)], CFG)
+        rc = Recheck(final, CFG)
+        self.assertEqual(rc.add(read(4, 'null'), 1), 'continue')
+        self.assertEqual(final['islands'][1]['reads'], [9, 10, 9])
+        self.assertEqual(final['islands'][1]['null_reads'], 1)
+        self.assertEqual(rc.add(read(4, 9), 2), 'continue')
+        self.assertEqual(rc.add(read(4, 9), 3), 'resolved')
+        self.assertEqual(final['total'], 13)
 
 
 class ConfigTests(unittest.TestCase):
@@ -232,13 +260,13 @@ class FakeEngine:
         inst = []
         for k, v in enumerate(values):
             if v is None:
-                continue
+                continue  # island absent from this read; 'null' = present but the engine could not count it
             x = 200 + 400 * k
             inst.append(dict(id=k, class_name='forceps_stack', score=.9, xyxy=[x, 300., x + 200, 700.],
                              polys=[[[x, 300.], [x + 200, 300.], [x + 200, 700.]]], centre=[x + 100, 500.], area=8e4,
-                             count=dict(value=v, source='hinge')))
+                             count=dict(value=None if v == 'null' else v, source='hinge')))
         raw = dict(metadata=dict(coordinate_space='input_pixels', input_wh=[1920, 1080]), instances=inst,
-                   count=dict(value=sum(v for v in values if v is not None), kind='single_read_sum'), timings_ms=dict(engine_wall=3900.))
+                   count=dict(value=sum(v for v in values if type(v) is int), kind='single_read_sum'), timings_ms=dict(engine_wall=3900.))
         return dict(full_id='engine_reference_ref_islands', name='reference', model_id='ref_islands', row=self.row,
                     identity='holomed-x', sent_wh=[1920, 1080], raw=raw, instances=inst, elapsed_ms=3900., engine_swapped=False)
 
@@ -374,6 +402,21 @@ class SessionTests(unittest.TestCase):
         last = [r for _, r in out if not r['engine']['vote']['heartbeat']][-1]
         self.assertEqual((last['stacks'][1]['check'], last['stacks'][1]['confirmed']), ('unresolved', False))
         self.assertEqual((engine.calls, session.state), (12, 'HOLD'))  # 3 reads + cap 9
+
+    def test_null_counts_are_flagged_and_never_inflate_the_total(self):
+        engine = FakeEngine([[4, 8], [4, 'null'], [4, 8]])
+        out = self.run_frames(engine.session(), [self.still] * 16)
+        final = [r for _, r in out if r.get('count', {}).get('kind') == 'vote'][0]
+        self.assertEqual([s['shown'] for s in final['stacks']], [4, 8])
+        self.assertEqual((final['stacks'][1]['null_reads'], final['stacks'][1]['reads']), (1, [8, 8]))
+        self.assertNotIn('null_reads', final['stacks'][0])
+        self.assertEqual((final['count']['value'], final['count']['null_reads'], final['count']['unknown_islands']), (12, 1, 0))
+        engine = FakeEngine([[4, 'null']] * 3)
+        out = self.run_frames(engine.session(), [self.still] * 16)
+        final = [r for _, r in out if r.get('count', {}).get('kind') == 'vote'][0]
+        self.assertEqual([s['shown'] for s in final['stacks']], [4, None])  # clients show "-", never 1
+        self.assertEqual([s['pool'] for s in final['stacks']], [4., None])
+        self.assertEqual((final['count']['value'], final['count']['unknown_islands'], final['count']['null_reads']), (None, 1, 3))
 
     def test_engine_swap_restarts_the_count(self):
         engine = FakeEngine([[5, 7]] * 5)
