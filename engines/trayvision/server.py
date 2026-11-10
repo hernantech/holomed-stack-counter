@@ -90,15 +90,17 @@ def to_contract(d, ident, w, h, wall):
         hi = hin[i] if i < len(hin) else {}; nm = nam[i] if i < len(nam) else {}; o = ori[i] if i < len(ori) else {}
         other = nm.get('cls') not in (None, 'forceps'); x0, y0, x1, y1 = a['roi']
         name = nm.get('cls') if other else 'forceps_stack'; cv = o.get('count')
+        if hi.get('error') and not other: cv = None   # hinge-server error: live_loop records n=0, but it is a MISSING read, not a count of 0
+        sc = (nm.get('p') or {}).get(nm.get('cls')) if other else nm.get('p_forceps')   # confidence of the reported class
         inst.append(dict(id=i + 1, class_name=name, class_id=MODEL['classes'].index(name) if name in MODEL['classes'] else None,
-                         score=float(nm['p_forceps']) if isinstance(nm.get('p_forceps'), (int, float)) else 0.0,
+                         score=float(sc) if isinstance(sc, (int, float)) else 0.0,
                          xyxy=[x0, y0, x1, y1], polys=polygons(mk[i]) if i in mk else [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]], polys_source='mask' if i in mk else 'bbox', centre=o.get('centre'), area=a.get('area'),
-                         count=dict(value=int(round(cv)) if isinstance(cv, (int, float)) else None, source='namer_other' if other else 'hinge'),
+                         count=dict(value=int(round(cv)) if isinstance(cv, (int, float)) else None, source='namer_other' if other else ('hinge_error' if hi.get('error') else 'hinge')),
                          attrs=dict(namer=dict(cls=nm.get('cls'), p_forceps=nm.get('p_forceps'), sku=nm.get('model')),
                                     hinge=dict(n=hi.get('n'), flip=hi.get('flip'), error=hi.get('error'), boxes=hi.get('boxes'), near=hi.get('near')))))
     return dict(schema=SCHEMA, model_id=MODEL_ID, frame_identity=ident, engine=dict(ENGINE),
                 metadata=dict(coordinate_space='input_pixels', input_wh=[w, h], output_hw=[h, w], polys='island mask outlines (approxPolyDP %.1f px)' % APPROX_PX, off_tray=d.get('off_tray'), gated=gated),
-                instances=inst, count=dict(value=int(round(d['final'])) if isinstance(d.get('final'), (int, float)) else None, kind='single_read_sum'),
+                instances=inst, count=dict(value=int(round(d['final'])) if isinstance(d.get('final'), (int, float)) and all(x['count']['value'] is not None for x in inst) else None, kind='single_read_sum'),
                 timings_ms=dict({k: round(v * 1000, 1) for k, v in (d.get('timing_s') or {}).items() if isinstance(v, (int, float))}, engine_wall=round(wall * 1000, 1)))
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -137,6 +139,15 @@ def warmup():
     except Exception as e:
         ST['error'] = f'warmup failed: {e}'
 
+def watchdog():
+    """If live_loop (or its hinge server, which kills it) dies, exit so the supervisor (systemd / the box) restarts the whole engine.
+    Otherwise every /infer would fail forever while /health still said ready."""
+    while True:
+        time.sleep(2)
+        if PROC[0] is not None and PROC[0].poll() is not None:
+            ST['ready'] = False; ST['error'] = f'live_loop exited ({PROC[0].returncode}); engine restarting'
+            sys.stderr.write(f'{time.strftime("%F %T")} {ST["error"]}\n'); sys.stderr.flush(); os._exit(3)
+
 if __name__ == '__main__':
-    start_loop(); threading.Thread(target=warmup, daemon=True).start()
+    start_loop(); threading.Thread(target=warmup, daemon=True).start(); threading.Thread(target=watchdog, daemon=True).start()
     http.server.ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()
