@@ -28,5 +28,11 @@ Mounts (read-only): `~/holomed/models/sean` → `/models/sean`, `~/holomed/deplo
     TV_ENGINE_URL=http://127.0.0.1:8782 ~/holomed/venv_app/bin/python replay.py 12   # vs Sean's logged counts
     docker exec tvbox-engine sh -c 'grep -l MultiScaleDeformableAttention /proc/[0-9]*/maps'   # hinge kernel loaded
 
+    docker exec -i tvbox-engine /home/holomedx/holomed/venv_app/bin/python - < verify_box.py      # GPU, NV GStreamer, ORT, kernel
+
+2026-11-09, `holomed-tvbox:2046724` (4.08 GB compressed): replay 12/12 frames + 48/48 islands identical to Sean's logs;
+3.9–4.1 s/frame client wall, same as native (SAM 3 0.9 s, namer 0.33 s, landmarks + hinge + crops 2.3 s); kernel mapped in
+hinge_server, max |kernel − reference| 1.8e-6; `nvv4l2decoder`/`nvvidconv`/`nvv4l2h265enc` visible as uid 1000; ORT on CUDA EP.
+
 Port 8782 is the side-by-side test port; the native `tv-engine` service keeps 8781. Every path is an env var (`TV_*`, see
 `server.py`), so the same image can run with other mounts or ports.
