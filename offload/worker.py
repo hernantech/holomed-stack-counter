@@ -136,7 +136,7 @@ class WorkerRuntime:
                     P.validate_result(record)
                     with self.cv:
                         if gen == self.generation:
-                            if getattr(self.engine, 'campaign_model', None):
+                            if getattr(self.engine, 'campaign_model', None) or getattr(self.engine, 'engine_model', None):
                                 self.last_state = self._state(stream)
                                 self.emit(dict(type='state', state=self.last_state))
                             self.emit(dict(type='result', result=record))
@@ -297,7 +297,7 @@ class MultiWorkerRuntime:
                         P.validate_result(record)
                         with self.cv:
                             if self._current(feed,c):
-                                if getattr(c['engine'], 'campaign_model', None):
+                                if getattr(c['engine'], 'campaign_model', None) or getattr(c['engine'], 'engine_model', None):
                                     state=dict(c['engine'].state(), inference_enabled=True)
                                     state.update({k:stream[k] for k in ('stream_id','session_id','config_epoch')})
                                     c['state']=state

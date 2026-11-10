@@ -443,5 +443,286 @@ class ErrorTests(EngineTestCase):
         self.assertEqual(errors, [])
 
 
+
+def env(**values):
+    """HOLOMED_ENGINES etc. for one InferenceEngine construction; unset keys are removed."""
+    patched = patch.dict(os.environ, {k: v for k, v in values.items() if v is not None})
+    patched.start()
+    for key in ('HOLOMED_ENGINES', 'HOLOMED_ENGINE_TIMEOUT_S'):
+        if values.get(key) is None:
+            os.environ.pop(key, None)
+    return patched
+
+
+def make_engine(url=None):
+    patched = env(HOLOMED_ENGINES=f'reference={url}' if url else None)
+    try:
+        return InferenceEngine()
+    finally:
+        patched.stop()
+
+
+def engine_stream(**settings):
+    s = stream()
+    s['settings'].update(dict(mask_model=MID), **settings)
+    return s
+
+
+def identity(m):
+    return {k: m[k] for k in ('stream_id', 'session_id', 'config_epoch')}
+
+
+class RoutingTests(EngineTestCase):
+    def setUp(self):
+        super().setUp()
+        self.modelzoo = patch.dict('sys.modules', modelzoo=FAKE_MODELZOO)
+        self.modelzoo.start()
+        self.addCleanup(self.modelzoo.stop)
+
+    def test_engine_model_bypasses_legacy_and_campaign(self):
+        engine = make_engine(self.engine.url)
+        s = engine_stream(counter=True)
+        with patch.object(engine, '_configure_production', side_effect=AssertionError('legacy path called')), \
+             patch.object(engine.campaign_client, 'infer', side_effect=AssertionError('campaign path called')):
+            engine.configure(s)
+            self.assertTrue(engine.ready)
+            self.assertIsNone(engine.error)
+            self.assertIsNone(engine.pipeline)
+            state = engine.state()
+            P.validate_state(dict(state, **identity(s)))
+            models = state['models']
+            self.assertTrue(models['counter']['supported'] and models['counter']['enabled'])
+            self.assertTrue(state['toggles']['counter'])
+            self.assertIsNone(models['counter']['active'])
+            self.assertTrue(all(not c['enabled'] for c in models['counter']['options']))
+            options = models['mask']['options']
+            self.assertEqual(options[0]['id'], 'seg7_432')
+            self.assertTrue(all(o['id'].startswith(CAMPAIGN) for o in options[1:-1]))
+            self.assertEqual((options[-1]['id'], options[-1]['state']), (MID, 'idle'))
+            self.assertEqual(models['mask']['taxonomy'], 'engine/reference/ref_islands')
+            self.assertEqual(state['runtime']['masker'], 'waiting for the engine')
+
+            record = engine.infer(self.frame, meta())
+            self.assertEqual([x['shown'] for x in record['stacks']], [5, 8, 1])
+            self.assertEqual(engine.engine_active, MID)
+            state = engine.state()
+            P.validate_state(dict(state, **identity(s)))
+            self.assertEqual(state['models']['mask']['active'], MID)
+            self.assertEqual(state['models']['mask']['options'][-1]['state'], 'ready')
+            self.assertEqual(state['models']['counter']['active'], 'engine_reference')
+            self.assertEqual(state['runtime']['masker'], 'ready (engine reference ref_1)')
+            self.assertEqual(state['runtime']['counter'], 'engine per-island count')
+            self.assertEqual(state['runtime']['backend'], 'engine_http')
+            self.assertEqual(state['runtime']['engine']['health']['device'], 'cpu')
+            self.assertEqual(state['models']['device']['options'][0]['label'], 'Engine reference (cpu)')
+        self.assertEqual(inference_period(s['settings']), s['settings']['count_period'])
+        engine.close()
+        self.assertIsNone(engine.engine_active)
+
+    def test_counter_toggle_follows_setting(self):
+        engine = make_engine(self.engine.url)
+        s = engine_stream(counter=False)
+        engine.configure(s)
+        state = engine.state()
+        self.assertTrue(state['models']['counter']['supported'])
+        self.assertFalse(state['toggles']['counter'])
+        self.assertEqual(state['runtime']['counter'], 'off')
+        record = engine.infer(self.frame, meta())
+        self.assertEqual((record['stacks'], record['counter']), ([], False))
+        self.assertNotIn('count', record)
+        self.assertEqual(inference_period(s['settings']), s['settings']['mask_period'])
+
+    def test_pause_off_and_masks_off_send_nothing(self):
+        engine = make_engine(self.engine.url)
+        for settings in (dict(power='paused'), dict(power='off'), dict(masks=False)):
+            with self.subTest(**settings):
+                before = self.engine.server.frames
+                engine.configure(engine_stream(**settings))
+                self.assertIsNone(engine.infer(self.frame, meta()))
+                self.assertEqual(self.engine.server.frames, before)
+                self.assertEqual(engine.ready, settings.get('power') != 'off')
+                if 'power' in settings:
+                    self.assertIn('engine process keeps running', engine.state()['runtime']['note'])
+
+    def test_configure_resets_island_tracks(self):
+        engine = make_engine(self.engine.url)
+        engine.configure(engine_stream())
+        engine.infer(self.frame, meta())
+        engine.engine_tracker.next_id = 50
+        engine.configure(engine_stream())
+        self.assertEqual([x['track'] for x in engine.infer(self.frame, meta())['stacks']], [1, 2, 3])
+
+    def test_unknown_or_disabled_engine_model_fails_configure(self):
+        for engine, mid, reason in ((make_engine(self.engine.url), 'engine_reference_nope', "does not advertise model 'nope'"),
+                                    (make_engine(self.engine.url), 'engine_other_ref_islands', "engine 'other' is not configured"),
+                                    (make_engine(self.engine.url), 'engine_Bad', 'invalid engine model id'),
+                                    (make_engine(dead_url()), MID, 'engine unreachable'),
+                                    (make_engine(), MID, "engine 'reference' is not configured")):
+            with self.subTest(mid=mid, reason=reason):
+                engine.configure(engine_stream(mask_model=mid))
+                self.assertFalse(engine.ready)
+                self.assertIn(reason, engine.error)
+                state = engine.state()
+                P.validate_state(dict(state, **identity(stream())))
+                self.assertEqual(state['models']['mask']['selected'], mid)
+                self.assertEqual(state['error'], engine.error)
+                self.assertIsNone(engine.infer(self.frame, meta()))
+
+    def test_campaign_and_legacy_routes_are_unchanged(self):
+        engine = make_engine(self.engine.url)
+        rows = CampaignClient('').catalog()
+        rows[5]['enabled'] = True
+        s = stream()
+        s['settings'].update(mask_model=rows[5]['id'], counter=True)
+        with patch.object(engine.campaign_client, 'catalog', return_value=rows), \
+             patch.object(engine, '_configure_production', side_effect=AssertionError('legacy path called')):
+            engine.configure(s)
+            self.assertTrue(engine.ready)
+            self.assertIsNone(engine.engine_model)
+            with patch.object(engine.campaign_client, 'infer', return_value={'counter': False}) as run:
+                engine.infer(self.frame, meta())
+                run.assert_called_once()
+            options = engine.state()['models']['mask']['options']
+            self.assertEqual(options[-1]['id'], MID)  # engine rows follow campaign rows
+        with patch.object(engine, '_configure_production') as legacy:
+            engine.configure(stream())
+            legacy.assert_called_once()
+        self.assertIsNone(engine.engine_model)
+        self.assertIsNone(engine.campaign_model)
+        self.assertEqual(engine.state()['models']['mask']['options'][-1]['id'], MID)
+
+    def test_no_engines_configured_means_no_engine_rows(self):
+        engine = make_engine()
+        self.assertEqual(engine.engines.catalog(), [])
+        rows = CampaignClient('').catalog()
+        s = stream()
+        s['settings'].update(mask_model=rows[0]['id'])
+        engine.configure(s)
+        self.assertFalse(any(o.get('service') == 'engine' for o in engine.state()['models']['mask']['options']))
+
+    def test_bad_engine_env_fails_worker_start(self):
+        patched = env(HOLOMED_ENGINES='tv=http://10.1.2.3:8781')
+        try:
+            with self.assertRaises(ValueError):
+                InferenceEngine()
+        finally:
+            patched.stop()
+
+
+class FakeEngine:
+    engine_model = MID
+
+    def __init__(self, calls):
+        self.calls = calls
+
+    def configure(self, s): pass
+    def close(self): pass
+
+    def state(self):
+        return dict(ready=True, runtime={}, models={}, power={}, toggles={}, error=None)
+
+    def infer(self, frame, m):
+        self.calls.append(m['seq'])
+        if len(self.calls) == 1:
+            raise RetryableEngineError('engine reference warming up (not_ready)')
+        return dict(uid='ok', stacks=[], instances=[], classes={}, t_ms={}, n_inst=0, counter=False,
+                    mask_model=self.engine_model, counter_heads='none')
+
+
+class WorkerRecoveryTests(unittest.TestCase):
+    def test_multiworker_warmup_recovers_with_newer_frame(self):
+        emitted, calls = [], []
+        runtime = MultiWorkerRuntime(lambda _: FakeEngine(calls), emitted.append)
+        s = engine_stream()
+        s['stream_id'] = 'ptz5x'
+        try:
+            with patch.object(RetryableCampaignError, 'retry_after', .01):
+                runtime.set_streams({'ptz5x': s})
+                until(self, lambda: runtime.states()['ptz5x']['ready'])
+                runtime.submit(dict(meta(1), stream_id='ptz5x'), None)
+                until(self, lambda: len(calls) == 1)
+                until(self, lambda: runtime.states()['ptz5x']['error'] is not None)
+                self.assertTrue(runtime.states()['ptz5x']['ready'])
+                self.assertIn('warming up', runtime.states()['ptz5x']['error'])
+                runtime.submit(dict(meta(2), stream_id='ptz5x'), None)
+                until(self, lambda: any(e['type'] == 'result' for e in emitted))
+                self.assertEqual(calls, [1, 2])
+                self.assertIsNone(runtime.states()['ptz5x']['error'])
+                result = next(i for i, e in enumerate(emitted) if e['type'] == 'result')
+                self.assertEqual(emitted[result - 1]['type'], 'state')  # state re-emitted with the result
+        finally:
+            runtime.close()
+
+    def test_singleworker_warmup_recovers_without_reconfiguration(self):
+        emitted, calls = [], []
+        runtime = WorkerRuntime(FakeEngine(calls), emitted.append)
+        try:
+            with patch.object(RetryableCampaignError, 'retry_after', .01):
+                runtime.set_stream(engine_stream())
+                until(self, lambda: runtime.last_state is not None and runtime.last_state['ready'])
+                runtime.submit(meta(1), None)
+                until(self, lambda: len(calls) == 1)
+                until(self, lambda: (runtime.last_state.get('error') or '').endswith('(not_ready)'))
+                self.assertTrue(runtime.last_state['ready'])
+                runtime.submit(meta(2), None)
+                until(self, lambda: any(e['type'] == 'result' for e in emitted))
+                self.assertEqual(calls, [1, 2])
+                self.assertIsNone(runtime.last_state['error'])
+                result = next(i for i, e in enumerate(emitted) if e['type'] == 'result')
+                self.assertEqual(emitted[result - 1]['type'], 'state')
+        finally:
+            runtime.close()
+
+
+class EndToEndTests(EngineTestCase):
+    """Real reference engine + InferenceEngine + worker runtimes, no GPU."""
+    def setUp(self):
+        super().setUp()
+        self.modelzoo = patch.dict('sys.modules', modelzoo=FAKE_MODELZOO)
+        self.modelzoo.start()
+        self.addCleanup(self.modelzoo.stop)
+
+    def results(self, emitted):
+        return [e['result'] for e in emitted if e['type'] == 'result']
+
+    def test_worker_runtime_two_frames_stable_tracks(self):
+        emitted = []
+        runtime = WorkerRuntime(make_engine(self.engine.url), emitted.append)
+        try:
+            runtime.set_stream(engine_stream())
+            until(self, lambda: runtime.last_state is not None and runtime.last_state['ready'])
+            for seq in (1, 2):
+                runtime.submit(meta(seq), self.frame)
+                until(self, lambda: len(self.results(emitted)) == seq)
+            results = self.results(emitted)
+            for result in results:
+                P.validate_result(result)
+            self.assertEqual([[x['track'] for x in r['stacks']] for r in results], [[1, 2, 3], [1, 2, 3]])
+            self.assertEqual([[x['shown'] for x in r['stacks']] for r in results], [[5, 8, 1], [5, 8, 1]])
+            self.assertEqual([r['count']['value'] for r in results], [14, 14])
+            self.assertEqual([r['seq'] for r in results], [1, 2])
+            self.assertEqual(runtime.last_state['models']['mask']['active'], MID)
+            P.validate_state(runtime.last_state)
+        finally:
+            runtime.close()
+
+    def test_multiworker_runtime_two_frames_stable_tracks(self):
+        emitted = []
+        url = self.engine.url
+        runtime = MultiWorkerRuntime(lambda _: make_engine(url), emitted.append)
+        s = engine_stream()
+        try:
+            runtime.set_streams({s['stream_id']: s})
+            until(self, lambda: runtime.states()[s['stream_id']]['ready'])
+            for seq in (1, 2):
+                runtime.submit(meta(seq), self.frame)
+                until(self, lambda: len(self.results(emitted)) == seq)
+            tracks = [[x['track'] for x in r['stacks']] for r in self.results(emitted)]
+            self.assertEqual(tracks, [[1, 2, 3], [1, 2, 3]])
+            self.assertEqual(runtime.states()[s['stream_id']]['models']['counter']['active'], 'engine_reference')
+        finally:
+            runtime.close()
+
+
 if __name__ == '__main__':
     unittest.main()

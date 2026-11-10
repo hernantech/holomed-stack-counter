@@ -493,6 +493,19 @@ class EngineRegistry:
         return dict(name=name, version=version, reachable=status.get('reachable', False),
                     reason=status.get('reason', ''), health=copy.deepcopy(status.get('health')))
 
+    def missing_reason(self, full_id):
+        """Why `full_id` has no catalog row: bad id, engine not configured, unreachable, or not advertised."""
+        try:
+            name, mid = self.resolve(full_id)
+        except ValueError as exc:
+            return str(exc)
+        if name not in self.clients:
+            return f'engine {name!r} is not configured on this worker (HOLOMED_ENGINES)'
+        status = self.status.get(name, {})
+        if not status.get('reachable'):
+            return status.get('reason') or f'engine {name} unreachable'
+        return f'engine {name} does not advertise model {mid!r}'
+
     def infer(self, full_id, frame, meta, counter=True, tracker=None):
         import numpy as np
         started = time.monotonic()
@@ -507,10 +520,9 @@ class EngineRegistry:
             self.catalog(force=True)
             row = self.specs.get(full_id)
         if row is None:
-            status = self.status.get(name, {})
-            if not status.get('reachable'):
-                raise RetryableEngineError(status.get('reason') or f'engine {name} unreachable')
-            raise RuntimeError(f'engine {name} does not advertise model {mid!r}')
+            if not self.status.get(name, {}).get('reachable'):
+                raise RetryableEngineError(self.missing_reason(full_id))
+            raise RuntimeError(self.missing_reason(full_id))
         if not row['enabled']:
             raise RuntimeError(row['reason'] or 'engine model disabled')
         send, sent_w, sent_h = fit_frame(frame, row['accepts'])

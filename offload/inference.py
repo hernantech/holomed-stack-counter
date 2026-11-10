@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from . import protocol as P
 from .campaign import COUNTERS, PREFIX, CampaignClient, RetryableCampaignError, TAXONOMY, is_campaign
+from .engines import EngineRegistry, IslandTracker, is_engine
 
 
 class _NullRecorder:
@@ -30,6 +31,10 @@ class InferenceEngine:
         self.campaign_client = CampaignClient()
         self.campaign_model = None
         self.campaign_active = None
+        self.engines = EngineRegistry.from_env()  # bad HOLOMED_ENGINES fails worker start
+        self.engine_model = None
+        self.engine_active = None
+        self.engine_tracker = None
 
     def configure(self, stream):
         self.stream = P.validate_stream(stream)
@@ -38,6 +43,20 @@ class InferenceEngine:
             self.ready = self.stream['settings']['power'] != 'off'
             return
         try:
+            mid = self.stream['settings']['mask_model']
+            if is_engine(mid):
+                # Engine models bypass all legacy loading, grouping and counting;
+                # counts come from the engine, islands keep ids via the tracker.
+                self.close()
+                self.campaign_model = self.campaign_active = None
+                self.engine_model, self.engine_active = mid, None
+                self.engine_tracker = IslandTracker()
+                row = next((r for r in self.engines.catalog(force=True) if r['id'] == mid), None)
+                if not row or not row['enabled']:
+                    raise RuntimeError(row['reason'] if row else self.engines.missing_reason(mid))
+                self.ready = self.stream['settings']['power'] != 'off'
+                return
+            self.engine_model = self.engine_active = self.engine_tracker = None
             if is_campaign(self.stream['settings']['mask_model']):
                 # Campaign recipes bypass all legacy loading, grouping and counting.
                 self.close()
@@ -147,6 +166,8 @@ class InferenceEngine:
 
     def state(self):
         p, s = self.pipeline, self.stream['settings'] if self.stream else {}
+        if self.engine_model:
+            return self._engine_state(s)
         if self.campaign_model:
             return self._campaign_state(s)
         if p:
@@ -166,7 +187,8 @@ class InferenceEngine:
         models['mask'].update(prompt=s.get('sam3_prompt', 'surgical instrument'),
                               prompt_supported=s.get('mask_model') == 'sam31')
         if not self.synthetic:
-            models['mask']['options'] = list(models['mask'].get('options', [])) + self.campaign_client.catalog()
+            models['mask']['options'] = (list(models['mask'].get('options', [])) + self.campaign_client.catalog()
+                                         + self.engines.catalog())
         runtime.update(decoder='software', synthetic=self.synthetic, error=self.error)
         return dict(ready=self.ready, runtime=runtime, models=models, power=power, toggles=toggles, error=self.error)
 
@@ -178,6 +200,7 @@ class InferenceEngine:
         entries, _ = modelzoo.load_registry(cloud=True)
         options = [dict(e, state='idle' if e['enabled'] else 'disabled', cached=False) for e in entries]
         options += self.campaign_client.catalog()
+        options += self.engines.catalog()
         active = self.campaign_active
         for row in options:
             if row['id'] == active: row['state'] = 'ready'
@@ -200,6 +223,52 @@ class InferenceEngine:
                     toggles=dict(counter=counting, masks=settings.get('masks', False), overlay=True, instances=True,
                                  boxes=True, points=False, heat=False, minp=.2), error=self.error)
 
+    def _engine_state(self, settings):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        mac = os.path.join(root, 'mac')
+        if mac not in sys.path: sys.path.insert(0, mac)
+        import modelzoo
+        entries, _ = modelzoo.load_registry(cloud=True)
+        options = [dict(e, state='idle' if e['enabled'] else 'disabled', cached=False) for e in entries]
+        options += self.campaign_client.catalog()
+        rows = self.engines.catalog()
+        options += rows
+        active = self.engine_active
+        for row in options:
+            if row['id'] == active: row['state'] = 'ready'
+        row = next((r for r in rows if r['id'] == self.engine_model), {})
+        try:
+            name, mid = self.engines.resolve(self.engine_model)
+        except ValueError:
+            name, mid = row.get('engine', 'unknown'), row.get('model_id', 'unknown')
+        info = self.engines.info(name)
+        version = info.get('version') or row.get('engine_version') or 'unknown version'
+        # The engine supplies counts; the legacy Quinn/Quentin heads never run on engine routes.
+        counting = bool(row.get('counter_supported'))
+        on = counting and settings.get('counter', False)
+        per_island = bool(row.get('counting', {}).get('per_instance'))
+        counter = dict(supported=counting, enabled=counting, selected=settings.get('counter_heads'),
+                       active='engine_' + name if on and active else None,
+                       reason=('Counts come from the selected engine; legacy counter heads unused' if counting
+                               else 'This engine model does not count'),
+                       options=[dict(c, enabled=False, reason='Unavailable for engine models') for c in modelzoo.macshim.COUNTERS])
+        device = (info.get('health') or {}).get('device') or 'local'
+        models = dict(mask=dict(selected=self.engine_model, active=active, options=options, error=self.error,
+                                counter_supported=counting, taxonomy=row.get('taxonomy', f'engine/{name}/{mid}'),
+                                prompt_supported=False),
+                      counter=counter,
+                      device=dict(selected='engine_service', running='engine_service' if active else None,
+                                  options=[dict(id='engine_service', label=f'Engine {name} ({device})', available=True)]))
+        runtime = dict(masker=f'ready (engine {name} {version})' if active else 'waiting for the engine',
+                       counter=('engine per-island count' if per_island else 'engine image count') if on
+                       else 'off' if counting else 'unsupported',
+                       decoder='software', backend='engine_http', error=self.error, engine=info)
+        if settings.get('power') in ('paused', 'off'):
+            runtime['note'] = 'Pause/Off stops frames to the engine; the engine process keeps running'
+        return dict(ready=self.ready, runtime=runtime, models=models, power=dict(state=settings.get('power', 'off')),
+                    toggles=dict(counter=on, masks=settings.get('masks', False), overlay=True, instances=True,
+                                 boxes=False, points=False, heat=False, minp=.2), error=self.error)
+
     def infer(self, bgr, meta):
         if not self.ready: return None
         s = self.stream['settings']
@@ -209,6 +278,15 @@ class InferenceEngine:
                         synthetic=True, source=self.stream['stream_id'], wall=time.time(), counter=False,
                         mask_model='synthetic', counter_heads='synthetic', n_inst=0, classes={}, t_ms={}, rate_hz=0,
                         stacks=[], instances=[])
+        if self.engine_model:
+            try:
+                result = self.engines.infer(self.engine_model, bgr, meta, counter=s['counter'], tracker=self.engine_tracker)
+            except Exception as exc:
+                self.error = str(exc)[:500]
+                raise
+            self.error = None
+            self.engine_active = self.engine_model
+            return result
         if self.campaign_model:
             try:
                 result = self.campaign_client.infer(self.campaign_model, bgr, meta)
@@ -252,3 +330,4 @@ class InferenceEngine:
             if p.lc is not None: p._drop_counter()
             self.pipeline = None
         self.campaign_active = None
+        self.engine_active = None
