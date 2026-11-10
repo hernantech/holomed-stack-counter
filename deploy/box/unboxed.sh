@@ -31,6 +31,9 @@ HOLOMED_ENGINES=${HOLOMED_ENGINES:-trayvision=http://127.0.0.1:8781} HOLOMED_WOR
     nice -n 5 "$PY" deploy/box/entrypoint.py --duration "$SECS" > "$STATE/box.log" 2>&1 &
 BOX=$!
 echo "box pid $BOX; logs in $STATE/{portal,box}.log; status $STATE/status.json"
+# Health while both still run (after exit the heartbeat says disconnected): $STATE/health.json
+( sleep $(( SECS > 30 ? SECS - 15 : SECS / 2 )); "$PY" deploy/box/entrypoint.py preflight --health \
+    --status-file "$STATE/status.json" > "$STATE/health.json" 2>&1 ) &
 wait $BOX || true
-"$PY" deploy/box/entrypoint.py preflight --health --status-file "$STATE/status.json" || true
+cat "$STATE/health.json" 2>/dev/null || true
 wait $PORTAL || true
