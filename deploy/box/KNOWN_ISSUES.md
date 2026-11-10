@@ -1,0 +1,26 @@
+# Box: known issues and what was verified
+
+## Verified on the Thor (2026-11-09, loopback test ports, no camera)
+
+Both runs used a portal (`offload.portal`) on `127.0.0.1:8770/8771` with a file source: a 30 s H.264 1080p clip that loops one still frame (`testdata/frame_live.png`), so the tray never moves. Results were logged at the edge's own accept decision (`EdgeGateway.on_result`) or at the worker's ACK handler.
+
+| Run | Engine | Edge results | Vote | Edge held | Health |
+|---|---|---|---|---|---|
+| Unboxed (`unboxed.sh`, branch `9c5857b`), 120 s | native `tv-engine` :8781 | 54 ACKs, 53 accepted (1 during a reconnect) | provisional ×2 → final with CHECK on 2 islands → re-reads resolved → HOLD heartbeats ~1 s | 4 islands, tracks 1–4, shown [4, 8, 10, 8], count 30 | ok (connected, feed ready) |
+| Boxed (`holomed-box:869dd5a` on `holomed-tvbox:v1`, `compose.yaml`, engine :8783), ~170 s | in the box | 120 results, 120 accepted | first provisional ~32 s after start (engine warm-up), final with CHECK on island 3 (10, 9, 10) → resolved after 2 extra reads → HOLD | shown [4, 8, 10, 8], count 30, tracks 1–4 | container healthy, 0 restarts, `preflight --health` ok |
+
+Every record carried `mask_model = engine_trayvision_tv_h229a` although the edge asked for `seg7_432` (the box's default model), and `counter_heads = engine_trayvision_vote3`. Engine time ~4.0 s per read.
+
+Not yet run: killing the engine process inside the box to watch the restart policy bring both processes back and counts resume (task 13's last check), and anything with the live camera (tasks 19–20 wait for the camera choice).
+
+## 1. Video vs still: counts on compressed video differ from the PNG
+
+On `frame_live.png` itself the engine reads 29 (islands 4, 9, 8, 8). On the H.264 copy of the same frame (CRF 18, decoded by the worker) the engine's own per-read totals are 29–31 (`count.frame_totals` e.g. [30, 29, 30]); one island reads 9 or 10 and the vote settles it at 10, total 30. The harness reports what the engine reads; the difference comes from the lossy re-encode in front of the hinge counter.
+
+Follow-up: measure count parity on real camera video (native 4K HEVC → worker decode → INTER_AREA to 1080p) against Sean's app on the same trays before calling the box path qualified. `tools/engine_probe.py --video <recording> --vote` and `--resample cubic` (bicubic vs the worker's INTER_AREA) are the tools for it. Same question as spec open question 3.
+
+## 2. Worker link drops with SSLEOFError (~2 s reconnect)
+
+During the unboxed run the worker link dropped twice in 120 s: both ends saw a bare EOF on the TLS socket (edge `write failed: SSLEOFError` / `read failed: ConnectionError`, worker `link read failed: ConnectionError`), with no video-queue overflow logged. Each time the worker reconnected within ~2 s; the edge rotated the session, the feed reconfigured and the vote restarted (MOVING → READING) and settled on the same counts. The boxed run (~170 s) had no drop.
+
+This matches the known concurrent-TLS issue on the worker socket (reader and writer threads on one `SSLSocket`) described in `deploy/cloud/sam31-rollout-2026-10-27.md`; the engine work does not touch the transport. Follow-up: a soak test (hours, real camera rate) counting reconnects, then a transport fix (e.g. one I/O thread per socket, or a lock around SSL reads and writes) if the rate matters. Cost while it happens: one count restart (~13 s to a new final) and a brief gap in results.

@@ -8,6 +8,7 @@ The black box takes a video feed in and puts out the records the deployment app 
 | `Dockerfile` | worker layer on the engine image (`--build-arg ENGINE_IMAGE=holomed-tvbox:<sha>`). Reuses the engine's app venv (numpy, PyAV, OpenCV already there); installs nothing. |
 | `compose.yaml` | Thor: `network_mode: host`, read-only root, `init`, `restart: unless-stopped`, token bind mount, the engine's model mounts. |
 | `unboxed.sh` | the same two processes natively on the Thor next to the running engine (acceptance before the image). |
+| `KNOWN_ISSUES.md` | what was verified on the Thor, and the two open follow-ups (video-vs-still parity, worker-link TLS drops). |
 
 ## Environment
 
