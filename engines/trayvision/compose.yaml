@@ -1,0 +1,28 @@
+# TrayVision engine box on the Thor. Test port 8782 on loopback (the native tv-engine service keeps 8781).
+# Before the first `up`: mkdir -p ~/holomed/state/tvbox   (must exist and belong to holomedx, uid 1000)
+name: tvbox
+services:
+  engine:
+    image: ${TVBOX_IMAGE:-holomed-tvbox:v1}
+    container_name: tvbox-engine
+    runtime: nvidia                # Thor: CSV-mode NVIDIA runtime injects libcuda, device nodes and the NV GStreamer plugins
+    network_mode: host             # loopback API; the worker added later reaches the edge on the tailnet like the native apps
+    init: true
+    restart: unless-stopped
+    user: "1000:1000"              # holomedx: files on the mounts stay theirs
+    group_add: ["44", "993"]       # host video + render groups (/dev/nvmap, /dev/dri/*)
+    cpus: "11"                     # ~80 % of the 14 cores; Sean's live app shares this box
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+      TV_ENGINE_BIND: 127.0.0.1
+      TV_ENGINE_PORT: "8782"
+    volumes:
+      - ${HOME}/holomed/models/sean:/models/sean:ro
+      - ${HOME}/holomed/deployment/colsr/weights:/models/colsr/weights:ro
+      - ${HOME}/holomed/deployment/colsr/CoLSR/checkpoints:/models/colsr/CoLSR/checkpoints:ro
+      - ${HOME}/holomed/testdata:/models/testdata:ro
+      - ${HOME}/holomed/state/tvbox:/state
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}

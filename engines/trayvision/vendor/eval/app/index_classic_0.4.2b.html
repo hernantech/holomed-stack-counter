@@ -1,0 +1,79 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TrayVision 0.4.2b</title>
+<style>
+:root{--bg:#0f1214;--panel:#171c20;--line:#273038;--fg:#e8ecef;--mute:#8b98a3;--ok:#3ccf7a;--warn:#ffb020;--hold:#6aa9ff;--bad:#ff6b5e}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 -apple-system,"Helvetica Neue",Arial,sans-serif}
+header{display:flex;align-items:center;gap:14px;padding:10px 16px;border-bottom:1px solid var(--line)}
+header b{font-size:17px;letter-spacing:.02em}.pill{padding:3px 10px;border-radius:999px;font-size:13px;font-weight:600}
+.pill.still{background:#173b28;color:var(--ok)}.pill.counting{background:#3b2f12;color:var(--warn)}.pill.holding{background:#16263f;color:var(--hold)}.pill.stop{background:#3d1a17;color:var(--bad)}.pill.snapshot{background:#2d1f45;color:#c39bff}.pill.hand{background:#45291a;color:#ffb48a}.oper{font-size:15px;margin-top:4px}.oper .bad{color:var(--bad);font-weight:700}button.snap{background:#3a2a5a;border-color:#6a4fa0;font-weight:600}.reads{color:var(--mute);font-size:13px;margin-top:2px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;padding:14px 16px}
+@media (max-width:980px){main{grid-template-columns:1fr}}
+.view{position:relative;background:#000;border-radius:8px;overflow:hidden}.view img{width:100%;display:block}
+.tabs{display:flex;gap:6px;margin-bottom:8px}.tab{background:transparent;color:var(--mute);border:1px solid #2a3238;border-radius:6px;padding:6px 12px;font:inherit;font-size:13px;cursor:pointer}.tab.on{background:#1d242a;color:inherit;border-color:#46525b}.tab[hidden]{display:none}
+.total{display:flex;align-items:baseline;gap:12px;margin:6px 0 12px}.total .n{font-size:84px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+.total .lbl{color:var(--mute)}.check{color:var(--warn);font-weight:700}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px}
+.card h3{margin:0 0 8px;font-size:13px;color:var(--mute);text-transform:uppercase;letter-spacing:.06em}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:14px}td,th{padding:4px 6px;text-align:right;border-bottom:1px solid var(--line)}
+th{color:var(--mute);font-weight:500}td:first-child,th:first-child{text-align:left}tr.ck td{color:var(--warn)}tr.oth td{color:var(--mute);font-style:italic}.pip[hidden]{display:none!important}tr:hover td{background:#1d242a;cursor:pointer}
+.kv{display:grid;grid-template-columns:1fr auto;gap:4px 10px;font-variant-numeric:tabular-nums}.kv span:nth-child(odd){color:var(--mute)}
+button{background:#25303a;color:var(--fg);border:1px solid #3a4652;border-radius:6px;padding:8px 14px;font-size:14px;cursor:pointer}
+button.rec{background:#5a1d1a;border-color:#8b2b25}button:focus-visible{outline:2px solid var(--hold)}
+.events{font:12px/1.5 ui-monospace,Menlo,monospace;color:var(--mute);max-height:180px;overflow:auto}
+.detail{font:12px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;color:#c9d3da;margin-top:8px}
+.meter{height:6px;background:#222b33;border-radius:3px;overflow:hidden;margin-top:6px}.meter i{display:block;height:100%;background:var(--hold)}
+</style></head><body>
+<header><b>TrayVision 0.4.2b</b><span id="status" class="pill">starting</span><span id="src" style="color:var(--mute);font-size:13px"></span><span style="flex:1"></span><button id="snapbtn" class="snap" title="count what is on the tray now (key: space)">◉ Snapshot <small>(space)</small></button><button id="recbtn">● Record</button></header>
+<main>
+ <section>
+  <div class="tabs"><button id="tab_wide" class="tab on">Wide camera · counting</button><button id="tab_zoom" class="tab" hidden>Zoom camera</button></div>
+  <div class="view"><img id="frame" alt="camera feed"></div>
+  <div class="card" style="margin-top:12px"><h3>Events</h3><div id="events" class="events"></div></div>
+ </section>
+ <aside>
+  <div class="total"><span class="n" id="total">–</span><span><div class="lbl" id="lbl">forceps on tray</div><div class="reads" id="reads"></div><div id="oper" class="oper"></div><div id="check" class="check"></div></div></span></div>
+  <div class="card"><h3>Islands (click for detail)</h3>
+   <table><thead><tr><th>#</th><th>state</th><th>count</th><th>reads</th><th>lm</th><th>hinges</th><th>new hinge</th><th>tips</th></tr></thead><tbody id="isl"></tbody></table>
+   <div id="detail" class="detail"></div></div>
+  <div class="card"><h3>Lanes</h3><div class="kv" id="kv"></div><div class="meter"><i id="motion"></i></div></div>
+ </aside>
+</main>
+<script>
+const $=id=>document.getElementById(id);let sel=null,last=null,rec=false;
+let tab='wide';function img(){$('frame').src=(tab==='zoom'?'/cam2.jpg':'/frame.jpg')+'?t='+Date.now();$('frame').alt=tab==='zoom'?'zoom camera (not counted)':'tray, wide camera';}
+function setTab(t){tab=t;$('tab_wide').classList.toggle('on',t==='wide');$('tab_zoom').classList.toggle('on',t==='zoom');img();}
+$('tab_wide').onclick=()=>setTab('wide');$('tab_zoom').onclick=()=>setTab('zoom');
+setInterval(img,400);img();
+async function tick(){
+ let s;try{s=await (await fetch('/api/state')).json();}catch(e){$('status').textContent='app not reachable';$('status').className='pill stop';return;}
+ last=s;const st=s.status||'';const cls=st.startsWith('holding')?'holding':st==='counting'?'counting':st==='snapshot'?'snapshot':st==='hand in tray'?'hand':(st.includes('stopped')?'stop':'still');
+ $('status').textContent=st;$('status').className='pill '+cls;$('src').textContent=s.source+(s.median3?'  ·  median of three':'  ·  gate + ring blend')+(s.gate_rule&&s.gate_rule!=='off'?' · gate-outlier rule':'')+(s.cascade&&s.cascade!=='off'?' · classifier '+s.cascade:'')+(s.normalise&&s.normalise!=='off'?' · tips-down '+s.normalise:'')+(s.hand_gate>0?' · hand gate '+(s.hand_gate*100).toFixed(1)+' %':'')+(s.tip_head&&s.tip_head!=='off'?' · tip head '+s.tip_head+(s.size_rule==='tips'?' · size rule tips':s.size_rule==='x'?' · rule X, new hinge '+s.hinge_new:''):'');
+ if(s.cam2){$('tab_zoom').hidden=false;}
+ const r=s.result;$('total').textContent=r?r.total:'–';
+ $('lbl').textContent=r?(r.kind==='snapshot'?'forceps on tray · SNAPSHOT':'forceps on tray · automatic')+(r.provisional?` · provisional (${r.n_reads} of ${r.planned})`:''):'forceps on tray';
+ $('reads').textContent=r&&r.vote?`per-frame reads ${r.vote.frame_totals.join(' · ')}`+(r.vote.n>1?(r.vote.mode==='last'?` → shown: last frame ${r.rule?r.rule.before:r.total} (mode of totals ${r.vote.mode_frames})`:r.vote.mode==='totals'?` → shown: mode of totals ${r.rule?r.rule.before:r.total}`:` → per-island mode ${r.rule?r.rule.before:r.total} (mode of totals ${r.vote.mode_frames})`):'')+(r.cross?` · zoom view: ${r.cross.matched}/${r.cross.wide} islands matched`+(r.cross.hinge_max!==undefined?`, hinge max of views ${r.cross.hinge_max} (was ${r.cross.before})`:''):'')+(r.lean&&r.lean.lift?` · lean (ratchet) +${r.lean.lift} (was ${r.lean.before})`:'')+(r.rule?` · rule: hinge (gate ${r.rule.gate} ≤ landmarks ${r.rule.landmarks}, hinge ${r.rule.hinge} by 2+) → ${r.total}`:'')+(r.size_rule?` · size rule: ${r.size_rule.rule==='x'?'X':'tips'}, ${r.size_rule.before} → ${r.size_rule.after}`:''):'';
+ const doubts=r?r.islands.filter(e=>e.other_doubt&&!e.other).map(e=>`other tool? (P forceps ${e.h74_p})`).concat(r.islands.filter(e=>e.views_disagree).map(e=>`views disagree (wide ${Math.round(e.count)} / zoom ${e.zoom_read})`)):[];
+ $('check').textContent=(doubts.length?'CHECK: '+doubts.join(', ')+' ':'')+(r&&r.check_shown!==undefined?(r.islands.filter(e=>e.check_shown).map(e=>'CHECK: '+[e.tips>e.count_shown?`tips ${e.tips} > count ${e.count_shown}`:'',e.flag_apart?`new hinge ${e.hinge_new} vs tips ${e.tips}`:''].filter(x=>x).join(', ')).join(', ')+(r.tips_missing?' · head unavailable, count is today\'s rule':'')):(r&&r.check?'CHECK: sources disagree'+(r.flags?' · '+r.flags.split('|').filter(x=>x.startsWith('CHECK')).join(' '):''):''));
+ const op=s.operator;$('oper').innerHTML=op?`operator says <b>${op.n}</b>`+(r&&r.total!==op.n?` · <span class="bad">machine not tracking (${r.total} vs ${op.n})</span>`:' · machine agrees'):'';
+ const tb=$('isl');tb.innerHTML='';
+ (r?r.islands:[]).forEach((e,k)=>{const tr=document.createElement('tr');if(e.check_shown??e.check)tr.className='ck';if(e.other)tr.className='oth';
+  tr.innerHTML=`<td>${k+1}</td><td>${e.other?'other tool':(e.state||'')}${e.rule_hinge?' · rule: hinge':''}${e.other_doubt&&!e.other?' · other tool?':''}${e.views_disagree?` · views disagree (zoom ${e.zoom_read})`:''}${e.lean_ratchet?` · lean (ratchet)${e.lean_ratchet.new>e.lean_ratchet.est?' '+e.lean_ratchet.est+'→'+e.lean_ratchet.new:''}`:''}${e.orient&&e.orient.flipped?' ↻':''}</td><td>${e.other?'–':Math.round(e.count_shown??e.count)}</td><td>${(e.reads||[]).join(' ')||'–'}</td><td>${e.lm_median??'–'}</td><td>${e.hinge??'–'}</td><td>${e.hinge_new??'–'}</td><td>${e.tips??'–'}</td>`;
+  tr.onclick=()=>{sel=k;detail();};tb.appendChild(tr);});
+ detail();
+ const t=s.timing||{};const kv=[['capture fps',t.capture_fps],['count lane',s.lane],['tip head',(s.tip_head||'off')+(s.tip_secs?` · ${s.tip_secs} s per crop`:'')+(s.tip_failed?` · ${s.tip_failed} failed`:'')],['new hinge',(s.hinge_new||'off')+(s.hinge_new_secs?` · ${s.hinge_new_secs} s per crop`:'')+(s.hinge_new_failed?` · ${s.hinge_new_failed} failed`:'')],['time per frame (s)',t.count_secs??'–'],['automatic vote (s)',t.auto_job_secs??'–'],['snapshot, press → result (s)',t.snapshot_secs??'–'],['still → count (s)',t.still_to_count??'–'],['counts so far',t.counts],['skin in tray (hand gate)',s.hand_gate>0?`${((s.skin||0)*100).toFixed(1)} % (hand at ${(s.hand_gate*100).toFixed(1)} %)`:'off'],['motion in tray',`${s.motion??'–'} (hold above ${s.motion_thr})`],['frames decoded',s.frames]];
+ $('kv').innerHTML=kv.map(([a,b])=>`<span>${a}</span><span>${b}</span>`).join('');
+ $('motion').style.width=Math.min(100,(s.motion||0)/(s.motion_thr*2)*100)+'%';
+ $('events').innerHTML=(s.events||[]).map(x=>`<div>${x}</div>`).join('');
+ rec=!!s.recording;$('recbtn').textContent=rec?'■ Stop recording':'● Record';$('recbtn').className=rec?'rec':'';
+}
+function detail(){const r=last&&last.result;if(sel===null||!r||!r.islands[sel]){$('detail').textContent='';return;}
+ const e=r.islands[sel];$('detail').textContent=`island ${sel+1}: ${e.state}\n gate count ${e.count}  (rings ${e.rings}, pool heads ${e.heads}, profile peaks ${e.peaks})\n landmark median ${e.lm_median??'–'}  re-fit chain ${e.refit??'–'}\n hinge head ${e.hinge??'–'}\n new hinge ${e.hinge_new??'–'}${e.hinge_new_reads&&e.hinge_new_reads.length>1?' (reads '+e.hinge_new_reads.join(' ')+')':''}\n tip head ${e.tips??'–'}${e.tip_reads&&e.tip_reads.length>1?' (reads '+e.tip_reads.join(' ')+')':''}${e.est_today!==undefined&&e.count_shown!==e.est_today?', size rule '+e.est_today+' → '+e.count_shown:''}\n${e.reason?' gate note: '+e.reason+'\n':''} landmark boxes ${(e.lm_boxes||[]).length} (ratchets ${(e.lm_boxes||[]).filter(b=>b[0]===4).length}), hinge boxes ${(e.hinge_boxes||[]).length}`+(e.lean_ratchet?`\n lean (ratchet): ratchets/est ${e.lean_ratchet.r}, est ${e.lean_ratchet.est} -> ${e.lean_ratchet.new}`:'')
+  +(e.classify?`\n classify: ${e.classify.classifier} → ${e.classify.result} (hinges on rule crop ${e.classify.hinges_on_rule_crop??'–'})`:'')
+  +(e.orient?`\n tips-down: ${e.orient.rule}; tips found ${e.orient.tips}, mean tip height ${e.orient.tip_y_frac??'–'} of crop → ${e.orient.flipped?'FLIPPED 180° (tips were up), after flip '+(e.orient.after_flip_tip_y_frac??'–'):'kept'}`:'');}
+async function snap(){$('snapbtn').disabled=true;try{await fetch('/api/snapshot',{method:'POST'});}finally{setTimeout(()=>$('snapbtn').disabled=false,800);}tick();}
+$('snapbtn').onclick=snap;
+document.addEventListener('keydown',ev=>{if(ev.code!=='Space')return;ev.preventDefault();if(!ev.repeat)snap();});   // space = snapshot everywhere (never 'press' a focused Record button)
+document.addEventListener('keyup',ev=>{if(ev.code==='Space')ev.preventDefault();});
+$('recbtn').onclick=async()=>{await fetch(rec?'/api/record/stop':'/api/record/start',{method:'POST'});tick();};
+setInterval(tick,500);tick();
+</script></body></html>

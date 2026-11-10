@@ -1,0 +1,71 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TrayVision 0.4.2f</title>
+<style>
+/* Skin: Tray map (camera + island badges) with the Patient monitor total and island tiles, from ui_mockups_2026-11-01 options 1 and 3. Final-count rule: a number shows only when the count is finished and the tray is still. Classic page: index_classic_0.4.2f.html */
+:root{--paper:#f3f7f8;--card:#fff;--ink:#0e2229;--ink2:#3f5660;--line:#cdd9dd;--wash:#e6eef0;--ready:#07684a;--ready-bg:#e2f4ec;--count:#17599f;--count-bg:#e4eefa;--check:#8a4700;--check-bg:#ffedc9;--font:"Atkinson Hyperlegible Next","Atkinson Hyperlegible",-apple-system,"Helvetica Neue",Arial,sans-serif}
+*{box-sizing:border-box}html,body{margin:0;height:100%}body{background:var(--paper);color:var(--ink);font:16px/1.35 var(--font);-webkit-font-smoothing:antialiased}
+.top{display:flex;align-items:center;gap:14px;padding:12px 22px;background:var(--card);border-bottom:1px solid var(--line)}.brand{font-weight:800;font-size:20px;letter-spacing:.01em}.ver{color:var(--ink2);font-size:13px}.sp{flex:1}
+.btn{font:inherit;font-size:15px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:10px 16px;cursor:pointer}.btn.pri{background:var(--ink);color:#fff;border-color:var(--ink)}.btn.rec{color:#a3261d}.btn.rec.on{background:#a3261d;color:#fff;border-color:#a3261d}
+.wrap{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:20px;padding:20px 22px;height:calc(100% - 66px)}
+.cam{position:relative;background:#0e2229;border-radius:16px;overflow:hidden;align-self:start}.cam img{display:block;width:100%;height:auto}
+.bdg{position:absolute;transform:translate(-50%,-50%);min-width:64px;padding:6px 12px;border-radius:14px;background:var(--ready);color:#fff;font-weight:800;font-size:34px;text-align:center;box-shadow:0 2px 10px rgba(0,0,0,.35)}.bdg small{display:block;font-size:12px;font-weight:600;opacity:.85;letter-spacing:.04em}
+.rail{display:flex;flex-direction:column;gap:16px}
+.state{display:flex;align-items:center;gap:12px;padding:14px 18px;border-radius:14px;font-weight:800;font-size:28px}.state i{width:18px;height:18px;border-radius:50%;background:currentColor;display:inline-block}
+.s-ready{background:var(--ready-bg);color:var(--ready)}.s-count{background:var(--count-bg);color:var(--count)}.s-check{background:var(--check-bg);color:var(--check)}.s-count i{animation:p 1.2s ease-in-out infinite}@keyframes p{50%{opacity:.25}}
+.tot{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px 20px;text-align:center}.lab{color:var(--ink2);font-size:14px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+.num{font-variant-numeric:tabular-nums;font-weight:800;line-height:.95;letter-spacing:-.02em;font-size:150px;color:var(--ink)}
+
+.last{opacity:.45}.lastcap{color:var(--ink2);font-size:14px;font-weight:700;margin-top:4px}
+.nofinal{margin:12px auto 4px;min-height:150px;display:flex;align-items:center;justify-content:center;border:3px dashed var(--line);border-radius:14px;color:var(--ink2);font-weight:700;font-size:22px}
+.sub{color:var(--ink2);font-size:17px;margin:6px 2px 0}.prog{display:flex;gap:6px;margin-top:10px;justify-content:center}.prog i{width:42px;height:8px;border-radius:4px;background:var(--wash)}.prog i.on{background:var(--count)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px}.tile{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center}.tile .t{font-size:13px;color:var(--ink2);font-weight:700}.tile .v{font-size:44px;font-weight:800;font-variant-numeric:tabular-nums}.tile .w{font-size:15px;color:var(--count);font-weight:700;padding:14px 0}
+.op{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px;font-size:16px}.op b{font-size:20px}.agree{color:var(--ready);font-weight:700}.diff{color:var(--check);font-weight:700}
+.foot{color:var(--ink2);font-size:12px}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--paper:#0f1a1e;--card:#16252b;--ink:#eaf2f4;--ink2:#9fb4bc;--line:#2a3f47;--wash:#22363e;--ready-bg:#12382b;--ready:#5fd3a2;--count-bg:#142b47;--count:#8fc1ff;--check-bg:#3d2a0c;--check:#ffc46b}}
+@media (max-width:900px){.wrap{grid-template-columns:1fr;height:auto}.num{font-size:110px}}
+</style></head><body>
+<div class="top"><span class="brand">TrayVision</span><span class="ver" id="ver">0.4.2f</span><span class="sp"></span><button class="btn" id="snap" title="Count now (space)">Count now</button><button class="btn rec" id="rec">● Record</button></div>
+<div class="wrap">
+ <div class="cam" id="cam"><img id="frame" alt="Tray, wide camera"></div>
+ <div class="rail">
+  <div class="state s-count" id="state"><i></i><span id="word">Starting</span></div>
+  <div class="tot"><div class="lab">Tray total</div><div id="total"><div class="nofinal">No total yet</div></div><p class="sub" id="sub">Starting up.</p><div class="prog" id="prog"></div></div>
+  <div class="tiles" id="tiles"></div>
+  <div class="op" id="op" hidden></div>
+  <div class="foot" id="foot"></div>
+ </div>
+</div>
+<script>
+const $=id=>document.getElementById(id);let rec=false,last=null,lastFinal=null;
+function img(){$('frame').src='/frame.jpg?t='+Date.now();}setInterval(img,400);img();
+function view(s){
+ const st=s.status||'',r=s.result,moving=st.startsWith('holding'),hand=st==='hand in tray',counting=st==='counting'||st==='snapshot',prov=r&&r.provisional;
+ if(st.includes('stopped')||st.includes('ended'))return{k:'check',w:'Stopped',sub:'The camera feed stopped. Tell the operator.'};
+ if(hand)return{k:'check',w:'Hand in tray',sub:'Recounting when clear.'};
+ if(moving)return{k:'count',w:'Tray moving',sub:'Counting starts when the tray is still.'};
+ if(counting||prov)return{k:'count',w:'Counting…',sub:r&&prov?`Read ${r.n_reads} of ${r.planned} done. No total until all reads finish.`:'Reading the tray. No total until finished.',prog:r&&prov?[r.n_reads,r.planned]:[0,3]};
+ if(!r)return{k:'count',w:'Waiting',sub:'Place tools and take your hands out.'};
+ if(r.unsure)return{k:'check',w:'Check',sub:'An island read inconsistently. Recounting once; look at it if this stays.',final:true};
+ return{k:'ready',w:'Ready',sub:'Final count. Tools still on the tray.',final:true};
+}
+async function tick(){
+ let s;try{s=await (await fetch('/api/state')).json();}catch(e){$('word').textContent='App not reachable';$('state').className='state s-check';return;}
+ last=s;const v=view(s),r=s.result;$('state').className='state s-'+v.k;$('word').textContent=v.w;$('sub').textContent=v.sub;
+ if(v.final)lastFinal={total:r.total,islands:(r.islands||[]).map(e=>e.count_shown!=null?e.count_shown:Math.round(e.count))};
+ if(v.k==='check'&&v.w==='Hand in tray')lastFinal=lastFinal;
+ const keep=!v.final&&lastFinal&&v.w!=='Waiting';
+ if(keep){$('word').textContent=v.w==='Hand in tray'?'Hand in tray':'Rechecking…';$('sub').textContent=v.w==='Hand in tray'?'Recounting when clear. Last final shown faded.':'Small movement seen. Last final shown faded until the recount finishes.';}
+ $('total').innerHTML=v.final?`<div class="num" data-final="tray">${r.total}</div>`:keep?`<div class="num last">${lastFinal.total}</div><div class="lastcap">Last final count</div>`:`<div class="nofinal">No total yet</div>`;
+ $('prog').innerHTML=v.prog?Array.from({length:v.prog[1]},(_,i)=>`<i class="${i<v.prog[0]?'on':''}"></i>`).join(''):'';
+ const I=(r&&r.islands)||[];
+ $('tiles').innerHTML=I.map((e,i)=>`<div class="tile"><div class="t">Island ${i+1}</div>${v.final?`<div class="v" data-final="island">${e.count_shown!=null?e.count_shown:Math.round(e.count)}</div>`:`<div class="w">Working</div>`}</div>`).join('');
+ document.querySelectorAll('.bdg').forEach(b=>b.remove());
+ if(v.final)I.forEach((e,i)=>{if(e.cx==null)return;const b=document.createElement('div');b.className='bdg';b.style.left=(e.cx*100)+'%';b.style.top=(e.cy*100)+'%';b.innerHTML=`<small>ISLAND ${i+1}</small>${e.count_shown!=null?e.count_shown:Math.round(e.count)}`;$('cam').appendChild(b);});
+ const op=s.operator;$('op').hidden=!op;if(op)$('op').innerHTML=`Operator said <b>${op.n}</b> · `+(v.final?(r.total===op.n?'<span class="agree">matches</span>':`<span class="diff">machine ${r.total}, recheck</span>`):'machine still counting');
+ rec=!!s.recording;$('rec').classList.toggle('on',rec);$('rec').textContent=rec?'■ Stop recording':'● Record';
+ $('foot').textContent=(s.source||'')+' · hinge-led count · 3 reads per count';
+}
+setInterval(tick,700);tick();
+$('snap').onclick=()=>fetch('/api/snapshot',{method:'POST'});
+$('rec').onclick=()=>fetch(rec?'/api/record/stop':'/api/record/start',{method:'POST'});
+document.addEventListener('keydown',e=>{if(e.code==='Space'&&e.target.tagName!=='INPUT'){e.preventDefault();fetch('/api/snapshot',{method:'POST'});}});
+</script></body></html>
