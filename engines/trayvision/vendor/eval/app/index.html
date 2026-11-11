@@ -1,0 +1,115 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TrayVision 0.5.0</title>
+<style>
+/* Skin: Tray map (camera + island badges) with the Patient monitor total and island tiles, from ui_mockups_2026-11-01 options 1 and 3.
+   0.5.0 display rule (Sean, 2026-11-06): outlines show at once; an island's number = its last 3-frame FINAL and stays until the next final replaces it;
+   an island with no final yet (new / moved / unmatched) is blank; CHECK on any island whose 3 reads were not identical; the total = the last final's total.
+   Per-read or partial numbers are never shown. Everything comes from /api/state .display (server-side matching). Classic page: index_classic_0.4.2b.html */
+:root{--paper:#f3f7f8;--card:#fff;--ink:#0e2229;--ink2:#3f5660;--line:#cdd9dd;--wash:#e6eef0;--ready:#07684a;--ready-bg:#e2f4ec;--count:#17599f;--count-bg:#e4eefa;--check:#8a4700;--check-bg:#ffedc9;--font:"Atkinson Hyperlegible Next","Atkinson Hyperlegible",-apple-system,"Helvetica Neue",Arial,sans-serif}
+*{box-sizing:border-box}html,body{margin:0;height:100%}body{background:var(--paper);color:var(--ink);font:16px/1.35 var(--font);-webkit-font-smoothing:antialiased}
+.top{display:flex;align-items:center;gap:14px;padding:12px 22px;background:var(--card);border-bottom:1px solid var(--line)}.brand{font-weight:800;font-size:20px;letter-spacing:.01em}.ver{color:var(--ink2);font-size:13px}.sp{flex:1}
+.btn{font:inherit;font-size:15px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:10px 16px;cursor:pointer}.btn.pri{background:var(--ink);color:#fff;border-color:var(--ink)}.btn.rec{color:#a3261d}.btn.rec.on{background:#a3261d;color:#fff;border-color:#a3261d}
+.wrap{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:20px;padding:20px 22px;height:calc(100% - 66px)}
+.cam{position:relative;background:#0e2229;border-radius:16px;overflow:hidden;align-self:start}.cam img{display:block;width:100%;height:auto}
+.bdg{position:absolute;transform:translate(-50%,-50%) scale(var(--bs,1));transform-origin:center;min-width:64px;padding:6px 12px;border-radius:14px;background:var(--ready);color:#fff;font-weight:800;font-size:34px;text-align:center;box-shadow:0 2px 10px rgba(0,0,0,.35)}.bdg small{display:block;font-size:12px;font-weight:600;opacity:.85;letter-spacing:.04em}
+.bsz{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700;color:var(--ink2);padding:0 6px}.bsz input{width:110px;accent-color:var(--ready)}.bsz[hidden]{display:none}.tot{position:relative}.rfr{position:absolute;top:10px;right:10px;width:38px;height:38px;border-radius:50%;border:1px solid var(--line);background:var(--card);color:var(--ink2);font-size:20px;line-height:1;cursor:pointer}.rfr:hover{color:var(--ink);border-color:var(--ink2)}.rfr:disabled{opacity:.5}.leaders{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.leaders line{stroke:#fff;stroke-width:2;opacity:.85}.leaders circle{fill:#fff}
+.bdg.blank{background:rgba(14,34,41,.75);border:2px dashed rgba(255,255,255,.55);min-height:52px}.bdg.chk{background:#b36200}.bdg.oth{background:var(--count)}.bdg.rsv{background:#5f6f75;outline:3px solid #e39a2b;outline-offset:0}.ckl{background:var(--card);border:1px solid var(--check);border-radius:12px;padding:10px 14px;font-size:14px}.ckl b{color:var(--check);font-size:13px;letter-spacing:.06em}.ckl div{margin-top:4px}.ckl .ok{color:var(--ink2)}.ckl[hidden]{display:none}.tile.rsv{border-color:#9aa7ac;background:var(--wash)}.tile .c.rsv{color:var(--ink2)}.bdg.prv{opacity:.72;border:2px dashed rgba(255,255,255,.8)}.bdg .bb{display:flex;gap:3px;justify-content:center;margin-top:3px}.bdg .bb i{width:12px;height:5px;border-radius:3px;background:rgba(255,255,255,.35)}.bdg .bb i.on{background:#fff}.tile.prv .v{opacity:.55}.tile.prv .prog i.on{background:var(--count)}.num.prv{opacity:.45}.tile .prog{margin-top:6px}.tile .prog i{width:22px;height:7px}.tile .prog i.on{background:var(--check)}
+.rail{display:flex;flex-direction:column;gap:16px}
+.state{display:flex;align-items:center;gap:12px;padding:14px 18px;border-radius:14px;font-weight:800;font-size:28px}.state i{width:18px;height:18px;border-radius:50%;background:currentColor;display:inline-block}
+.s-ready{background:var(--ready-bg);color:var(--ready)}.s-count{background:var(--count-bg);color:var(--count)}.s-check{background:var(--check-bg);color:var(--check)}.s-count i{animation:p 1.2s ease-in-out infinite}@keyframes p{50%{opacity:.25}}
+.tot{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px 20px;text-align:center}.lab{color:var(--ink2);font-size:14px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+.num{font-variant-numeric:tabular-nums;font-weight:800;line-height:.95;letter-spacing:-.02em;font-size:150px;color:var(--ink)}
+.nofinal{margin:12px auto 4px;min-height:150px;display:flex;align-items:center;justify-content:center;border:3px dashed var(--line);border-radius:14px;color:var(--ink2);font-weight:700;font-size:22px}
+.sub{color:var(--ink2);font-size:17px;margin:6px 2px 0}.prog{display:flex;gap:6px;margin-top:10px;justify-content:center}.prog i{width:42px;height:8px;border-radius:4px;background:var(--wash)}.prog i.on{background:var(--count)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px}.tile{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center}.tile .t{font-size:13px;color:var(--ink2);font-weight:700}.tile .v{font-size:44px;font-weight:800;font-variant-numeric:tabular-nums}.tile .w{font-size:15px;color:var(--ink2);font-weight:700;padding:14px 0;border:2px dashed var(--line);border-radius:8px;margin-top:4px}
+.tile.chk{border-color:var(--check);background:var(--check-bg)}.tile .c{font-size:12px;color:var(--check);font-weight:800;letter-spacing:.06em}
+.op{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px;font-size:16px}.op b{font-size:20px}.agree{color:var(--ready);font-weight:700}.diff{color:var(--check);font-weight:700}
+.foot{color:var(--ink2);font-size:12px}
+.tools{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:10px}.tools span{background:var(--wash);border-radius:999px;padding:4px 12px;font-weight:700;font-size:17px}.tools span.oth{background:var(--count-bg);color:var(--count)}
+.tile .k{font-size:12px;color:var(--ink2);font-weight:700;text-transform:capitalize;min-height:15px}.tile.oth{border-color:var(--count)}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--paper:#0f1a1e;--card:#16252b;--ink:#eaf2f4;--ink2:#9fb4bc;--line:#2a3f47;--wash:#22363e;--ready-bg:#12382b;--ready:#5fd3a2;--count-bg:#142b47;--count:#8fc1ff;--check-bg:#3d2a0c;--check:#ffc46b}}
+@media (max-width:900px){.wrap{grid-template-columns:1fr;height:auto}.num{font-size:110px}}
+</style></head><body>
+<div class="top"><span class="brand">TrayVision</span><span class="ver" id="ver">0.5.1</span><span class="sp"></span><button class="btn" id="nums" aria-pressed="true" title="Show or hide island numbers on the camera view">Numbers: on</button><label class="bsz" id="bszw" title="Island label size"><span>Size</span><input type="range" id="bsz" min="0.4" max="1.2" step="0.05" value="0.7" aria-label="Island label size"></label><button class="btn" id="outl" aria-pressed="true" title="Show or hide the SAM 3 island outlines on the camera view">Outlines: on</button><button class="btn" id="chks" aria-pressed="true" title="Show or hide CHECK flags (islands whose reads disagreed). Flags are still logged either way.">Checks: on</button><button class="btn" id="tray" title="Find the drape again from the live camera (clear hands and tools first)">Reset tray</button><button class="btn" id="snap" title="Count now (space)">Count now</button><button class="btn rec" id="rec">● Record</button></div>
+<div class="wrap">
+ <div class="cam" id="cam"><img id="frame" alt="Tray, wide camera"></div>
+ <div class="rail">
+  <div class="state s-count" id="state"><i></i><span id="word">Starting</span></div>
+  <div class="tot"><button class="rfr" id="rfr" title="Refresh: clear this total and recount the tray in automatic mode" aria-label="Refresh total">↻</button><div class="lab">Tray total</div><div id="total"><div class="nofinal">No total yet</div></div><div class="tools" id="tools"></div><p class="sub" id="sub">Starting up.</p><div class="prog" id="prog"></div></div>
+  <div class="ckl" id="ckl" hidden></div>
+  <div class="tiles" id="tiles"></div>
+  <div class="op" id="op" hidden></div>
+  <div class="foot" id="foot"></div>
+ </div>
+</div>
+<script>
+const $=id=>document.getElementById(id);let rec=false,last=null,nums=true,chks=true,outl=true;
+try{nums=localStorage.getItem('tv_numbers')!=='off'}catch(e){}
+try{chks=localStorage.getItem('tv_checks')!=='off'}catch(e){}
+try{outl=localStorage.getItem('tv_outlines')!=='off'}catch(e){}
+function setOutl(v){outl=v;try{localStorage.setItem('tv_outlines',v?'on':'off')}catch(e){}$('outl').textContent='Outlines: '+(v?'on':'off');$('outl').setAttribute('aria-pressed',String(v));img();}
+function setChks(v){chks=v;try{localStorage.setItem('tv_checks',v?'on':'off')}catch(e){}$('chks').textContent='Checks: '+(v?'on':'off');$('chks').setAttribute('aria-pressed',String(v));img();if(last)tick();}
+// 0.5.1 (Sean 11-07): label layering - a label that would cover another moves (down, else up) just enough to clear it; a thin leader line
+// then joins it to its island's centre. Labels are placed top to bottom, so the order is stable from one refresh to the next.
+function declutter(){const cam=$('cam');if(!cam)return;const C=cam.getBoundingClientRect();let svg=$('leaders');
+ if(!svg){svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.id='leaders';svg.setAttribute('class','leaders');cam.appendChild(svg);}svg.innerHTML='';
+ const B=[...cam.querySelectorAll('.bdg')].filter(b=>!b.hidden).map(b=>({b,cx:+b.dataset.cx,cy:+b.dataset.cy,r:b.getBoundingClientRect()})).sort((p,q)=>p.cy-q.cy||p.cx-q.cx);
+ const placed=[],G=4,hit=(r,dy,p)=>!(r.right+G<=p.left||r.left-G>=p.right||r.bottom+dy+G<=p.top||r.top+dy-G>=p.bottom);
+ for(const o of B){const r=o.r;let dy=0;
+  for(let it=0;it<20;it++){const p=placed.find(p=>hit(r,dy,p));if(!p)break;dy=p.bottom+G-r.top;}
+  if(r.bottom+dy>C.bottom){dy=0;for(let it=0;it<20;it++){const p=placed.find(p=>hit(r,dy,p));if(!p)break;dy=p.top-G-r.bottom;}}
+  if(dy){o.b.style.top=`calc(${o.cy*100}% + ${dy}px)`;const x=o.cx*C.width,y=o.cy*C.height,ns='http://www.w3.org/2000/svg';
+   const l=document.createElementNS(ns,'line');l.setAttribute('x1',x);l.setAttribute('y1',y);l.setAttribute('x2',x);l.setAttribute('y2',y+dy);svg.appendChild(l);
+   const c=document.createElementNS(ns,'circle');c.setAttribute('cx',x);c.setAttribute('cy',y);c.setAttribute('r',4);svg.appendChild(c);}
+  placed.push({left:r.left,right:r.right,top:r.top+dy,bottom:r.bottom+dy});}}
+function setBs(v){document.documentElement.style.setProperty('--bs',v);$('bsz').value=v;requestAnimationFrame(()=>{document.querySelectorAll('.bdg').forEach(b=>{b.style.top=(b.dataset.cy*100)+'%'});declutter();});try{localStorage.setItem('tv_badge_size',String(v))}catch(e){}}
+function setNums(v){nums=v;$('bszw').hidden=!v;try{localStorage.setItem('tv_numbers',v?'on':'off')}catch(e){}$('nums').textContent='Numbers: '+(v?'on':'off');$('nums').setAttribute('aria-pressed',String(v));document.querySelectorAll('.bdg').forEach(b=>b.hidden=!v);img();}
+// 0.5.1: the page labels replace the round markers drawn into the image (they peeked out under the labels)
+function img(){$('frame').src='/frame.jpg?t='+Date.now()+'&nonum=1'+(chks?'':'&nocheck=1')+(outl?'':'&nooutline=1');}setInterval(img,400);
+const nm=e=>e.tool&&e.tool!=='forceps'?e.tool.replace(/_/g,' '):(e.tool==='forceps'?'forceps':'');
+function view(s){
+ const st=s.status||'',r=s.result,d=s.display||{},moving=st.startsWith('holding'),hand=st==='hand in tray',counting=st==='counting'||st==='snapshot',prov=r&&r.provisional,hasFinal=d.total!=null;
+ if(st.includes('stopped')||st.includes('ended'))return{k:hasFinal?'ready':'check',w:hasFinal?'Ended':'Stopped',sub:hasFinal?'Source ended. Last final shown.':'The camera feed stopped. Tell the operator.'};
+ if(st==='manual hold'&&hasFinal&&!prov)return{k:'ready',w:'Ready (held)',sub:'Count now hold: movement is ignored. Press Count now again to go back to automatic.'};
+ if(hand)return{k:'check',w:'Hand in tray',sub:hasFinal?'Counting resumes when clear. Last final stays shown.':'Counting starts when the hand is out.'};
+ if(moving)return{k:'count',w:'Tray moving',sub:hasFinal?'Counting starts when the tray is still. Last final stays shown.':'Counting starts when the tray is still.'};
+ if(counting||prov||d.job_running)return{k:'count',w:'Counting…',sub:(r&&prov?`Read ${r.n_reads} of ${r.planned} done. `:'Reading the tray. ')+(d.total_prov!=null?'Faded numbers are early (latest read); they go solid after the 3rd read. A number that changes turns CHECK.':(hasFinal?'Numbers update when all 3 reads of this count are in.':'Numbers appear as each island is read.')),prog:r&&prov?[r.n_reads,r.planned]:[0,3]};
+ if(!hasFinal)return{k:'count',w:'Waiting',sub:'Place tools and take your hands out.'};
+ if(d.recheck)return{k:'check',w:'Re-checking',sub:`Final count done (3 reads). ${d.recheck.left} island${d.recheck.left>1?'s':''} read differently and ${d.recheck.left>1?'are':'is'} being read again until the same answer comes back 3 times in a row (re-read ${d.recheck.extra} of up to ${d.recheck.cap}). Its bubbles are on its tile.`,prog:[3,3],final:true};
+ const flagged=(d.islands||[]).some(e=>e.flag);
+ if(flagged)return{k:'check',w:'Check',sub:'An island read differently across its 3 frames (CHECK). Look at it, or press Count now.',final:true};
+ const res=(d.islands||[]).map((e,i)=>[e,i]).filter(([e])=>e.resolved);
+ if(res.length)return{k:'ready',w:'Ready · check resolved',sub:res.map(([e,i])=>`Island ${i+1} read differently, then agreed 3 times in a row: ${e.count}.`).join(' ')+' See the check log below.',final:true};
+ return{k:'ready',w:'Ready',sub:'Final count (3 reads agree). Tools still on the tray.',final:true};
+}
+async function tick(){
+ let s;try{s=await (await fetch('/api/state')).json();}catch(e){$('word').textContent='App not reachable';$('state').className='state s-check';return;}
+ if(!chks&&s.display&&s.display.islands)s.display.islands.forEach(e=>{e.flag=false;e.namer_check=false;e.resolved=false;e.rechecking=false});if(!chks&&s.display)s.display.recheck=null;   // 0.5.1 Checks mode off: no CHECK shown anywhere (still logged)
+ last=s;const v=view(s),d=s.display||{},I=d.islands||[];$('snap').textContent=s.manual?'Back to auto':'Count now';$('snap').classList.toggle('on',!!s.manual);$('state').className='state s-'+v.k;$('word').textContent=v.w;$('sub').textContent=v.sub;
+ if(s.version)$('ver').textContent=s.version;
+ $('total').innerHTML=(d.total_prov!=null&&(s.result||{}).provisional)?`<div class="num prv" title="Provisional: from the reads so far, final after 3 reads">≈${d.total_prov}</div>`:(d.total!=null?`<div class="num" data-final="tray">${d.total}</div>`:`<div class="nofinal">No total yet</div>`);
+ const T=d.tools||[];$('tools').innerHTML=T.map(t=>`<span class="${t.name==='forceps'?'':'oth'}">${t.n} ${t.name}</span>`).join('');
+ $('prog').innerHTML=v.prog?Array.from({length:v.prog[1]},(_,i)=>`<i class="${i<v.prog[0]?'on':''}"></i>`).join(''):'';
+ const BB=e=>`<div class="prog">${Array.from({length:e.planned||3},(_,k)=>`<i class="${k<(e.n_reads||0)?'on':''}"></i>`).join('')}</div>`;
+ $('tiles').innerHTML=I.map((e,i)=>`<div class="tile${e.flag?' chk':(e.resolved?' rsv':(e.other?' oth':''))}${e.provisional?' prv':''}"><div class="t">Island ${i+1}</div><div class="k">${e.count==null?'':(e.namer_check?'check: '+nm(e):nm(e))}</div>${e.count==null?`<div class="w" data-pending="1">Reading</div>`:`<div class="v" data-final="${e.provisional?'provisional':'island'}">${e.other&&!e.tool?'x':e.count}</div>${e.provisional?BB(e):''}`}${e.flag?`<div class="c">${e.rechecking?'RE-READING':'CHECK'} · reads ${(e.seq||e.reads||[]).join('/')}</div>${e.rechecking?`<div class="prog" title="same answer ${e.streak} time(s) in a row">${[0,1,2].map(k=>`<i class="${k<(e.streak||0)?'on':''}"></i>`).join('')}</div>`:''}`:(e.resolved?`<div class="c rsv">CHECK resolved${e.reads?' · reads '+e.reads.join('/'):''}</div>`:'')}</div>`).join('');
+ // 0.5.1 check log (Sean 11-07): every island of this tray that raised a CHECK stays listed - unresolved, being re-read, or resolved - so a concern never vanishes silently
+ const CK=I.map((e,i)=>[e,i]).filter(([e])=>e.flag||e.resolved);
+ // earlier re-checks on this same tray (kept across fresh counts) - matched to today's island numbers by position
+ const near=h=>{let b=-1,bd=.08;I.forEach((e,i)=>{const d=Math.max(Math.abs(e.cx-h.cx),Math.abs(e.cy-h.cy));if(d<bd){bd=d;b=i}});return b};
+ const HI=chks?(d.check_hist||[]).filter(x=>d.final_wall==null||x.wall<d.final_wall):[];   // only checks from BEFORE the current final (the current ones are listed above)
+ const show=CK.length||HI.length;$('ckl').hidden=!show;
+ if(show)$('ckl').innerHTML='<b>CHECKS ON THIS TRAY</b>'+CK.map(([e,i])=>`<div class="${e.resolved?'ok':''}">Island ${i+1}${nm(e)?' ('+nm(e)+')':''}: reads ${(e.seq||e.reads||[]).join(' / ')||'?'} → ${e.resolved?`resolved, shows ${e.count}`:(e.rechecking?'re-reading…':'not resolved, look at it')}</div>`).join('')
+  +(HI.length?'<div class="ok" style="margin-top:6px;font-weight:700">Earlier on this tray</div>'+HI.slice().reverse().map(h=>{const i=near(h);return `<div class="ok">${h.when} · ${i>=0?'Island '+(i+1):'an island'}: reads ${h.reads.join(' / ')} → ${h.final!=null?'resolved '+h.final:'UNRESOLVED ('+h.why.replace(/:.*/,'')+')'}</div>`}).join(''):'');
+ document.querySelectorAll('.bdg').forEach(b=>b.remove());
+ if(nums)I.forEach((e,i)=>{if(e.cx==null)return;const b=document.createElement('div');b.className='bdg'+(e.count==null?' blank':(e.flag?' chk':(e.resolved?' rsv':(e.other?' oth':''))))+(e.provisional?' prv':'');b.style.left=(e.cx*100)+'%';b.style.top=(e.cy*100)+'%';b.dataset.cx=e.cx;b.dataset.cy=e.cy;
+  b.innerHTML=`<small>ISLAND ${i+1}${e.count!=null&&e.other&&e.tool?' · '+nm(e).toUpperCase():''}${e.flag?(e.rechecking?' · RE-READING':' · CHECK'):(e.resolved?' · CHECKED':'')}</small>${e.count==null?'&nbsp;':e.count}${e.provisional?`<div class="bb">${Array.from({length:e.planned||3},(_,k)=>`<i class="${k<(e.n_reads||0)?'on':''}"></i>`).join('')}</div>`:''}`;$('cam').appendChild(b);});
+ declutter();
+ const op=s.operator;$('op').hidden=!op;if(op)$('op').innerHTML=`Operator said <b>${op.n}</b> · `+(d.total!=null?(d.total===op.n?'<span class="agree">matches</span>':`<span class="diff">machine ${d.total}, recheck</span>`):'machine still counting');
+ rec=!!s.recording;$('rec').classList.toggle('on',rec);$('rec').textContent=rec?'■ Stop recording':'● Record';
+ $('foot').textContent=(s.source||'')+' · '+(s.count_source==='hinge'?'hinge-led count':'gate count')+' · 3 reads per count · numbers = last final per island'+(s.namer&&s.namer!=='off'?' · namer '+s.namer:'');
+}
+setInterval(tick,700);setNums(nums);tick();
+$('nums').onclick=()=>setNums(!nums);$('outl').onclick=()=>setOutl(!outl);setOutl(outl);$('rfr').onclick=async()=>{const b=$('rfr');b.disabled=true;try{await fetch('/api/refresh',{method:'POST'});}catch(e){}setTimeout(()=>{b.disabled=false;},1500);tick();};$('bsz').oninput=e=>setBs(e.target.value);{let v=0.7;try{v=parseFloat(localStorage.getItem('tv_badge_size'))||0.7}catch(e){}setBs(v);}$('tray').onclick=async()=>{const b=$('tray');b.disabled=true;b.textContent='Finding tray…';try{const r=await (await fetch('/api/tray/reset',{method:'POST'})).json();b.textContent=r.ok?'Tray reset ✓':'Tray not found';$('sub').textContent=r.msg;}catch(e){b.textContent='Reset failed';}setTimeout(()=>{b.textContent='Reset tray';b.disabled=false;},4000);};$('chks').onclick=()=>setChks(!chks);setChks(chks);
+$('snap').onclick=()=>fetch('/api/snapshot',{method:'POST'});
+$('rec').onclick=()=>fetch(rec?'/api/record/stop':'/api/record/start',{method:'POST'});
+document.addEventListener('keydown',e=>{if(e.code==='Space'&&e.target.tagName!=='INPUT'){e.preventDefault();fetch('/api/snapshot',{method:'POST'});}});
+</script></body></html>

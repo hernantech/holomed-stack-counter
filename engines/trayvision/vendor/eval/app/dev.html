@@ -1,0 +1,53 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TrayVision dev</title>
+<style>
+/* Dev mode: fast count (each read as it lands, not final) beside the app count (what the operator sees), per-island reads and every crop with hinge and tip boxes. */
+:root{--bg:#101619;--card:#18232a;--ink:#e8f0f2;--mute:#95a9b1;--line:#2a3a42;--ok:#5fd3a2;--warn:#ffc46b;--hinge:#ffd400;--weak:#ff4d4d;--tip:#3ad0ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.35 -apple-system,"Helvetica Neue",Arial,sans-serif}
+.top{display:flex;gap:10px;align-items:center;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line)}.sp{flex:1}.top a{color:var(--mute)}
+button{font:inherit;background:#24343c;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 12px;cursor:pointer}button.on{background:#a3261d}
+.g{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:14px;padding:14px 16px}.cam img{width:100%;border-radius:10px;display:block}
+.k{display:grid;grid-template-columns:1fr 1fr;gap:10px}.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}.lab{color:var(--mute);font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+.big{font-size:64px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1}.fast .big{color:var(--warn)}.app .big{color:var(--ok)}.dim{opacity:.4}
+table{width:100%;border-collapse:collapse;margin-top:8px}td,th{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left;font-variant-numeric:tabular-nums}th{color:var(--mute);font-weight:600;font-size:12px}
+.crops{display:flex;flex-wrap:wrap;gap:10px;padding:0 16px 20px}.crop{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px}.crop canvas{display:block;height:340px}.crop .c{font-size:12px;color:var(--mute);margin-top:4px}
+.ev{font:12px ui-monospace,Menlo,monospace;color:var(--mute);max-height:160px;overflow:auto;white-space:pre-wrap}
+.leg span{margin-right:12px}
+</style></head><body>
+<div class="top"><b>TrayVision dev</b><span id="st" style="color:var(--mute)"></span><span class="sp"></span><span class="leg"><span style="color:var(--hinge)">■ hinge ≥0.5</span><span style="color:var(--weak)">■ hinge 0.40–0.50</span><span style="color:var(--tip)">■ tip</span></span><button id="snap">Count now</button><button id="rec">● Record</button><a href="/">operator page</a></div>
+<div class="g"><div class="cam"><img id="frame"></div>
+<div>
+ <div class="k"><div class="box fast"><div class="lab">Fast count · vote so far, not final</div><div class="big" id="fast">–</div><div id="fastsub" style="color:var(--mute)"></div></div>
+ <div class="box app"><div class="lab">App count · operator sees</div><div class="big" id="appc">–</div><div id="appsub" style="color:var(--mute)"></div></div></div>
+ <div class="box" style="margin-top:10px"><div class="lab">Islands</div><table><thead><tr><th>#</th><th>shown</th><th>hinge reads</th><th>tips</th><th>old count</th><th>seen</th></tr></thead><tbody id="isl"></tbody></table><div id="op" style="margin-top:8px"></div></div>
+ <div class="box" style="margin-top:10px"><div class="lab">Events</div><div class="ev" id="ev"></div></div>
+</div></div>
+<div class="crops" id="crops"></div>
+<script>
+const $=id=>document.getElementById(id);let rec=false,lastKey='';
+setInterval(()=>{$('frame').src='/frame.jpg?t='+Date.now()},400);
+async function tick(){
+ let s;try{s=await (await fetch('/api/state')).json()}catch(e){$('st').textContent='app not reachable';return}
+ const r=s.result;$('st').textContent=' '+(s.status||'')+' · rule '+s.size_rule;
+ const reads=r&&r.reads?r.reads:[];const lr=reads.length?reads[reads.length-1]:null;
+ const FI=(r&&r.islands||[]).filter(e=>!e.other);const vote=h=>{const c={};h.forEach(x=>c[x]=(c[x]||0)+1);const m=Math.max(...Object.values(c));const top=Object.keys(c).filter(k=>c[k]===m).map(Number);if(top.length===1)return top[0];const s=[...h].sort((a,b)=>a-b);return Math.floor((s.length%2?s[(s.length-1)/2]:(s[s.length/2-1]+s[s.length/2])/2)+.5)};
+ const fv=FI.map(e=>{const h=e.hinge_new_reads||[];return h.length?vote(h):(e.est_today??Math.round(e.count))});
+ $('fast').textContent=FI.length?fv.reduce((a,b)=>a+b,0):(lr?lr.total:'–');$('fastsub').textContent=r?`hinge vote so far per island (${fv.join(' + ')}) · read ${reads.length} of ${r.planned}`:'';
+ const fin=r&&!r.provisional;$('appc').textContent=r?r.total:'–';$('appc').className='big'+(fin?'':' dim');$('appsub').textContent=r?(fin?(r.unsure?'final, unsure island: recounting':'final'):'not final yet, operator sees Counting…'):'';
+ const I=(r&&r.islands||[]).filter(e=>!e.other);
+ $('isl').innerHTML=I.map((e,i)=>`<tr><td>${i+1}</td><td><b>${e.count_shown??Math.round(e.count)}</b>${e.unsure?' <span style="color:var(--warn)">unsure</span>':''}</td><td>${(e.hinge_new_reads||[]).join(' · ')}</td><td>${e.tips??'–'}</td><td>${e.est_today??Math.round(e.count)}</td><td>${e.n_seen??''}</td></tr>`).join('');
+ const op=s.operator;$('op').innerHTML=op?`Operator said <b>${op.n}</b> · ${fin?(op.n===r.total?'<span style="color:var(--ok)">match</span>':'<span style="color:var(--warn)">mismatch, report saved</span>'):'counting'}`:'';
+ $('ev').textContent=(s.events||[]).slice(0,14).join('\n');
+ rec=!!s.recording;$('rec').classList.toggle('on',rec);$('rec').textContent=rec?'■ Stop':'● Record';
+ let d;try{d=await (await fetch('/api/dev')).json()}catch(e){return}
+ const key=JSON.stringify(d.items.map(v=>[v.frame,v.island,v.hinge&&v.hinge.n,v.tips&&v.tips.n]));if(key===lastKey)return;lastKey=key;
+ const C=$('crops');C.innerHTML='';
+ d.items.forEach(v=>{if(!v.crop)return;const w=document.createElement('div');w.className='crop';const cv=document.createElement('canvas');w.appendChild(cv);const c=document.createElement('div');c.className='c';c.textContent=`read ${v.read} · island ${v.island+1} · hinge ${v.hinge?v.hinge.n:'–'} · tips ${v.tips?v.tips.n:'–'}`;w.appendChild(c);C.appendChild(w);
+  const im=new Image();im.onload=()=>{cv.width=im.width;cv.height=im.height;const x=cv.getContext('2d');x.drawImage(im,0,0);x.lineWidth=2;x.font='11px sans-serif';
+   (v.tips&&v.tips.boxes||[]).forEach(b=>{x.strokeStyle='#3ad0ff';x.strokeRect(b[0],b[1],b[2]-b[0],b[3]-b[1])});
+   (v.hinge&&v.hinge.boxes||[]).forEach(b=>{const col=b[4]<.5?'#ff4d4d':'#ffd400';x.strokeStyle=col;x.fillStyle=col;x.strokeRect(b[0],b[1],b[2]-b[0],b[3]-b[1]);x.fillText(b[4].toFixed(2),b[0],Math.max(10,b[1]-3))});};im.src='/crop/'+v.crop});
+}
+setInterval(tick,900);tick();
+$('snap').onclick=()=>fetch('/api/snapshot',{method:'POST'});
+$('rec').onclick=()=>fetch(rec?'/api/record/stop':'/api/record/start',{method:'POST'});
+document.addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();fetch('/api/snapshot',{method:'POST'})}});
+</script></body></html>
