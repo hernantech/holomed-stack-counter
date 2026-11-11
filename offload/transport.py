@@ -232,6 +232,7 @@ class WorkerServer:
         try:
             raw.settimeout(5.)
             sock = self.context.wrap_socket(raw, server_side=True)
+            sock = P.serialize_tls(sock)  # reader here + worker-writer thread on one SSL socket
             sock.settimeout(8.)
             kind, hello = P.recv_message(sock)
             if kind != 'json' or hello.get('type') != 'hello' or type(hello.get('v')) is not int or hello['v'] != 1:

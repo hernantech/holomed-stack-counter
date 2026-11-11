@@ -1,0 +1,52 @@
+# The TrayVision box: engine-only offload.worker + Sean's engine in one container (designs/engine_contract_spec.md 0.1, 2.9).
+# It dials the edge's worker port like the cloud worker; it listens on nothing reachable from outside
+# (the engine binds container loopback). Thor with the portal on the same machine: network_mode host (below).
+# Edge on another machine: delete network_mode and keep the default bridge network; publish no ports.
+#   HOLOMED_EDGE=127.0.0.1:8771 HOLOMED_FINGERPRINT=<sha256> HOLOMED_TOKEN_PATH=/abs/worker_token docker compose up -d
+name: tvbox-worker
+services:
+  box:
+    image: ${HOLOMED_BOX_IMAGE:-holomed-box:v1}
+    container_name: ${HOLOMED_BOX_NAME:-tvbox-box}   # a test box next to a live one: another name, project and TV_ENGINE_PORT
+    runtime: nvidia                # Thor: CSV-mode NVIDIA runtime injects libcuda, device nodes and the NV GStreamer plugins
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "1000:1000"              # holomedx: files on the mounts stay theirs
+    group_add: ["44", "993"]       # host video + render groups (/dev/nvmap, /dev/dri/*)
+    cpus: "11"                     # ~80 % of the 14 cores; Sean's live app shares this box
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=1g,mode=1777
+      - /run/holomed:rw,nosuid,nodev,size=1m,mode=0700,uid=1000,gid=1000
+      - /home/holomedx/.cache:rw,nosuid,nodev,size=256m,uid=1000,gid=1000
+    environment:
+      HOLOMED_EDGE: ${HOLOMED_EDGE:?Set edge HOST:PORT (the portal worker listener)}
+      HOLOMED_FINGERPRINT: ${HOLOMED_FINGERPRINT:?Set trusted edge certificate SHA256}
+      HOLOMED_TOKEN_FILE: /run/secrets/worker_token
+      HOLOMED_WORKER_ID: ${HOLOMED_WORKER_ID:-tv-box}
+      HOLOMED_THREADS: ${HOLOMED_THREADS:-4}
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+      # Host network on the Thor: 8781 = native tv-engine, 8782 = box-builder's tvbox-engine test container.
+      # The entrypoint points HOLOMED_ENGINES at this port.
+      TV_ENGINE_PORT: ${TV_ENGINE_PORT:-8783}
+      MPLCONFIGDIR: /tmp/matplotlib
+      YOLO_CONFIG_DIR: /tmp/Ultralytics   # read-only root: Ultralytics would warn and fall back
+    volumes:
+      - type: bind
+        source: ${HOLOMED_TOKEN_PATH:?Set absolute mode-0600 worker token path}
+        target: /run/secrets/worker_token
+        read_only: true
+        bind: {create_host_path: false}
+      - ${HOME}/holomed/models/sean:/models/sean:ro
+      - ${HOME}/holomed/deployment/colsr/weights:/models/colsr/weights:ro
+      - ${HOME}/holomed/deployment/colsr/CoLSR/checkpoints:/models/colsr/CoLSR/checkpoints:ro
+      - ${HOME}/holomed/testdata:/models/testdata:ro
+      - ${HOLOMED_BOX_STATE:-${HOME}/holomed/state/tvbox-box}:/state   # must exist, owned by uid 1000
+    # healthcheck: baked in the image (entrypoint.py preflight --health = worker heartbeat)
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
