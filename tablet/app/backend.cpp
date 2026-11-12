@@ -13,6 +13,7 @@
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QJsonArray>
+#include <QInputMethod>
 #include <QKeyEvent>
 #include <QQmlPropertyMap>
 #include <QQuickItem>
@@ -70,6 +71,7 @@ Backend::Backend(QObject *parent)
       m_counterOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_deviceOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_banners(new RowsModel({"text", "tint", "bg"}, this)),
+      m_actionChoices(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_statsTimer(new QTimer(this))
 {
     // defaults for every ui key the QML binds to
@@ -161,6 +163,7 @@ Backend::Backend(QObject *parent)
     m_autoGlance = m_settings.value(QStringLiteral("ui/autoGlance"), true).toBool();
     m_lastInputMs = QDateTime::currentMSecsSinceEpoch();
     refreshServers();
+    closeActionSheet();
     applyDisplay();
 }
 
@@ -173,6 +176,7 @@ Backend::~Backend()
 }
 
 QObject *Backend::ui() const { return m_ui; }
+QObject *Backend::actionChoices() const { return m_actionChoices; }
 QObject *Backend::bannersModel() const { return m_banners; }
 QObject *Backend::stacksModel() const { return m_stacks; }
 QObject *Backend::linkRows() const { return m_linkRows; }
@@ -364,6 +368,15 @@ void Backend::bind(QObject *root)
             applyDisplay();
         });
     }
+    for (int i = 0; i < 6; ++i) {
+        const QString name = QStringLiteral("actBtn%1").arg(i);
+        on(name.toLatin1().constData(), SIGNAL(clicked()), [this, i] { pressAction(false, i); });
+    }
+    on("actionSend", SIGNAL(clicked()), [this] { submitAction(); });
+    on("actionCancel", SIGNAL(clicked()), [this] { closeActionSheet(); });
+    on("actionField", SIGNAL(accepted()), [this] { submitAction(); });
+    if (QObject *o = m_controls.value(QStringLiteral("actionChoice")))
+        QObject::connect(o, SIGNAL(activated(int)), new IntRelay([this](int i) { m_actionChoice = i; }, this), SLOT(fire(int)));
     on("btnConnect", SIGNAL(clicked()), [this] {
         if (m_wantConnected)
             disconnectServer();
@@ -593,6 +606,8 @@ void Backend::onMessage(const QJsonObject &m)
     } else if (t == QLatin1String("reply")) {
         if (!m.value(QStringLiteral("ok")).toBool())
             toast(m.value(QStringLiteral("error")).toString(), vm::BAD);
+        else if (m.value(QStringLiteral("message")).isString())
+            toast(m.value(QStringLiteral("message")).toString(), vm::ACCENT);
         else if (m.value(QStringLiteral("pending")).toBool())
             toast(QStringLiteral("Request accepted; applying on the server…"), vm::WARN);
         else if (m.contains(QStringLiteral("snapshot")))
@@ -997,6 +1012,114 @@ void Backend::applyDisplay()
             o->setProperty("checked", on);
     }
     m_overlay->setHiddenLayers(hidden);
+    for (int i = 0; i < 6; ++i) {
+        const bool visible = m_display.present && i < m_display.actions.size();
+        const disp::Action a = visible ? m_display.actions[i] : disp::Action{};
+        setUi(QStringLiteral("act%1Visible").arg(i), visible);
+        setUi(QStringLiteral("act%1Label").arg(i), visible ? a.label : QString());
+        setUi(QStringLiteral("act%1Enabled").arg(i), visible && a.enabled);
+    }
+    if (!m_actionId.isEmpty()) {
+        const auto &actions = m_actionGlobal ? m_globalDisplay.actions : m_display.actions;
+        const bool exists = std::any_of(actions.cbegin(), actions.cend(), [this](const disp::Action &a) { return a.id == m_actionId && a.enabled; });
+        if (!exists || (!m_actionGlobal && (m_actionFeed != m_labelsRec.value(QStringLiteral("feed_id")) || m_actionModel != m_displayModel)))
+            closeActionSheet();
+    }
+}
+
+void Backend::pressAction(bool global, int i)
+{
+    const auto &actions = global ? m_globalDisplay.actions : m_display.actions;
+    if (i < 0 || i >= actions.size() || !actions[i].enabled) return;
+    const auto &a = actions[i];
+    closeActionSheet();
+    if (a.confirm.isEmpty() && a.input.kind.isEmpty()) {
+        sendAction(a, global, {});
+        return;
+    }
+    m_actionId = a.id;
+    m_actionGlobal = global;
+    m_actionFeed = m_labelsRec.value(QStringLiteral("feed_id"));
+    m_actionModel = m_displayModel;
+    const bool number = a.input.kind == QLatin1String("number"), textInput = a.input.kind == QLatin1String("text");
+    setUi(QStringLiteral("actionSheetTitle"), a.label);
+    setUi(QStringLiteral("actionSheetText"), a.confirm);
+    setUi(QStringLiteral("actionFieldVisible"), number || textInput);
+    setUi(QStringLiteral("actionFieldHint"), a.input.label);
+    // TextInput counts UTF-16 units; submission enforces the protocol's code-point limit.
+    setUi(QStringLiteral("actionFieldMax"), textInput ? 2 * a.input.maxLen : 320);
+    setUi(QStringLiteral("actionChoiceVisible"), a.input.kind == QLatin1String("choice"));
+    if (QObject *o = m_controls.value(QStringLiteral("actionField"))) {
+        o->setProperty("text", number && a.input.hasValue ? QString::number(a.input.value, 'g', 15) : QString());
+        o->setProperty("inputMethodHints", int(number ? Qt::ImhFormattedNumbersOnly : Qt::ImhNone));
+    }
+    QList<QVariantMap> choices;
+    for (const auto &label : a.input.choiceLabels)
+        choices.append({{QStringLiteral("optLabel"), label}, {QStringLiteral("optOk"), true},
+                        {QStringLiteral("optTint"), QString::fromLatin1(vm::TEXT)}, {QStringLiteral("optNote"), QString()},
+                        {QStringLiteral("optNoteVisible"), false}, {QStringLiteral("optActive"), false}});
+    m_actionChoices->setRows(choices);
+    if (QObject *o = m_controls.value(QStringLiteral("actionChoice"))) o->setProperty("currentIndex", -1);
+    setUi(QStringLiteral("actionSheetVisible"), true);
+}
+
+void Backend::submitAction()
+{
+    if (m_actionId.isEmpty()) return;
+    const auto &actions = m_actionGlobal ? m_globalDisplay.actions : m_display.actions;
+    const auto found = std::find_if(actions.cbegin(), actions.cend(), [this](const disp::Action &a) { return a.id == m_actionId && a.enabled; });
+    if (found == actions.cend()) { closeActionSheet(); return; }
+    const auto a = *found;
+    QVariant value;
+    if (a.input.kind == QLatin1String("number")) {
+        const auto n = dispcore::checkNumber(a.input.number, text("actionField").toStdString());
+        if (!n.ok) { toast(QString::fromStdString(n.error), vm::WARN); return; }
+        // Avoid undefined conversion for valid integral doubles outside qint64's range.
+        if (a.input.number.integer && n.value >= -9223372036854775808.0 && n.value < 9223372036854775808.0)
+            value = QVariant::fromValue(qint64(n.value));
+        else value = n.value;
+    } else if (a.input.kind == QLatin1String("text")) {
+        const QString typed = text("actionField").trimmed();
+        if (typed.isEmpty()) { toast(QStringLiteral("Enter some text"), vm::WARN); return; }
+        if (typed.toUcs4().size() > a.input.maxLen) {
+            toast(QStringLiteral("Enter at most %1 characters").arg(a.input.maxLen), vm::WARN); return;
+        }
+        value = typed;
+    } else if (a.input.kind == QLatin1String("choice")) {
+        if (m_actionChoice < 0 || m_actionChoice >= a.input.choiceValues.size()) {
+            toast(QStringLiteral("Choose an option"), vm::WARN); return;
+        }
+        value = a.input.choiceValues[m_actionChoice];
+    }
+    sendAction(a, m_actionGlobal, value);
+    closeActionSheet();
+}
+
+void Backend::sendAction(const disp::Action &a, bool global, const QVariant &value)
+{
+    const QJsonValue feed = global ? QJsonValue(QJsonValue::Null) : m_labelsRec.value(QStringLiteral("feed_id"));
+    command(QStringLiteral("action"), disp::actionArgs(a, feed, value));
+}
+
+void Backend::closeActionSheet()
+{
+    m_actionId.clear();
+    m_actionChoice = -1;
+    m_actionChoices->setRows({});
+    setUi(QStringLiteral("actionSheetVisible"), false);
+    setUi(QStringLiteral("actionSheetTitle"), QString());
+    setUi(QStringLiteral("actionSheetText"), QString());
+    setUi(QStringLiteral("actionFieldVisible"), false);
+    setUi(QStringLiteral("actionFieldHint"), QString());
+    setUi(QStringLiteral("actionFieldMax"), 120);
+    setUi(QStringLiteral("actionChoiceVisible"), false);
+    if (QObject *o = m_controls.value(QStringLiteral("actionField"))) {
+        if (o->property("activeFocus").toBool()) {
+            o->setProperty("focus", false);
+            QGuiApplication::inputMethod()->hide();
+        }
+        o->setProperty("text", QString());
+    }
 }
 
 void Backend::setGlance(bool on)

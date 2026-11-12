@@ -159,6 +159,14 @@ Display parse(const QJsonValue &display, bool stateScope)
     }
     return d;
 }
+QVariantMap actionArgs(const Action &a, const QJsonValue &feed, const QVariant &value)
+{
+    QVariantMap args{{QStringLiteral("id"), a.id}};
+    if (!feed.isUndefined())
+        args.insert(QStringLiteral("feed"), feed.isNull() ? QVariant::fromValue(nullptr) : feed.toVariant());
+    if (value.isValid() && !a.input.kind.isEmpty()) args.insert(QStringLiteral("value"), value);
+    return args;
+}
 QList<QVariantMap> panelRows(const Display &d, const QString &tier)
 {
     QList<QVariantMap> out;

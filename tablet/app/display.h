@@ -19,6 +19,7 @@ struct Action { QString id, label, confirm; bool enabled = true; Input input; };
 struct Display { bool present = false; Headline headline; QList<Shape> shapes; QList<Row> rows; QList<Banner> banners;
                  QList<Layer> layers; QList<Action> actions; };
 Display parse(const QJsonValue &display, bool stateScope);
+QVariantMap actionArgs(const Action &a, const QJsonValue &feed, const QVariant &value);
 QColor color(const QString &name);
 QList<QVariantMap> panelRows(const Display &d, const QString &tier);
 QList<QVariantMap> bannerRows(const Display &global, const Display &feed);

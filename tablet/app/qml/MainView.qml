@@ -251,6 +251,30 @@ Item {
                                     }
                                 }
                             }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Btn { objectName: "actBtn0"; visible: backend.ui.act0Visible; text: backend.ui.act0Label; enabled: backend.ui.act0Enabled }
+                                Btn { objectName: "actBtn1"; visible: backend.ui.act1Visible; text: backend.ui.act1Label; enabled: backend.ui.act1Enabled }
+                                Btn { objectName: "actBtn2"; visible: backend.ui.act2Visible; text: backend.ui.act2Label; enabled: backend.ui.act2Enabled }
+                                Btn { objectName: "actBtn3"; visible: backend.ui.act3Visible; text: backend.ui.act3Label; enabled: backend.ui.act3Enabled }
+                                Btn { objectName: "actBtn4"; visible: backend.ui.act4Visible; text: backend.ui.act4Label; enabled: backend.ui.act4Enabled }
+                                Btn { objectName: "actBtn5"; visible: backend.ui.act5Visible; text: backend.ui.act5Label; enabled: backend.ui.act5Enabled }
+                            }
+                            ColumnLayout {
+                                visible: backend.ui.actionSheetVisible
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Heading { text: backend.ui.actionSheetTitle }
+                                Text { text: backend.ui.actionSheetText; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Field { objectName: "actionField"; visible: backend.ui.actionFieldVisible; placeholderText: backend.ui.actionFieldHint; maximumLength: backend.ui.actionFieldMax; Layout.fillWidth: true }
+                                Select { objectName: "actionChoice"; visible: backend.ui.actionChoiceVisible; model: backend.actionChoices; Layout.fillWidth: true }
+                                RowLayout {
+                                    spacing: 8
+                                    Btn { objectName: "actionSend"; text: "Send" }
+                                    Btn { objectName: "actionCancel"; text: "Cancel" }
+                                }
+                            }
                             Divider {}
                             Text { text: backend.ui.updateText; color: backend.ui.updateTint; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
                         }

@@ -80,3 +80,28 @@ class OverlayTests(Sources):
         self.assertIn('setUi(QStringLiteral("dispLayersVisible"), ', apply)
         for part in ('Visible', 'Title', 'Note'): self.assertIn(f'QStringLiteral("dispLayer%1{part}")', apply)
         for key in LAYER_KEYS: self.assertIn('backend.ui.' + key, self.qml, key)
+
+ACTION_KEYS = [f'act{i}{part}' for i in range(6) for part in ('Visible', 'Label', 'Enabled')] + \
+              ['actionSheetVisible', 'actionSheetTitle', 'actionSheetText', 'actionFieldVisible', 'actionFieldHint', 'actionFieldMax', 'actionChoiceVisible']
+
+class ActionTests(Sources):
+    def test_buttons_and_sheet_are_declared_and_bound(self):
+        for i in range(6): self.assertIn(f'objectName: "actBtn{i}"', self.qml)
+        self.assertIn('QStringLiteral("actBtn%1")', self.backend_cpp)
+        for name in ('actionField', 'actionChoice', 'actionSend', 'actionCancel'):
+            self.assertIn(f'objectName: "{name}"', self.qml); self.assertIn(f'"{name}"', self.backend_cpp)
+        self.assertIn('model: backend.actionChoices', self.qml)
+        for key in ACTION_KEYS: self.assertIn('backend.ui.' + key, self.qml, key)
+        self.assertNotRegex(self.qml, r'on[A-Z]\w*\s*:|\bfunction\s+|=>')
+    def test_command_shape(self):
+        args = body(self.display_cpp, 'QVariantMap actionArgs(')
+        for key in ('id', 'feed', 'value'): self.assertIn(f'QStringLiteral("{key}")', args)
+        send = body(self.backend_cpp, 'void Backend::sendAction(')
+        self.assertIn('command(QStringLiteral("action"), disp::actionArgs(', send)
+        self.assertIn('dispcore::checkNumber(', self.backend_cpp)
+    def test_reply_message_is_toasted(self):
+        self.assertIn('m.value(QStringLiteral("message")).toString()', body(self.backend_cpp, 'void Backend::onMessage'))
+    def test_buttons_and_sheet_reset_with_the_display(self):
+        apply = body(self.backend_cpp, 'void Backend::applyDisplay()')
+        for part in ('Visible', 'Label', 'Enabled'): self.assertIn(f'QStringLiteral("act%1{part}")', apply)
+        self.assertIn('closeActionSheet();', apply)

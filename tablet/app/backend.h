@@ -31,6 +31,7 @@ class VideoItem;
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QObject *ui READ ui CONSTANT)
+    Q_PROPERTY(QObject *actionChoices READ actionChoices CONSTANT)
     Q_PROPERTY(QObject *bannersModel READ bannersModel CONSTANT)
     Q_PROPERTY(QObject *stacksModel READ stacksModel CONSTANT)
     Q_PROPERTY(QObject *linkRows READ linkRows CONSTANT)
@@ -52,6 +53,7 @@ public:
     ~Backend() override;
 
     QObject *ui() const;
+    QObject *actionChoices() const;
     QObject *bannersModel() const;
     QObject *stacksModel() const;
     QObject *linkRows() const;
@@ -101,6 +103,10 @@ private:
     void command(const QString &op, const QVariantMap &args = {});
     void onLabels(const QJsonObject &m);
     void applyDisplay();
+    void pressAction(bool global, int i);
+    void sendAction(const disp::Action &a, bool global, const QVariant &value);
+    void closeActionSheet();
+    void submitAction();
     void refreshCounts(const QList<int> &pulse = {});
     QString tierNow() const;
     void videoOn(bool on);
@@ -141,6 +147,11 @@ private:
     QString m_displayModel;
     QHash<QString, bool> m_layerOverride;
     RowsModel *m_banners;
+    RowsModel *m_actionChoices;
+    QString m_actionId, m_actionModel;
+    QJsonValue m_actionFeed;
+    bool m_actionGlobal = false;
+    int m_actionChoice = -1;
     QJsonObject m_labelsRec;
     QDateTime m_labelsAt;
     QHash<int, QString> m_names;
