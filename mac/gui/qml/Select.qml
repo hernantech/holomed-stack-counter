@@ -67,15 +67,40 @@ ComboBox {
         }
     }
 
+    // The list is capped to the room the window really has, so a long one scrolls (a ListView as tall as its rows has nothing to
+    // flick, and the rows below the window edge could not be reached). Short lists keep their natural height.
     popup: Popup {
-        y: cb.height + 4
+        id: pop
+        property real roomBelow: 0          // px free under / over the control, less a margin; measured as the popup opens (fit())
+        property real roomAbove: 0
+        property bool openUp: false
+        readonly property real gapY: 4      // between the control and the popup
+        readonly property real windowGap: 24    // kept clear of the window edge
+        readonly property real rowMin: 30       // no row is shorter: the list opens upward only if even this many rows do not fit below
+
+        function fit() {
+            const top = cb.mapToItem(null, 0, 0).y             // the control's top in the window, wherever its panel is scrolled to
+            roomBelow = Math.max(0, cb.Window.height - top - cb.height - gapY - windowGap)
+            roomAbove = Math.max(0, top - gapY - windowGap)
+            openUp = cb.count * rowMin + topPadding + bottomPadding > roomBelow && roomAbove > roomBelow
+        }
+
+        onAboutToShow: fit()
+
+        y: openUp ? -height - gapY : cb.height + gapY
         width: cb.width
+        height: Math.min(contentItem.implicitHeight + topPadding + bottomPadding, openUp ? roomAbove : roomBelow)
         padding: 4
+        topMargin: 8                        // backstop: Popup slides itself back inside the window if the room changed while it was open
+        bottomMargin: 8
         contentItem: ListView {
             clip: true
+            interactive: true
+            boundsBehavior: Flickable.StopAtBounds
             implicitHeight: contentHeight
             model: cb.delegateModel
-            currentIndex: cb.highlightedIndex
+            currentIndex: cb.highlightedIndex      // on opening this is the picked row: the list scrolls it into view by itself
+            ScrollIndicator.vertical: ScrollIndicator { }
         }
         background: Rectangle { radius: 10; color: Theme.surface; border.color: Theme.line }
     }
