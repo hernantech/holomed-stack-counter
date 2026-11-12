@@ -67,3 +67,11 @@ With the counter on, the worker (`offload/engine_vote.py`) then runs Sean's coun
 3. Check it against the contract before pointing a feed at it: `HOLOMED_ENGINES=name=http://127.0.0.1:<port> python tools/engine_probe.py --frame some_1080p.png` prints the catalog, health, one validated record and the per-island counts.
 4. Replay a clip the way the worker paces it: `tools/engine_probe.py --video clip.mp4 [--vote]`.
 5. Tests: `python -m pytest -q tests/test_engine_bridge.py tests/test_engine_tracker.py tests/test_engine_vote.py tests/test_box_entrypoint.py` (no GPU).
+
+### Case identity
+
+Every inference request carries `X-Case-ID`, an opaque per-feed case identifier
+that engines may ignore. A new value means a new box or case. The worker keeps
+it across configure calls, sessions and link drops, replacing it on "New box"
+or after 30 minutes without calls (`HOLOMED_CASE_IDLE_S`, default 1800 seconds).
+The identity is in worker process memory; a worker restart starts a new case.

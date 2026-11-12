@@ -16,6 +16,8 @@ import math
 import os
 import re
 import time
+import threading
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -37,6 +39,34 @@ MAX_RESPONSE = 16 * 1024 * 1024
 MAX_INSTANCES, MAX_POLYS, MAX_POINTS = 2000, 256, 4096
 SOFT_RECORD, HARD_RECORD = 1024 * 1024, int(3.5 * 1024 * 1024)  # worker JSON limit is 4 MB
 CATALOG_TTL, META_TIMEOUT, DEFAULT_TIMEOUT = 15., 2., 60.
+
+
+class CaseRegistry:
+    """Process-wide feed identity, independent of engine/link sessions."""
+    def __init__(self, idle_s=1800.0, clock=time.monotonic):
+        if not math.isfinite(idle_s) or idle_s <= 0:
+            raise ValueError('HOLOMED_CASE_IDLE_S must be positive and finite')
+        self.idle_s, self.clock = idle_s, clock
+        self.cases = {}
+        self.lock = threading.Lock()
+
+    def current(self, feed):
+        with self.lock:
+            now = self.clock()
+            case, last = self.cases.get(feed, (None, now))
+            if case is None or now - last > self.idle_s:
+                case = uuid.uuid4().hex
+            self.cases[feed] = (case, now)
+            return case
+
+    def new(self, feed):
+        with self.lock:
+            case = uuid.uuid4().hex
+            self.cases[feed] = (case, self.clock())
+            return case
+
+
+CASES = CaseRegistry(float(os.environ.get('HOLOMED_CASE_IDLE_S', '1800')))
 
 
 class RetryableEngineError(RetryableCampaignError):
@@ -354,13 +384,14 @@ class EngineClient:
     def health(self):
         return validate_health(self._request('/health'))
 
-    def infer_raw(self, model, frame, identity):
+    def infer_raw(self, model, frame, identity, case_id=None):
         """POST one HxWx3 uint8 BGR frame; `model` is a catalog row (classes, counting)."""
         import numpy as np
         height, width = frame.shape[:2]
         raw = self._request('/infer', np.ascontiguousarray(frame).tobytes(),
                             {'Content-Type': 'application/octet-stream', 'X-Model-ID': model['model_id'],
-                             'X-Frame-Identity': identity, 'X-Frame-Width': str(width), 'X-Frame-Height': str(height)},
+                             'X-Frame-Identity': identity, 'X-Frame-Width': str(width), 'X-Frame-Height': str(height),
+                             **({'X-Case-ID': case_id} if case_id is not None else {})},
                             timeout=self.timeout)
         return validate_response(raw, model, model['model_id'], identity, width, height)
 
@@ -578,7 +609,8 @@ class EngineRegistry:
             raise RuntimeError(row['reason'] or 'engine model disabled')
         send, sent_w, sent_h = fit_frame(frame, row['accepts'])
         identity = frame_identity(meta)
-        raw = client.infer_raw(row, send, identity)
+        case_id = CASES.current(meta['stream_id'])
+        raw = client.infer_raw(row, send, identity, case_id=case_id)
         echo = raw.get('engine')
         swapped = isinstance(echo, dict) and echo.get('version', row['engine_version']) != row['engine_version']
         if swapped:  # another engine build answered: refresh the catalog on the next look
@@ -593,7 +625,7 @@ class EngineRegistry:
                              centre=None if centre is None else [round(centre[0] * sx, 2), round(centre[1] * sy, 2)],
                              area=None if area is None else area * sx * sy))
         return dict(full_id=full_id, name=name, model_id=mid, row=row, identity=identity, sent_wh=[sent_w, sent_h],
-                    raw=raw, instances=inst, elapsed_ms=(time.monotonic() - started) * 1000, engine_swapped=swapped)
+                    raw=raw, case_id=case_id, instances=inst, elapsed_ms=(time.monotonic() - started) * 1000, engine_swapped=swapped)
 
     def blank_read(self, full_id):
         """A read-shaped context with no instances (for records before the first read), or None if the row is unknown."""
@@ -656,6 +688,8 @@ class EngineRegistry:
             rate_hz=1000 / max(elapsed, 1e-6),
             engine=dict(name=name, version=row['engine_version'], model_id=read['model_id'], frame_identity=read['identity'],
                         metadata=raw['metadata'], sent_wh=read['sent_wh']))
+        if read.get('case_id') is not None:
+            record['engine']['case_id'] = read['case_id']
         if 'alerts' in raw:
             record['alerts'] = copy.deepcopy(raw['alerts'])
         if vote is not None:
