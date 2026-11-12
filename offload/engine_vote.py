@@ -210,6 +210,7 @@ class Recheck:
                 island['null_reads'] = island.get('null_reads', 0) + 1
                 continue
             v = x['value'] if x['fixed'] else max(floor, x['value'])
+            island['engine_flags'] = dict(island.get('engine_flags', {}), **engine_flags([x]))  # a later read cannot erase a held one
             island['reads'] = island['reads'] + [v]
             if settled(island['reads'], equal) is not None:
                 island.update(count=v, check='resolved')

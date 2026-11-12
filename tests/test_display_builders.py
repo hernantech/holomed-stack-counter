@@ -177,3 +177,17 @@ class ReviewRegressionTests(unittest.TestCase):
         records = [session.step(SessionTests.still, frame_meta(k)) for k in range(24)]
         final = [r for r in records if r and r.get('count', {}).get('kind') == 'vote'][-1]
         self.assertEqual([r['state'] for r in D.build(final)['rows']], ['held', 'settling'])
+
+    def test_recheck_cannot_erase_a_held_read(self):
+        engine = FakeEngine(CHECK)
+        real = engine.read
+        def read(frame, meta):
+            result = real(frame, meta)
+            if engine.calls == 4:
+                result['instances'][2]['count']['held'] = True
+            return result
+        engine.read = read
+        session = engine.session()
+        records = [session.step(SessionTests.still, frame_meta(k)) for k in range(40)]
+        final = [r for r in records if r and r.get('count', {}).get('kind') == 'vote'][-1]
+        self.assertEqual(D.build(final)['rows'][2]['state'], 'held')
