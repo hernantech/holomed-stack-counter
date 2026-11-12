@@ -1,0 +1,85 @@
+import copy
+import json
+import math
+import unittest
+from unittest.mock import patch
+from offload import display as D, protocol as P
+from test_engine_bridge import EngineTestCase, wire, make_engine, engine_stream, MID, meta, FAKE_MODELZOO
+
+
+def needle_record(shown=34, held=False, provisional=False, cells=(), alerts=(), case_id='c1'):
+    roi = [600, 300, 1300, 800]
+    stack = dict(track=1, name='needle_box', shown=shown, roi=roi, polys=[], held=held, provisional=provisional)
+    instances = [dict(track=1, name='needle_box', xyxy=roi, polys=[], class_id=0)]
+    for k, (name, number) in enumerate(cells):
+        instances.append(dict(track=k+2, name=name, source_instance_id=number, xyxy=[700+k*200, 490, 720+k*200, 510], polys=[], class_id=k+1))
+    return dict(engine=dict(name='needlebox', case_id=case_id), counter=True, stacks=[stack], instances=instances, alerts=list(alerts))
+
+
+def dense_record(stacks=60, points=1024):
+    poly = [[round(900 + 200*math.cos(k*2*math.pi/points), 1), round(500 + 200*math.sin(k*2*math.pi/points), 1)] for k in range(points)]
+    return dict(engine=dict(name='reference'), counter=True, mask_model=MID, uid=1, counter_heads='engine_reference', n_inst=stacks,
+                classes={'forceps_stack': stacks}, t_ms={}, instances=[],
+                stacks=[dict(track=i, shown=4, name='forceps_stack', polys=[copy.deepcopy(poly)], roi=[600,300,1300,800]) for i in range(stacks)])
+
+from test_engine_vote import FakeEngine, SessionTests, frame_meta
+
+def vote_records(script, frames=40):
+    session, out = FakeEngine(script).session(), []
+    for k in range(frames):
+        record = session.step(SessionTests.still, frame_meta(k))
+        if record is not None: out.append(record)
+    return out
+def reads(records): return [r for r in records if not r['engine']['vote']['heartbeat']]
+def tray(record):
+    r = copy.deepcopy(record); r['engine']['name'] = 'trayvision'; d = D.build(r); P.validate_display(d); return d
+CHECK = [[4, 8, 9, 8], [4, 8, 10, 8]] + [[4, 8, 9, 8]] * 3
+
+class TrayTests(unittest.TestCase):
+    def test_final_with_a_check_island_is_never_settled(self):
+        d = tray(reads(vote_records(CHECK))[2])
+        self.assertEqual(d['headline'], dict(label='Tray total', value='29', state='check', note='Re-reading islands that disagreed'))
+        self.assertEqual([(r['title'], r['value'], r['state']) for r in d['rows']],
+                         [('Forceps stack', '4', 'ok'), ('Forceps stack', '8', 'ok'), ('Forceps stack', '9', 'check'), ('Forceps stack', '8', 'ok')])
+        self.assertEqual(d['rows'][2]['note'], 'Check: reads 9, 10, 9')
+        self.assertEqual([(s['label'], s['label_state']) for s in d['shapes']], [('4', 'ok'), ('8', 'ok'), ('9', 'check'), ('8', 'ok')])
+        self.assertEqual(tray(reads(vote_records(CHECK))[-1])['headline'], dict(label='Tray total', value='29', state='ok'))
+    def test_missing_read_is_unknown_never_one(self):
+        final = [r for r in vote_records([[4, 'null']] * 3, 16) if r.get('count', {}).get('kind') == 'vote'][0]
+        d = tray(final)
+        self.assertEqual((d['headline']['value'], d['headline']['state']), ('–', 'unknown'))
+        self.assertEqual([d['rows'][1][k] for k in ('value', 'state', 'note')], ['–', 'unknown', 'Could not be read'])
+        self.assertNotIn('1', [r['value'] for r in d['rows']] + [s.get('label') for s in d['shapes']])
+    def test_provisional_reads_are_settling(self):
+        d = tray(reads(vote_records([[4, 8, 9, 8]] * 3))[0])
+        self.assertEqual(d['headline'], dict(label='Tray total', value='29', state='settling', note='Read 1 of 3'))
+        self.assertEqual({r['state'] for r in d['rows']}, {'settling'})
+    def test_moving_scene_has_a_blank_headline(self):
+        d = tray(vote_records([[4, 8]] * 3, 1)[0])
+        self.assertEqual(d['headline'], dict(label='Tray total', value='–', state='settling', note='Waiting for a still scene'))
+        self.assertEqual(d.get('rows', []), [])
+    def test_no_range_note_for_counts_outside_5_to_13(self):
+        self.assertNotIn('range', json.dumps(tray(reads(vote_records(CHECK))[-1])).lower())
+
+
+class NeedleTests(unittest.TestCase):
+    def test_held_count_removed_and_to_check_cells(self):
+        alerts = [dict(level='alert', text='Needle removed from cell 7'), dict(level='warn', text='Detector and cross-check disagree on 1 cell')]
+        d = D.build(needle_record(held=True, cells=[('needle', 3), ('needle_removed', 7), ('check', 12)], alerts=alerts))
+        P.validate_display(d)
+        self.assertEqual(d['headline'], dict(label='Needles', value='34', state='held', note='Held: box not seen, last count shown'))
+        box = d['shapes'][0]
+        self.assertEqual([box[k] for k in ('kind', 'dash', 'label', 'label_state', 'layer')], ['box', True, '34', 'held', 'box'])
+        self.assertEqual([(s['kind'], s['color'], s.get('label'), s['layer']) for s in d['shapes'][1:]],
+                         [('point', 'ok', None, 'cells'), ('point', 'alert', '7', 'flags'), ('point', 'check', '12', 'flags')])
+        self.assertEqual([(r['id'], r['value'], r['state']) for r in d['rows']], [('needles', '34', 'held'), ('removed', '1', 'alert'), ('check', '1', 'check')])
+        self.assertEqual([(b['level'], b['text'], b.get('notify', False)) for b in d['banners']],
+                         [('alert', alerts[0]['text'], True), ('warn', alerts[1]['text'], False)])
+    def test_provisional_numbers_carry_the_note(self):
+        h = D.build(needle_record(provisional=True))['headline']
+        self.assertEqual((h['state'], h['note']), ('settling', 'Numbers provisional'))
+    def test_banner_ids_are_stable_and_change_with_the_case(self):
+        alert = [dict(level='alert', text='Needle removed from cell 7')]
+        ids = [D.build(needle_record(alerts=alert, case_id=c))['banners'][0]['id'] for c in ('c1', 'c1', 'c2')]
+        self.assertEqual(ids[0], ids[1]); self.assertNotEqual(ids[0], ids[2])
+
