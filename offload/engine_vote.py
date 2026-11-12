@@ -337,7 +337,9 @@ class VoteSession:
         items = []
         for island in result['islands']:
             inst = dict(island['inst'])
-            inst['count'] = dict(inst.get('count') or {}, value=island['count'], **island.get('engine_flags', {}))
+            # The latest read's own held/provisional flags are replaced by the ones of the reads that gave the value.
+            engine_count = {k: v for k, v in (inst.get('count') or {}).items() if k not in FRESHNESS}
+            inst['count'] = dict(engine_count, value=island['count'], **island.get('engine_flags', {}))
             flags = dict(reads=list(island['reads']), n_seen=island['n_seen'])
             if island.get('null_reads'):
                 flags['null_reads'] = island['null_reads']  # reads where the engine could not count this island

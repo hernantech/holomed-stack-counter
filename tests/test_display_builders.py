@@ -206,3 +206,17 @@ class ReviewRegressionTests(unittest.TestCase):
         empty = session.step(SessionTests.still, frame_meta(24))
         self.assertEqual(empty['stacks'], [])
         self.assertNotIn('alerts', empty)
+    def test_a_read_without_a_value_does_not_flag_the_island(self):
+        engine = FakeEngine([[4, 8], [4, 8], [4, 'null']])
+        real = engine.read
+        def read(frame, meta):
+            result = real(frame, meta)
+            if engine.calls == 3:
+                result['instances'][1]['count']['held'] = True   # the read that gave no value for this island
+            return result
+        engine.read = read
+        session = engine.session()
+        records = [session.step(SessionTests.still, frame_meta(k)) for k in range(24)]
+        final = [r for r in records if r and r.get('count', {}).get('kind') == 'vote'][-1]
+        rows = D.build(final)['rows']
+        self.assertEqual([(r['value'], r['state']) for r in rows], [('4', 'ok'), ('8', 'ok')])
