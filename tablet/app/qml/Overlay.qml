@@ -19,34 +19,41 @@ Item {
         }
     }
 
-    Repeater {
-        model: backend.shapesModel
-        delegate: Shape {
-            preferredRendererType: Shape.CurveRenderer
-            ShapePath {
-                strokeColor: model.color
-                strokeWidth: model.width
-                strokeStyle: model.style
-                dashPattern: [3, 2]
-                fillColor: "transparent"
-                joinStyle: ShapePath.RoundJoin
-                capStyle: ShapePath.RoundCap
-                PathMultiline { paths: model.paths }
+    // Points and outlines share one stacking context; tags stay above all geometry.
+    Item {
+        id: displayGeometry
+        anchors.fill: parent
+        Repeater {
+            model: backend.shapesModel
+            delegate: Shape {
+                z: backend.ui.legacyLayersVisible ? 0 : model.drawOrder
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    strokeColor: model.color
+                    strokeWidth: model.width
+                    strokeStyle: model.style
+                    dashPattern: [3, 2]
+                    fillColor: "transparent"
+                    joinStyle: ShapePath.RoundJoin
+                    capStyle: ShapePath.RoundCap
+                    PathMultiline { paths: model.paths }
+                }
             }
         }
-    }
 
-    Repeater {
-        model: backend.dotsModel
-        delegate: Rectangle {
-            x: model.x
-            y: model.y
-            width: model.d
-            height: model.d
-            radius: model.r
-            color: model.fill
-            border.color: model.border
-            border.width: model.borderWidth
+        Repeater {
+            model: backend.dotsModel
+            delegate: Rectangle {
+                z: backend.ui.legacyLayersVisible ? 0 : model.drawOrder
+                x: model.x
+                y: model.y
+                width: model.d
+                height: model.d
+                radius: model.r
+                color: model.fill
+                border.color: model.border
+                border.width: model.borderWidth
+            }
         }
     }
 
@@ -113,7 +120,7 @@ Item {
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: model.digits
-                textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText
+                    textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText
                     color: model.textColor
                     font.pixelSize: model.digitPx
                     font.weight: Font.Medium
@@ -122,7 +129,7 @@ Item {
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: model.line
-                textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText
+                    textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText
                     color: model.color
                     font.pixelSize: model.linePx
                     font.weight: Font.DemiBold

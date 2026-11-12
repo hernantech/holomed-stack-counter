@@ -215,3 +215,18 @@ class LegacyCompatibilityTests(Sources):
             prefix = self.qml.split('objectName: "' + first + '"', 1)[0].rsplit('Flow {', 1)[1]
             key = 'act0Visible' if first == 'actBtn0' else 'gAct0Visible'
             self.assertIn('visible: backend.ui.' + key, prefix)
+
+class DrawOrderTests(Sources):
+    def test_points_and_outlines_share_server_order_below_tags(self):
+        draw = body(self.overlay_display_cpp, 'void Overlay::rebuildDisplay()')
+        self.assertIn('const int order = drawOrder++;', draw)
+        self.assertIn('groups.last().lastOrder != order - 1', draw)
+        self.assertIn('{QStringLiteral("drawOrder"), order}', draw)
+        self.assertIn('{QStringLiteral("drawOrder"), g.drawOrder}', draw)
+        overlay = (APP / 'qml/Overlay.qml').read_text()
+        geometry = overlay.split('id: displayGeometry', 1)[1].split('model: backend.tagsModel', 1)[0]
+        self.assertIn('model: backend.shapesModel', geometry)
+        self.assertIn('model: backend.dotsModel', geometry)
+        self.assertEqual(geometry.count('z: backend.ui.legacyLayersVisible ? 0 : model.drawOrder'), 2)
+        constructors = self.overlay_cpp.split('Overlay::Overlay(', 1)[1].split('void Overlay::setLabels', 1)[0]
+        self.assertEqual(constructors.count('"drawOrder"'), 2)

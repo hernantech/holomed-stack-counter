@@ -150,8 +150,8 @@ void HeatProvider::replace(const QHash<QString, QImage> &images)
 
 Overlay::Overlay(QObject *parent)
     : QObject(parent),
-      m_shapes(new RowsModel({"paths", "color", "width", "style"}, this)),
-      m_dots(new RowsModel({"x", "y", "d", "r", "fill", "border", "borderWidth"}, this)),
+      m_shapes(new RowsModel({"paths", "color", "width", "style", "drawOrder"}, this)),
+      m_dots(new RowsModel({"x", "y", "d", "r", "fill", "border", "borderWidth", "drawOrder"}, this)),
       m_heat(new RowsModel({"x", "y", "w", "h", "src"}, this)),
       m_tags(new RowsModel({"x", "y", "w", "h", "text", "big", "color", "textColor", "bg", "fontSize", "padX", "radius", "bw", "weight", "struck"}, this)),
       m_glance(new RowsModel({"x", "y", "w", "h", "digits", "line", "color", "textColor", "struck", "digitPx", "linePx"}, this)),

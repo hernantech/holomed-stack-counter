@@ -11,7 +11,7 @@ void Overlay::rebuildDisplay()
     const double iz = 1.0 / m_zoom, margin = 4 * iz;
     const bool struck = m_tier != QLatin1String("fresh"), lost = m_tier == QLatin1String("lost");
     const QColor grey(QStringLiteral("#9a9da3")), text(QStringLiteral("#ecece9")), bg(QStringLiteral("#18191b"));
-    struct Group { QColor color; int style; QList<QPolygonF> paths; };
+    struct Group { QColor color; int style, drawOrder, lastOrder; QList<QPolygonF> paths; };
     QList<Group> groups;
     QList<QVariantMap> shapes, dots, tags, glance;
     QFont big = QGuiApplication::font(), small = big;
@@ -21,7 +21,9 @@ void Overlay::rebuildDisplay()
         return QPointF(std::clamp(p.x(), margin, std::max(margin, m_view.width() - w - margin)),
                        std::clamp(p.y(), margin, std::max(margin, m_view.height() - h - margin)));
     };
+    int drawOrder = 0;
     for (const auto &s : m_display.shapes) {
+        const int order = drawOrder++;
         if (m_hiddenLayers.contains(s.layer) || s.pts.isEmpty()) continue;
         QPolygonF poly;
         for (const auto &pt : s.pts) poly << QPointF(pt.x() * sx, pt.y() * sy);
@@ -36,15 +38,16 @@ void Overlay::rebuildDisplay()
             if (poly.first() != poly.last()) poly << poly.first();
             const int style = s.dash || lost ? 2 : 1;
             // Only coalesce adjacent styles: preserve the server's outline order.
-            if (groups.isEmpty() || groups.last().color != tint || groups.last().style != style)
-                groups.append({tint, style, {}});
+            if (groups.isEmpty() || groups.last().color != tint || groups.last().style != style || groups.last().lastOrder != order - 1)
+                groups.append({tint, style, order, order, {}});
             groups.last().paths.append(poly);
+            groups.last().lastOrder = order;
         } else if (point) {
             const auto pt = poly.first();
             const double radius = 4 * iz;
             dots.append({{QStringLiteral("x"), pt.x() - radius}, {QStringLiteral("y"), pt.y() - radius},
                          {QStringLiteral("d"), 2 * radius}, {QStringLiteral("r"), radius}, {QStringLiteral("fill"), tint},
-                         {QStringLiteral("border"), tint}, {QStringLiteral("borderWidth"), 1.0 * iz}});
+                         {QStringLiteral("border"), tint}, {QStringLiteral("borderWidth"), 1.0 * iz}, {QStringLiteral("drawOrder"), order}});
         }
         if (!s.label.isEmpty()) {
             const auto &fm = point ? fmSmall : fmBig;
@@ -64,7 +67,7 @@ void Overlay::rebuildDisplay()
     }
     for (const auto &g : groups)
         shapes.append({{QStringLiteral("paths"), QVariant::fromValue(g.paths)}, {QStringLiteral("color"), g.color},
-                       {QStringLiteral("width"), 2 * iz}, {QStringLiteral("style"), g.style}});
+                       {QStringLiteral("width"), 2 * iz}, {QStringLiteral("style"), g.style}, {QStringLiteral("drawOrder"), g.drawOrder}});
     if (m_glanceOn && m_display.headline.present) {
         const auto &h = m_display.headline;
         const QString line = h.label + (h.note.isEmpty() ? QString() : QStringLiteral(" · ") + h.note);
