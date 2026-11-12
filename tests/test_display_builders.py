@@ -146,3 +146,20 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertTrue(display['banners'][0]['notify'])
         self.assertEqual(record['alerts'][0]['text'], 'b' * 240)
         self.assertEqual(record['instances'][0]['name'], 'c' * 64)
+    def test_vote_preserves_engine_freshness_flags(self):
+        engine = FakeEngine([[4, 8]] * 3)
+        real = engine.read
+        def read(frame, meta):
+            result = real(frame, meta)
+            result['instances'][0]['count']['held'] = True
+            result['instances'][1]['count']['provisional'] = True
+            return result
+        engine.read = read
+        session = engine.session()
+        records = [session.step(SessionTests.still, frame_meta(k)) for k in range(24)]
+        final = [r for r in records if r and r.get('count', {}).get('kind') == 'vote'][-1]
+        self.assertTrue(final['stacks'][0].get('held'))
+        self.assertTrue(final['stacks'][0]['occluded'])
+        self.assertTrue(final['stacks'][1].get('provisional'))
+        self.assertTrue(final['stacks'][1]['warmup'])
+        self.assertEqual([r['state'] for r in D.build(final)['rows']], ['held', 'settling'])

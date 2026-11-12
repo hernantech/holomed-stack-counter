@@ -323,7 +323,7 @@ class VoteSession:
         items = []
         for island in result['islands']:
             inst = dict(island['inst'])
-            inst['count'] = dict(value=island['count'], source=(island['inst'].get('count') or {}).get('source'))
+            inst['count'] = dict(inst.get('count') or {}, value=island['count'])
             flags = dict(reads=list(island['reads']), n_seen=island['n_seen'])
             if island.get('null_reads'):
                 flags['null_reads'] = island['null_reads']  # reads where the engine could not count this island
