@@ -5,7 +5,7 @@
 Torch 2.14.1+cu130 and torchvision 0.29.1+cu130 are retained: H100 driver 580.178.04 reports CUDA 13.0.
 Python 3.12 and Ubuntu 24.04 match Thor. CUDA build/runtime image: 13.0.2.
 The CoLSR extension is rebuilt from the pinned submodule for sm_90 using deploy/cloud/build_colsr.py.
-`contourpy==1.0.7` is provided by Ubuntu's python3-contourpy (same source as Thor), because that release has no cp312 wheel.
+`contourpy==1.0.7` is provided by Ubuntu's python3-contourpy (same source as Thor), because that release has no cp312 wheel (see the apt list below).
 
 The following full-freeze entries are not installed by pip. They are host OS/desktop/Jetson components,
 unused auxiliary tools, apt-provided packages, or the extension rebuilt above. This is an engine-only
@@ -96,5 +96,15 @@ Additional resolver changes, if any, are recorded below after the build.
 
 - ONNX Runtime GPU: `1.24.0` → `1.24.1`. The recorded Thor version has no matching x86_64 distribution for Python 3.12 in the package index (confirmed by the H100 resolver); 1.24.1 is the nearest available patch. The live TrayVision flags use PyTorch, not ORT.
 
-- Added `charset-normalizer==3.5.2`: PyPI requests 2.31.0 requires it, while the Thor uses Ubuntu’s requests package (absent from its freeze). All other discovered transitive versions match the Thor freeze and are explicitly pinned.
+- **apt-provided Python packages (found after the first container crash-looped on `No module named 'pandas'`).** The Thor
+  venvs have `include-system-site-packages = true` and contain none of numpy, pandas, requests, PyYAML, six, urllib3,
+  chardet, certifi, idna, colorama, Jinja2, MarkupSafe, click, packaging, contourpy, cycler, fontTools, pyparsing,
+  dateutil, pytz, wcwidth, Brotli: the engine loads them from Ubuntu's `python3-*` packages (numpy 1.26.4 on reference
+  BLAS, pandas 2.1.4). `apt-python3.txt` is the same list as the Thor Dockerfile (without the GStreamer/`python3-gi` part, which
+  the H100 engine does not use); both build stages install it, and the matching PyPI pins (and the charset-normalizer pin
+  that existed only for PyPI requests) were removed from `amd64-*.txt` so nothing shadows the apt copies.
+  Exact Thor versions are pinned (`=`) for 20 of 23 packages. Deviations (Ubuntu security patch releases of the same upstream
+  version; the Thor's builds are no longer in the x86 archive): python3-requests 2.31.0+dfsg-1ubuntu1.1 (Thor) vs the
+  archive's -1ubuntu1.2, python3-urllib3 2.0.7-1ubuntu0.7 vs -0ubuntu0.8, python3-brotli 1.1.0-2build2 vs 1.1.0-2ubuntu0.1.
+  Thor reference: `.tmx` scratch `thor-apt-versions.txt` (dpkg -l, read-only).
 - `pycocotools==2.0.7` is built from source on x86 CPython 3.12; its version is unchanged.
