@@ -150,8 +150,8 @@ void HeatProvider::replace(const QHash<QString, QImage> &images)
 
 Overlay::Overlay(QObject *parent)
     : QObject(parent),
-      m_shapes(new RowsModel({"paths", "color", "width", "style"}, this)),
-      m_dots(new RowsModel({"x", "y", "d", "r", "fill", "border", "borderWidth"}, this)),
+      m_shapes(new RowsModel({"paths", "color", "width", "style", "drawOrder"}, this)),
+      m_dots(new RowsModel({"x", "y", "d", "r", "fill", "border", "borderWidth", "drawOrder"}, this)),
       m_heat(new RowsModel({"x", "y", "w", "h", "src"}, this)),
       m_tags(new RowsModel({"x", "y", "w", "h", "text", "big", "color", "textColor", "bg", "fontSize", "padX", "radius", "bw", "weight", "struck"}, this)),
       m_glance(new RowsModel({"x", "y", "w", "h", "digits", "line", "color", "textColor", "struck", "digitPx", "linePx"}, this)),
@@ -234,7 +234,23 @@ void Overlay::pulse(const QList<int> &tracks)
 
 void Overlay::clear()
 {
+    m_display = {};
     m_rec = {};
+    rebuild();
+}
+
+void Overlay::setHiddenLayers(const QSet<QString> &ids)
+{
+    if (m_hiddenLayers == ids) return;
+    m_hiddenLayers = ids;
+    rebuild();
+}
+
+void Overlay::setDisplay(const disp::Display &d)
+{
+    if (!d.present && !m_display.present) return;
+    m_display = d;
+    m_pulses->setRows({});
     rebuild();
 }
 
@@ -248,6 +264,10 @@ void Overlay::rebuild()
         m_tags->setRows({});
         m_glance->setRows({});
         m_provider->replace({});
+        return;
+    }
+    if (m_display.present) {
+        rebuildDisplay();
         return;
     }
     const double W = m_frame.width(), H = m_frame.height();

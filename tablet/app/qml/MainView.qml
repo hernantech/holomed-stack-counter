@@ -100,6 +100,29 @@ Item {
                         font.weight: Font.DemiBold
                     }
                 }
+                Column {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.topMargin: backend.ui.bannerTop
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    spacing: 6
+                    Repeater {
+                        model: backend.bannersModel
+                        delegate: Rectangle {
+                            required property string text
+                            required property color tint
+                            required property color bg
+                            width: parent.width
+                            height: bannerText.implicitHeight + 20
+                            color: bg
+                            border.color: tint
+                            radius: 8
+                            Text { id: bannerText; anchors.fill: parent; anchors.margins: 10; text: parent.text; color: parent.tint; textFormat: Text.PlainText; font.pixelSize: 18; wrapMode: Text.Wrap }
+                        }
+                    }
+                }
                 Text {
                     visible: backend.ui.glance
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -160,6 +183,17 @@ Item {
                             width: countPage.availableWidth
                             spacing: 24
                             Item { Layout.preferredHeight: 4 }
+                            ColumnLayout {
+                                visible: backend.ui.gHeadlineVisible
+                                Layout.fillWidth: true
+                                spacing: 4
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text { text: backend.ui.gHeadlineLabel; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: 16; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                    Text { text: backend.ui.gHeadlineValue; textFormat: Text.PlainText; color: backend.ui.gHeadlineTint; font.pixelSize: 24; font.weight: Font.DemiBold }
+                                }
+                                Text { text: backend.ui.gHeadlineNote; visible: backend.ui.gHeadlineNote; textFormat: Text.PlainText; color: backend.ui.gHeadlineTint; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            }
                             RowLayout {
                                 Layout.fillWidth: true
                                 Layout.maximumWidth: countPage.availableWidth
@@ -168,6 +202,14 @@ Item {
                             }
                             Text { text: "A decision aid: the two-person count is the record."; color: Theme.faint; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
                             Text { visible: backend.ui.emptyVisible; text: backend.ui.emptyNote; color: Theme.muted; font.pixelSize: 16; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                            ColumnLayout {
+                                visible: backend.ui.headlineVisible
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Text { text: backend.ui.headlineLabel; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: 18; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Text { text: backend.ui.headlineValue; textFormat: Text.PlainText; color: backend.ui.headlineTint; font.strikeout: backend.ui.headlineStruck; font.pixelSize: 40; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                Text { text: backend.ui.headlineNote; visible: backend.ui.headlineNote; textFormat: Text.PlainText; color: backend.ui.headlineTint; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            }
                             Repeater {
                                 model: backend.stacksModel
                                 delegate: RowLayout {
@@ -176,6 +218,7 @@ Item {
                                     spacing: 16
                                     Text {
                                         text: number
+                                        textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText
                                         color: numberTint
                                         font.pixelSize: 88
                                         font.weight: Font.Normal
@@ -191,8 +234,8 @@ Item {
                                         Layout.minimumWidth: 0
                                         Layout.alignment: Qt.AlignVCenter
                                         spacing: 5
-                                        Text { text: title; color: Theme.text; font.pixelSize: 20; font.weight: Font.DemiBold }
-                                        Text { visible: backend.ui.showDetails; text: detail; color: Theme.muted; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                        Text { text: title; textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText; color: Theme.text; font.pixelSize: 20; font.weight: Font.DemiBold }
+                                        Text { visible: backend.ui.showDetails; text: detail; textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText; color: Theme.muted; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
                                         Pane {
                                             visible: noteVisible
                                             padding: 0
@@ -201,7 +244,7 @@ Item {
                                             topPadding: 4
                                             bottomPadding: 4
                                             background: Rectangle { radius: 12; color: noteBg }
-                                            contentItem: Text { text: note; color: noteTint; font.pixelSize: 14; wrapMode: Text.Wrap }
+                                            contentItem: Text { text: note; textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText; color: noteTint; font.pixelSize: 14; wrapMode: Text.Wrap }
                                             Layout.fillWidth: true
                                             Layout.minimumWidth: 0
                                         }
@@ -218,6 +261,40 @@ Item {
                                             Layout.minimumWidth: 0
                                         }
                                     }
+                                }
+                            }
+                            Flow {
+                                visible: backend.ui.act0Visible
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Btn { objectName: "actBtn0"; plainText: true; visible: backend.ui.act0Visible; text: backend.ui.act0Label; enabled: backend.ui.act0Enabled }
+                                Btn { objectName: "actBtn1"; plainText: true; visible: backend.ui.act1Visible; text: backend.ui.act1Label; enabled: backend.ui.act1Enabled }
+                                Btn { objectName: "actBtn2"; plainText: true; visible: backend.ui.act2Visible; text: backend.ui.act2Label; enabled: backend.ui.act2Enabled }
+                                Btn { objectName: "actBtn3"; plainText: true; visible: backend.ui.act3Visible; text: backend.ui.act3Label; enabled: backend.ui.act3Enabled }
+                                Btn { objectName: "actBtn4"; plainText: true; visible: backend.ui.act4Visible; text: backend.ui.act4Label; enabled: backend.ui.act4Enabled }
+                                Btn { objectName: "actBtn5"; plainText: true; visible: backend.ui.act5Visible; text: backend.ui.act5Label; enabled: backend.ui.act5Enabled }
+                            }
+                            Flow {
+                                visible: backend.ui.gAct0Visible
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Btn { objectName: "gActBtn0"; plainText: true; visible: backend.ui.gAct0Visible; text: backend.ui.gAct0Label; enabled: backend.ui.gAct0Enabled }
+                                Btn { objectName: "gActBtn1"; plainText: true; visible: backend.ui.gAct1Visible; text: backend.ui.gAct1Label; enabled: backend.ui.gAct1Enabled }
+                                Btn { objectName: "gActBtn2"; plainText: true; visible: backend.ui.gAct2Visible; text: backend.ui.gAct2Label; enabled: backend.ui.gAct2Enabled }
+                                Btn { objectName: "gActBtn3"; plainText: true; visible: backend.ui.gAct3Visible; text: backend.ui.gAct3Label; enabled: backend.ui.gAct3Enabled }
+                            }
+                            ColumnLayout {
+                                visible: backend.ui.actionSheetVisible
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Heading { text: backend.ui.actionSheetTitle; textFormat: Text.PlainText }
+                                Text { text: backend.ui.actionSheetText; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Field { objectName: "actionField"; visible: backend.ui.actionFieldVisible; placeholderText: backend.ui.actionFieldHint; maximumLength: backend.ui.actionFieldMax; Layout.fillWidth: true }
+                                Select { objectName: "actionChoice"; plainText: true; visible: backend.ui.actionChoiceVisible; model: backend.actionChoices; Layout.fillWidth: true }
+                                RowLayout {
+                                    spacing: 8
+                                    Btn { objectName: "actionSend"; text: "Send" }
+                                    Btn { objectName: "actionCancel"; text: "Cancel" }
                                 }
                             }
                             Divider {}
@@ -237,13 +314,27 @@ Item {
                             Item { Layout.preferredHeight: 4 }
                             LayerRow { toggleName: "tgMasks"; title: "Segmentation"; subtitle: "Find the instruments and stacks. Off idles the server's models."; keyA: Theme.accent; keyB: "#e5736a" }
                             LayerRow { toggleName: "tgOverlay"; title: "Overlay"; subtitle: "Instrument outlines, stack status and counts"; keyA: "#3fb6a8"; keyB: "#6a7076" }
-                            LayerRow { toggleName: "tgInstances"; title: "Instruments"; subtitle: "Class-colored outlines and instrument names"; keyA: "#2896ff"; keyB: "#aa6ee6" }
-                            LayerRow { toggleName: "tgBoxes"; title: "Rings"; subtitle: "CoLSR boxes: cyan = a ring, grey = weak"; keyA: "#00ffff"; keyB: "#6e6e6e"; keyRadius: 1 }
-                            LayerRow { toggleName: "tgPoints"; title: "Points"; subtitle: "Where each head places an instrument"; keyA: "#ff8c00"; keyB: "#ff00ff" }
-                            LayerRow { toggleName: "tgHeat"; title: "Density"; subtitle: "The counter's density map"; keyA: "#fca50a"; keyB: "#56106e" }
+                            LayerRow { visible: backend.ui.legacyLayersVisible; toggleName: "tgInstances"; title: "Instruments"; subtitle: "Class-colored outlines and instrument names"; keyA: "#2896ff"; keyB: "#aa6ee6" }
+                            LayerRow { visible: backend.ui.legacyLayersVisible; toggleName: "tgBoxes"; title: "Rings"; subtitle: "CoLSR boxes: cyan = a ring, grey = weak"; keyA: "#00ffff"; keyB: "#6e6e6e"; keyRadius: 1 }
+                            LayerRow { visible: backend.ui.legacyLayersVisible; toggleName: "tgPoints"; title: "Points"; subtitle: "Where each head places an instrument"; keyA: "#ff8c00"; keyB: "#ff00ff" }
+                            LayerRow { visible: backend.ui.legacyLayersVisible; toggleName: "tgHeat"; title: "Density"; subtitle: "The counter's density map"; keyA: "#fca50a"; keyB: "#56106e" }
+                            ColumnLayout {
+                                visible: backend.ui.dispLayersVisible
+                                Layout.fillWidth: true
+                                spacing: 18
+                                LayerRow { visible: backend.ui.dispLayer0Visible; toggleName: "dispLayer0"; plainText: true; title: backend.ui.dispLayer0Title; subtitle: backend.ui.dispLayer0Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer1Visible; toggleName: "dispLayer1"; plainText: true; title: backend.ui.dispLayer1Title; subtitle: backend.ui.dispLayer1Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer2Visible; toggleName: "dispLayer2"; plainText: true; title: backend.ui.dispLayer2Title; subtitle: backend.ui.dispLayer2Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer3Visible; toggleName: "dispLayer3"; plainText: true; title: backend.ui.dispLayer3Title; subtitle: backend.ui.dispLayer3Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer4Visible; toggleName: "dispLayer4"; plainText: true; title: backend.ui.dispLayer4Title; subtitle: backend.ui.dispLayer4Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer5Visible; toggleName: "dispLayer5"; plainText: true; title: backend.ui.dispLayer5Title; subtitle: backend.ui.dispLayer5Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer6Visible; toggleName: "dispLayer6"; plainText: true; title: backend.ui.dispLayer6Title; subtitle: backend.ui.dispLayer6Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer7Visible; toggleName: "dispLayer7"; plainText: true; title: backend.ui.dispLayer7Title; subtitle: backend.ui.dispLayer7Note; keyA: Theme.accent; keyB: "transparent" }
+                            }
                             LayerRow { toggleName: "tgAutoGlance"; title: "Glance mode when idle"; subtitle: "After 20 s without a touch: big counts readable from across the room. A tap brings the controls back."; keyA: Theme.accent; keyB: "transparent" }
-                            Heading { text: "Points: minimum confidence" }
+                            Heading { visible: backend.ui.legacyLayersVisible; text: "Points: minimum confidence" }
                             Flow {
+                                visible: backend.ui.legacyLayersVisible
                                 Layout.fillWidth: true
                                 spacing: 8
                                 Chip { objectName: "pChip0"; text: "0.05" }
@@ -378,6 +469,14 @@ Item {
                             width: systemPage.availableWidth
                             spacing: 16
                             Item { Layout.preferredHeight: 4 }
+                            ColumnLayout {
+                                visible: backend.ui.workersVisible
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Heading { text: "Worker" }
+                                Select { objectName: "selWorker"; plainText: true; model: backend.workerOptions; Layout.fillWidth: true }
+                                Text { text: "Changes the models on offer for every viewer."; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            }
                             ColumnLayout {
                                 visible: backend.ui.modelsVisible
                                 Layout.fillWidth: true

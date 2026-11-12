@@ -42,8 +42,9 @@ int main(int argc, char **argv)
     QCommandLineOption oGlance(QStringLiteral("glance"), QStringLiteral("Snapshot test: Glance mode on."));
     QCommandLineOption oState(QStringLiteral("state"), QStringLiteral("Snapshot test: render this saved server state (JSON), no link."),
                               QStringLiteral("json"));
+    QCommandLineOption oReplay(QStringLiteral("replay"), QStringLiteral("Replay JSON link messages without a connection; repeat for multiple files."), QStringLiteral("file"));
     QCommandLineOption oTab(QStringLiteral("tab"), QStringLiteral("Snapshot test: show this tab (0-3)."), QStringLiteral("n"));
-    p.addOptions({oConnect, oCode, oSnap, oAfter, oSize, oSettings, oGrab, oGlance, oState, oTab});
+    p.addOptions({oConnect, oCode, oSnap, oAfter, oSize, oSettings, oGrab, oGlance, oState, oTab, oReplay});
     p.process(app);
     if (p.isSet(oSettings)) {
         QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -69,6 +70,7 @@ int main(int argc, char **argv)
         a.afterS = p.value(oAfter).toDouble();
         a.glance = p.isSet(oGlance);
         a.stateFile = p.value(oState);
+        a.replayFiles = p.values(oReplay);
         a.tab = p.isSet(oTab) ? p.value(oTab).toInt() : -1;
         const QStringList wh = p.value(oSize).split(QLatin1Char('x'));
         if (wh.size() == 2)
@@ -90,16 +92,25 @@ int main(int argc, char **argv)
     if (auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first()))
         win->showFullScreen();
 #endif
-    backend.start(host, port, p.value(oCode));          // --connect, else back to the last server if it was connected
+    if (p.isSet(oReplay)) {
+        QJsonArray messages;
+        if (!readReplayFiles(p.values(oReplay), messages)) return 4;
+        backend.replay(messages);
+        if (p.isSet(oGlance)) backend.setGlance(true);
+        if (p.isSet(oTab))
+            if (QObject *tabs = engine.rootObjects().first()->findChild<QObject *>(QStringLiteral("tabs")))
+                tabs->setProperty("currentIndex", p.value(oTab).toInt());
+    } else backend.start(host, port, p.value(oCode));          // --connect, else back to the last server if it was connected
     if (p.isSet(oGrab)) {                                // a screenshot of the real window, for tests on a device
         auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         const QString name = p.value(oGrab);
+        const bool replaying = p.isSet(oReplay);
         const int afterMs = int(p.value(oAfter).toDouble() * 1000);
         auto *t = new QTimer(&app);
         QElapsedTimer *since = new QElapsedTimer;
         since->start();
         QObject::connect(t, &QTimer::timeout, &app, [=, &backend] {
-            if (since->elapsed() < afterMs || (backend.framesShown() == 0 && since->elapsed() < afterMs + 30000))
+            if (since->elapsed() < afterMs || (!replaying && backend.framesShown() == 0 && since->elapsed() < afterMs + 30000))
                 return;
             t->stop();
             const QString dir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);

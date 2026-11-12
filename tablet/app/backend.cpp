@@ -13,6 +13,7 @@
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QJsonArray>
+#include <QInputMethod>
 #include <QKeyEvent>
 #include <QQmlPropertyMap>
 #include <QQuickItem>
@@ -69,6 +70,9 @@ Backend::Backend(QObject *parent)
       m_maskOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_counterOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_deviceOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
+      m_banners(new RowsModel({"text", "tint", "bg"}, this)),
+      m_actionChoices(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
+      m_workerOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_statsTimer(new QTimer(this))
 {
     // defaults for every ui key the QML binds to
@@ -83,6 +87,7 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("maskNoteTint"), QString::fromLatin1(vm::FAINT));
     m_ui->insert(QStringLiteral("deviceNoteTint"), QString::fromLatin1(vm::FAINT));
     m_ui->insert(QStringLiteral("modelsVisible"), false);
+    m_ui->insert(QStringLiteral("workersVisible"), false);
     m_ui->insert(QStringLiteral("sam3PromptVisible"), false);
     m_ui->insert(QStringLiteral("sam3PromptNote"), QString());
     m_ui->insert(QStringLiteral("portalVisible"), false);
@@ -160,6 +165,8 @@ Backend::Backend(QObject *parent)
     m_autoGlance = m_settings.value(QStringLiteral("ui/autoGlance"), true).toBool();
     m_lastInputMs = QDateTime::currentMSecsSinceEpoch();
     refreshServers();
+    closeActionSheet();
+    applyDisplay();
 }
 
 Backend::~Backend()
@@ -171,6 +178,9 @@ Backend::~Backend()
 }
 
 QObject *Backend::ui() const { return m_ui; }
+QObject *Backend::workerOptions() const { return m_workerOpts; }
+QObject *Backend::actionChoices() const { return m_actionChoices; }
+QObject *Backend::bannersModel() const { return m_banners; }
 QObject *Backend::stacksModel() const { return m_stacks; }
 QObject *Backend::linkRows() const { return m_linkRows; }
 QObject *Backend::serverRows() const { return m_serverRows; }
@@ -351,6 +361,29 @@ void Backend::bind(QObject *root)
             applyPortal(m_state); // Keep switches on applied state until the server confirms.
         });
     }
+    for (int i = 0; i < 8; ++i) {
+        const QString name = QStringLiteral("dispLayer%1").arg(i);
+        on(name.toLatin1().constData(), SIGNAL(toggled()), [this, name, i] {
+            if (i >= m_display.layers.size()) return;
+            QObject *control = m_controls.value(name);
+            if (!control) return;
+            m_layerOverride.insert(m_display.layers[i].id, control->property("checked").toBool());
+            applyDisplay();
+        });
+    }
+    for (int i = 0; i < 6; ++i) {
+        const QString name = QStringLiteral("actBtn%1").arg(i);
+        on(name.toLatin1().constData(), SIGNAL(clicked()), [this, i] { pressAction(false, i); });
+    }
+    for (int i = 0; i < 4; ++i) {
+        const QString name = QStringLiteral("gActBtn%1").arg(i);
+        on(name.toLatin1().constData(), SIGNAL(clicked()), [this, i] { pressAction(true, i); });
+    }
+    on("actionSend", SIGNAL(clicked()), [this] { submitAction(); });
+    on("actionCancel", SIGNAL(clicked()), [this] { closeActionSheet(); });
+    on("actionField", SIGNAL(accepted()), [this] { submitAction(); });
+    if (QObject *o = m_controls.value(QStringLiteral("actionChoice")))
+        QObject::connect(o, SIGNAL(activated(int)), new IntRelay([this](int i) { m_actionChoice = i; }, this), SLOT(fire(int)));
     on("btnConnect", SIGNAL(clicked()), [this] {
         if (m_wantConnected)
             disconnectServer();
@@ -378,6 +411,8 @@ void Backend::bind(QObject *root)
         if (QObject *o = m_controls.value(QString::fromLatin1(name)))
             QObject::connect(o, SIGNAL(activated(int)), new IntRelay([this, k](int i) { pickModel(k, i); }, this), SLOT(fire(int)));
     }
+    if (QObject *o = m_controls.value(QStringLiteral("selWorker")))
+        QObject::connect(o, SIGNAL(activated(int)), new IntRelay([this](int i) { pickWorker(i); }, this), SLOT(fire(int)));
     on("applySam3Prompt", SIGNAL(clicked()), [this] {
         if (!m_ui->value(QStringLiteral("sam3PromptVisible")).toBool())
             return;
@@ -429,6 +464,7 @@ void Backend::command(const QString &op, const QVariantMap &args)
 // ---------------------------------------------------------------------- the link
 void Backend::connectServer(const QString &host, int port, const QString &code)
 {
+    m_replaying = false;
     if (host.isEmpty() || port <= 0) {
         toast(QStringLiteral("Enter the server's address and port"), vm::WARN);
         return;
@@ -493,10 +529,14 @@ void Backend::onLinkStatus(const QString &state, const QString &detail)
     updateKeepAlive();
     refreshServers();
     if (state != QLatin1String("online")) {
+        m_globalDisplay = {};
         setUi(QStringLiteral("statusText"), detail);
         setUi(QStringLiteral("statusTint"), QString::fromLatin1(tint));
         platform::keepScreenOn(false);
         if (!m_wantConnected) {                          // Disconnect: nothing left on screen
+            m_display = {};
+            resetDisplayKeepAlive();
+            m_displayFeed.clear();
             m_overlay->clear();
             m_labelsRec = {};
             m_labelsAt = {};
@@ -528,6 +568,14 @@ void Backend::onPaired(const QString &token, const QString &fp, const QString &s
     toast(QStringLiteral("Paired with %1. Check the fingerprint matches the one the server shows: %2…").arg(server, fp.left(23)), vm::ACCENT);
 }
 
+void Backend::replay(const QJsonArray &messages)
+{
+    m_replaying = true;
+    setUi(QStringLiteral("videoNote"), QString());
+    for (const auto &message : messages)
+        if (message.isObject()) onMessage(message.toObject());
+}
+
 void Backend::onMessage(const QJsonObject &m)
 {
     const QString t = m.value(QStringLiteral("t")).toString();
@@ -556,12 +604,16 @@ void Backend::onMessage(const QJsonObject &m)
             QTimer::singleShot(0, this, [this] { videoOn(false); });
     } else if (t == QLatin1String("state")) {
         applyState(m);
+        notifyBanners();
     } else if (t == QLatin1String("labels")) {
         ++m_labels;
         onLabels(m);
+        notifyBanners();
         emit labelsArrived();
         QStringList counts;
-        for (const auto &v : m.value(QStringLiteral("stacks")).toArray()) {
+        if (m_display.present && m_display.headline.present)
+            counts << m_display.headline.label + QLatin1Char(' ') + m_display.headline.value;
+        if (!m_display.present) for (const auto &v : m.value(QStringLiteral("stacks")).toArray()) {
             const QJsonObject x = v.toObject();
             if (!x.value(QStringLiteral("skipped")).toBool() && x.value(QStringLiteral("shown")).isDouble())
                 counts << QStringLiteral("stack %1: %2").arg(x.value(QStringLiteral("track")).toInt()).arg(x.value(QStringLiteral("shown")).toInt());
@@ -575,6 +627,8 @@ void Backend::onMessage(const QJsonObject &m)
     } else if (t == QLatin1String("reply")) {
         if (!m.value(QStringLiteral("ok")).toBool())
             toast(m.value(QStringLiteral("error")).toString(), vm::BAD);
+        else if (m.value(QStringLiteral("message")).isString())
+            toast(m.value(QStringLiteral("message")).toString(), vm::ACCENT);
         else if (m.value(QStringLiteral("pending")).toBool())
             toast(QStringLiteral("Request accepted; applying on the server…"), vm::WARN);
         else if (m.contains(QStringLiteral("snapshot")))
@@ -586,8 +640,20 @@ void Backend::onMessage(const QJsonObject &m)
 
 void Backend::applyState(const QJsonObject &st)
 {
+    m_globalDisplay = disp::parse(st.value(QStringLiteral("display")), true);
     const QJsonObject previousMask = m_state.value(QStringLiteral("models")).toObject().value(QStringLiteral("mask")).toObject();
     const bool changedFeed = m_state.value(QStringLiteral("feed_id")) != st.value(QStringLiteral("feed_id"));
+    const QString selectedMask = st.value(QStringLiteral("models")).toObject().value(QStringLiteral("mask")).toObject()
+        .value(QStringLiteral("selected")).toString();
+    if (m_display.present && (changedFeed || (!selectedMask.isEmpty()
+        && selectedMask != m_labelsRec.value(QStringLiteral("mask_model")).toString()))) {
+        m_display = {};
+        resetDisplayKeepAlive();
+        m_displayFeed.clear();
+        m_labelsRec = {};
+        m_labelsAt = {};
+        m_overlay->clear();
+    }
     m_state = st;
     const QVariantMap c = vm::chrome(st);
     for (auto it = c.cbegin(); it != c.cend(); ++it)
@@ -596,7 +662,7 @@ void Backend::applyState(const QJsonObject &st)
     refreshCounts();
     const QString empty = vm::emptyNote(st);
     setUi(QStringLiteral("emptyNote"), empty);
-    setUi(QStringLiteral("emptyVisible"), !empty.isEmpty());
+    setUi(QStringLiteral("emptyVisible"), !empty.isEmpty() && !m_display.present);
     m_serverRows->setRows(vm::serverRows(st));
     m_maskOpts->setRows(vm::modelOptions(st, QStringLiteral("mask")));
     m_counterOpts->setRows(vm::modelOptions(st, QStringLiteral("counter")));
@@ -652,6 +718,14 @@ void Backend::applyState(const QJsonObject &st)
 void Backend::applyPortal(const QJsonObject &st)
 {
     const auto portal = st.value(QStringLiteral("portal")).toObject();
+    const auto workers = disp::workers(portal);
+    m_workerOpts->setRows(disp::workerRows(workers));
+    setUi(QStringLiteral("workersVisible"), !workers.isEmpty());
+    int selectedWorker = -1;
+    for (int i = 0; i < workers.size(); ++i)
+        if (workers[i].state == QLatin1String("active") || workers[i].state == QLatin1String("lost")) { selectedWorker = i; break; }
+    if (QObject *o = m_controls.value(QStringLiteral("selWorker")))
+        o->setProperty("currentIndex", selectedWorker);
     const auto policy = portal.value(QStringLiteral("policy")).toObject();
     const bool present = !portal.isEmpty(), pending = portal.value(QStringLiteral("pending")).toBool();
     setUi(QStringLiteral("portalVisible"), present);
@@ -832,7 +906,7 @@ QString Backend::tierNow() const
 {
     if (!m_labelsAt.isValid())
         return QStringLiteral("fresh");
-    if (m_linkState != QLatin1String("online"))
+    if (!m_replaying && m_linkState != QLatin1String("online"))
         return QStringLiteral("lost");
     const QString power = m_state.value(QStringLiteral("power")).toObject().value(QStringLiteral("state")).toString();
     if (power == QLatin1String("paused") || power == QLatin1String("off"))
@@ -846,8 +920,23 @@ QString Backend::tierNow() const
 
 void Backend::onLabels(const QJsonObject &m)
 {
+    const QString model = m.value(QStringLiteral("mask_model")).toString();
+    if (model != m_displayModel) {
+        m_layerOverride.clear();
+        m_displayModel = model;
+    }
+    m_display = disp::parse(m.value(QStringLiteral("display")), false);
+    m_displayFeed = m.value(QStringLiteral("feed_id")).toString();
+    m_overlay->setDisplay(m_display);
     m_labelsRec = m;
     m_labelsAt = QDateTime::currentDateTime();
+    if (m_display.present) {
+        m_prevShown.clear();
+        m_names.clear();
+        m_overlay->setLabels(m);
+        refreshCounts();
+        return;
+    }
     const QJsonArray stacks = m.value(QStringLiteral("stacks")).toArray();
     m_names = est::assignNames(stacks, m_names, m_frameSize.width());
     m_overlay->setLabels(m);
@@ -868,7 +957,7 @@ void Backend::refreshCounts(const QList<int> &pulse)
 {
     m_tier = tierNow();
     const QString asOf = m_labelsAt.isValid() ? m_labelsAt.toString(QStringLiteral("HH:mm:ss")) : QString();
-    const QList<StackEst> ests = m_labelsRec.isEmpty() ? QList<StackEst>()
+    const QList<StackEst> ests = (m_display.present || m_labelsRec.isEmpty()) ? QList<StackEst>()
                                                        : est::build(m_labelsRec, m_names, m_tier, asOf, nullptr);
     m_overlay->setEstimates(ests, m_tier);
     QList<QVariantMap> rows;
@@ -887,11 +976,11 @@ void Backend::refreshCounts(const QList<int> &pulse)
                      {QStringLiteral("rangeNote"), e.rangeNote}, {QStringLiteral("rangeVisible"), !e.rangeNote.isEmpty()},
                      {QStringLiteral("pulse"), pulse.contains(e.track)}});
     }
-    m_stacks->setRows(rows);
+    m_stacks->setRows(m_display.present ? disp::panelRows(m_display, m_tier) : rows);
     // the takeover: when the counts are not fresh, say so across the video, with the clock time of the last count
     QString banner;
     const char *bt = vm::MUTED;
-    if (!ests.isEmpty() && m_tier != QLatin1String("fresh")) {
+    if ((m_display.present || !ests.isEmpty()) && m_tier != QLatin1String("fresh")) {
         const int ago = int(m_labelsAt.secsTo(QDateTime::currentDateTime()));
         if (m_tier == QLatin1String("lost"))
             banner = QStringLiteral("Connection lost · showing the counts from %1 (%2 s ago)").arg(asOf).arg(ago), bt = vm::BAD;
@@ -921,6 +1010,184 @@ void Backend::refreshCounts(const QList<int> &pulse)
     setUi(QStringLiteral("bannerVisible"), !banner.isEmpty());
     setUi(QStringLiteral("bannerText"), banner);
     setUi(QStringLiteral("bannerTint"), QString::fromLatin1(bt));
+    applyDisplay();
+}
+
+void Backend::applyDisplay()
+{
+    const auto &h = m_display.headline;
+    const bool headline = m_display.present && h.present;
+    const bool struck = m_tier != QLatin1String("fresh");
+    setUi(QStringLiteral("headlineVisible"), headline);
+    setUi(QStringLiteral("headlineLabel"), headline ? h.label : QString());
+    setUi(QStringLiteral("headlineValue"), headline ? h.value : QString());
+    setUi(QStringLiteral("headlineNote"), headline ? h.note : QString());
+    setUi(QStringLiteral("headlineTint"), struck ? QString::fromLatin1(vm::FAINT)
+        : h.state == QLatin1String("ok") ? QString::fromLatin1(vm::TEXT) : disp::color(h.state).name());
+    setUi(QStringLiteral("headlineStruck"), headline && struck);
+    setUi(QStringLiteral("legacyLayersVisible"), !m_display.present);
+    setUi(QStringLiteral("emptyVisible"), !m_ui->value(QStringLiteral("emptyNote")).toString().isEmpty() && !m_display.present);
+    setUi(QStringLiteral("bannerTop"), m_ui->value(QStringLiteral("bannerVisible")).toBool() ? 64 : 8);
+    m_banners->setRows(disp::bannerRows(m_globalDisplay, m_display));
+    QSet<QString> hidden;
+    setUi(QStringLiteral("dispLayersVisible"), m_display.present && !m_display.layers.isEmpty());
+    for (int i = 0; i < 8; ++i) {
+        const bool visible = m_display.present && i < m_display.layers.size();
+        const disp::Layer layer = visible ? m_display.layers[i] : disp::Layer{};
+        setUi(QStringLiteral("dispLayer%1Visible").arg(i), visible);
+        setUi(QStringLiteral("dispLayer%1Title").arg(i), layer.title);
+        setUi(QStringLiteral("dispLayer%1Note").arg(i), layer.note);
+        const bool on = visible && m_layerOverride.value(layer.id, layer.on);
+        if (visible && !on) hidden.insert(layer.id);
+        if (QObject *o = m_controls.value(QStringLiteral("dispLayer%1").arg(i)))
+            o->setProperty("checked", on);
+    }
+    m_overlay->setHiddenLayers(hidden);
+    for (int i = 0; i < 6; ++i) {
+        const bool visible = m_display.present && i < m_display.actions.size();
+        const disp::Action a = visible ? m_display.actions[i] : disp::Action{};
+        setUi(QStringLiteral("act%1Visible").arg(i), visible);
+        setUi(QStringLiteral("act%1Label").arg(i), visible ? a.label : QString());
+        setUi(QStringLiteral("act%1Enabled").arg(i), visible && a.enabled);
+    }
+    const auto &gh = m_globalDisplay.headline;
+    const bool globalHeadline = m_globalDisplay.present && gh.present;
+    setUi(QStringLiteral("gHeadlineVisible"), globalHeadline);
+    setUi(QStringLiteral("gHeadlineLabel"), globalHeadline ? gh.label : QString());
+    setUi(QStringLiteral("gHeadlineValue"), globalHeadline ? gh.value : QString());
+    setUi(QStringLiteral("gHeadlineNote"), globalHeadline ? gh.note : QString());
+    setUi(QStringLiteral("gHeadlineTint"), gh.state == QLatin1String("ok") ? QString::fromLatin1(vm::TEXT) : disp::color(gh.state).name());
+    for (int i = 0; i < 4; ++i) {
+        const bool visible = m_globalDisplay.present && i < m_globalDisplay.actions.size();
+        const disp::Action a = visible ? m_globalDisplay.actions[i] : disp::Action{};
+        setUi(QStringLiteral("gAct%1Visible").arg(i), visible);
+        setUi(QStringLiteral("gAct%1Label").arg(i), visible ? a.label : QString());
+        setUi(QStringLiteral("gAct%1Enabled").arg(i), visible && a.enabled);
+    }
+    if (!m_actionId.isEmpty()) {
+        const auto &actions = m_actionGlobal ? m_globalDisplay.actions : m_display.actions;
+        const bool exists = std::any_of(actions.cbegin(), actions.cend(), [this](const disp::Action &a) { return a.id == m_actionId && a.enabled && disp::sameAction(a, m_presentedAction); });
+        if (!exists || (!m_actionGlobal && (m_actionFeed != m_labelsRec.value(QStringLiteral("feed_id")) || m_actionModel != m_displayModel)))
+            closeActionSheet();
+    }
+}
+
+void Backend::pickWorker(int i)
+{
+    const auto workers = disp::workers(m_state.value(QStringLiteral("portal")).toObject());
+    if (i < 0 || i >= workers.size()) return;
+    const auto &worker = workers[i];
+    if (worker.state == QLatin1String("active") || worker.state == QLatin1String("lost")) return;
+    command(QStringLiteral("portal"), {{QStringLiteral("worker"), worker.id}});
+    applyPortal(m_state); // Show the applied worker until the server confirms the change.
+}
+
+void Backend::notifyBanners()
+{
+    const QString title = m_ui->value(QStringLiteral("serverName")).toString();
+    for (const bool global : {true, false}) {
+        const auto &display = global ? m_globalDisplay : m_display;
+        const QString scope = global ? QStringLiteral("global") : m_displayFeed;
+        for (const auto &b : display.banners)
+            if (b.notify && m_notified.first(scope.toStdString(), b.id.toStdString()))
+                platform::alert(title, b.text);
+    }
+}
+
+void Backend::pressAction(bool global, int i)
+{
+    const auto &actions = global ? m_globalDisplay.actions : m_display.actions;
+    if (i < 0 || i >= actions.size() || !actions[i].enabled) return;
+    const auto &a = actions[i];
+    closeActionSheet();
+    if (a.confirm.isEmpty() && a.input.kind.isEmpty()) {
+        sendAction(a, global, {});
+        return;
+    }
+    m_presentedAction = a;
+    m_actionId = a.id;
+    m_actionGlobal = global;
+    m_actionFeed = m_labelsRec.value(QStringLiteral("feed_id"));
+    m_actionModel = m_displayModel;
+    const bool number = a.input.kind == QLatin1String("number"), textInput = a.input.kind == QLatin1String("text");
+    setUi(QStringLiteral("actionSheetTitle"), a.label);
+    setUi(QStringLiteral("actionSheetText"), a.confirm);
+    setUi(QStringLiteral("actionFieldVisible"), number || textInput);
+    setUi(QStringLiteral("actionFieldHint"), a.input.label);
+    // TextInput counts UTF-16 units; submission enforces the protocol's code-point limit.
+    setUi(QStringLiteral("actionFieldMax"), textInput ? 2 * a.input.maxLen : 320);
+    setUi(QStringLiteral("actionChoiceVisible"), a.input.kind == QLatin1String("choice"));
+    if (QObject *o = m_controls.value(QStringLiteral("actionField"))) {
+        o->setProperty("text", number && a.input.hasValue ? QString::number(a.input.value, 'g', 15) : QString());
+        o->setProperty("inputMethodHints", int(number ? Qt::ImhFormattedNumbersOnly : Qt::ImhNone));
+    }
+    QList<QVariantMap> choices;
+    for (const auto &label : a.input.choiceLabels)
+        choices.append({{QStringLiteral("optLabel"), label}, {QStringLiteral("optOk"), true},
+                        {QStringLiteral("optTint"), QString::fromLatin1(vm::TEXT)}, {QStringLiteral("optNote"), QString()},
+                        {QStringLiteral("optNoteVisible"), false}, {QStringLiteral("optActive"), false}});
+    m_actionChoices->setRows(choices);
+    if (QObject *o = m_controls.value(QStringLiteral("actionChoice"))) o->setProperty("currentIndex", -1);
+    setUi(QStringLiteral("actionSheetVisible"), true);
+}
+
+void Backend::submitAction()
+{
+    if (m_actionId.isEmpty()) return;
+    const auto &actions = m_actionGlobal ? m_globalDisplay.actions : m_display.actions;
+    const auto found = std::find_if(actions.cbegin(), actions.cend(), [this](const disp::Action &a) { return a.id == m_actionId && a.enabled && disp::sameAction(a, m_presentedAction); });
+    if (found == actions.cend()) { closeActionSheet(); return; }
+    const auto a = *found;
+    QVariant value;
+    if (a.input.kind == QLatin1String("number")) {
+        const auto n = dispcore::checkNumber(a.input.number, text("actionField").toStdString());
+        if (!n.ok) { toast(QString::fromStdString(n.error), vm::WARN); return; }
+        // Avoid undefined conversion for valid integral doubles outside qint64's range.
+        if (a.input.number.integer && n.value >= -9223372036854775808.0 && n.value < 9223372036854775808.0)
+            value = QVariant::fromValue(qint64(n.value));
+        else value = n.value;
+    } else if (a.input.kind == QLatin1String("text")) {
+        const QString typed = text("actionField").trimmed();
+        if (typed.isEmpty()) { toast(QStringLiteral("Enter some text"), vm::WARN); return; }
+        if (typed.toUcs4().size() > a.input.maxLen) {
+            toast(QStringLiteral("Enter at most %1 characters").arg(a.input.maxLen), vm::WARN); return;
+        }
+        value = typed;
+    } else if (a.input.kind == QLatin1String("choice")) {
+        if (m_actionChoice < 0 || m_actionChoice >= a.input.choiceValues.size()) {
+            toast(QStringLiteral("Choose an option"), vm::WARN); return;
+        }
+        value = a.input.choiceValues[m_actionChoice];
+    }
+    sendAction(a, m_actionGlobal, value);
+    closeActionSheet();
+}
+
+void Backend::sendAction(const disp::Action &a, bool global, const QVariant &value)
+{
+    const QJsonValue feed = global ? QJsonValue(QJsonValue::Null) : m_labelsRec.value(QStringLiteral("feed_id"));
+    command(QStringLiteral("action"), disp::actionArgs(a, feed, value));
+}
+
+void Backend::closeActionSheet()
+{
+    m_actionId.clear();
+    m_actionChoice = -1;
+    m_actionChoices->setRows({});
+    setUi(QStringLiteral("actionSheetVisible"), false);
+    setUi(QStringLiteral("actionSheetTitle"), QString());
+    setUi(QStringLiteral("actionSheetText"), QString());
+    setUi(QStringLiteral("actionFieldVisible"), false);
+    setUi(QStringLiteral("actionFieldHint"), QString());
+    setUi(QStringLiteral("actionFieldMax"), 120);
+    setUi(QStringLiteral("actionChoiceVisible"), false);
+    if (QObject *o = m_controls.value(QStringLiteral("actionField"))) {
+        if (o->property("activeFocus").toBool()) {
+            o->setProperty("focus", false);
+            QGuiApplication::inputMethod()->hide();
+        }
+        o->setProperty("text", QString());
+    }
 }
 
 void Backend::setGlance(bool on)
@@ -986,6 +1253,12 @@ void Backend::back()
         return;
     }
     platform::moveToBackground();
+}
+
+void Backend::resetDisplayKeepAlive()
+{
+    m_keepText = m_ui->value(QStringLiteral("serverName")).toString();
+    platform::keepAliveText(m_keepText);
 }
 
 void Backend::updateKeepAlive()
