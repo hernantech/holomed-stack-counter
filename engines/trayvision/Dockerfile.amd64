@@ -57,6 +57,9 @@ ENV TV_HOME=/opt/holomed TV_ENGINE_DIR=/opt/holomed/app/engines/trayvision TV_MO
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONNOUSERSITE=1 NVIDIA_TF32_OVERRIDE=0 \
     HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 YOLO_OFFLINE=1 YOLO_AUTOINSTALL=False TOKENIZERS_PARALLELISM=false \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility MPLCONFIGDIR=/tmp/matplotlib YOLO_CONFIG_DIR=/tmp/Ultralytics
+# Direct import test of the vendored modules in both environments: a missing system package fails the build, not the start.
+RUN /home/holomedx/holomed/venv_hf/bin/python engines/trayvision/verify_imports.py main \
+ && /home/holomedx/holomed/venv_app/bin/python engines/trayvision/verify_imports.py hinge
 USER holomedx:holomedx
 HEALTHCHECK --interval=15s --timeout=5s --start-period=600s --retries=3 CMD ["python3", "-c", \
   "import json,os,sys,urllib.request as u; h=json.load(u.urlopen('http://127.0.0.1:%s/health' % os.environ['TV_ENGINE_PORT'], timeout=4)); sys.exit(0 if h.get('ready') and h.get('colsr_kernel',{}).get('hinge_loaded') else 1)"]
