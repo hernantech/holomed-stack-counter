@@ -1,0 +1,19 @@
+# systemd user unit for the camera-side app on the Thor. Installed by deploy/thor/deploy.sh to
+# ~/.config/systemd/user/holomed-portal.service (the account has linger on, so it starts at boot).
+# Site settings (cameras, forwarding policy, default model): ~/holomed/state/live/site.env.
+[Unit]
+Description=Holomed portal (camera side): camera feeds to the local box worker, viewers on the tailnet IP
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/holomed/releases/current
+Environment=PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1
+ExecStart=%h/holomed/service/run_portal.sh
+Restart=on-failure
+RestartSec=5
+Nice=5
+StandardOutput=append:%h/holomed/state/live/portal.log
+StandardError=append:%h/holomed/state/live/portal.log
+
+[Install]
+WantedBy=default.target
