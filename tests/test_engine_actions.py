@@ -208,6 +208,32 @@ class CaseRaceTests(EngineTestCase):
         until(self, lambda:any(m['type']=='result' and m['result']['seq']==2 for m in emitted))
         self.assertEqual([m['result']['seq'] for m in emitted if m['type']=='result'], [2])
 
+    def test_a_refused_action_keeps_the_read_in_flight(self):
+        import threading
+        from test_engine_bridge import until
+        entered, release = threading.Event(), threading.Event()
+        engine = make_engine(self.engine.url)
+        real = engine.infer
+        def infer(*args):
+            record = real(*args)
+            entered.set()
+            release.wait(2)
+            return record
+        engine.infer = infer
+        emitted = []
+        runtime = MultiWorkerRuntime(lambda feed:engine, emitted.append)
+        self.addCleanup(runtime.close)
+        self.addCleanup(release.set)
+        runtime.set_streams({'cam102':engine_stream(counter=True)})
+        until(self, lambda:runtime.states()['cam102']['ready'])
+        runtime.submit(meta(), self.frame)
+        self.assertTrue(entered.wait(2))
+        with self.assertRaisesRegex(ValueError, 'no action'):
+            runtime.action('cam102', 'no.such.action')       # a stale button: nothing changed, so nothing is discarded
+        release.set()
+        until(self, lambda:any(m['type']=='result' for m in emitted))
+        self.assertEqual([m['result']['seq'] for m in emitted if m['type']=='result'], [0])
+
 
 class ActionHookTests(EngineTestCase):
     def setUp(self):

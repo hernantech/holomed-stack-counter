@@ -183,10 +183,11 @@ class MultiWorkerRuntime:
             engine = context.get('engine') if context else None
             if engine is None or not context['state'].get('ready'):
                 raise ValueError('no model is running on this feed')
-            context['action_epoch'] = context.get('action_epoch', 0) + 1
-            context['actions_inflight'] = context.get('actions_inflight', 0) + 1
+            context['actions_inflight'] = context.get('actions_inflight', 0) + 1   # no new read starts meanwhile
         try:
             result = engine.action(action_id, value)
+            with self.cv:   # only an action that took effect makes a running read stale; a refused one changes nothing
+                context['action_epoch'] = context.get('action_epoch', 0) + 1
             try:
                 self.on_action(feed)
             except Exception as exc:   # the action itself worked; do not report it as failed
