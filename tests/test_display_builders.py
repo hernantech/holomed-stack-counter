@@ -220,3 +220,11 @@ class ReviewRegressionTests(unittest.TestCase):
         final = [r for r in records if r and r.get('count', {}).get('kind') == 'vote'][-1]
         rows = D.build(final)['rows']
         self.assertEqual([(r['value'], r['state']) for r in rows], [('4', 'ok'), ('8', 'ok')])
+    def test_repeated_alerts_make_one_banner(self):
+        same = dict(level='warn', text='Detector and cross-check disagree on 1 cell')
+        record = dense_record(stacks=1, points=4)
+        record['alerts'] = [same, dict(same), dict(level='alert', text='one', id='x'), dict(level='alert', text='two', id='x')]
+        D.attach(record)
+        self.assertIn('display', record)
+        banners = P.validate_display(record['display'])['banners']
+        self.assertEqual([(b['level'], b['text']) for b in banners], [('alert', 'one'), ('warn', same['text'])])

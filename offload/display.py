@@ -54,6 +54,8 @@ def _banners(record):
         key = '\n'.join((record['engine'].get('case_id', ''), alert['level'], alert['text']))
         banner = dict(id=alert.get('id') or 'a-' + hashlib.sha1(key.encode()).hexdigest()[:12],
                       level=alert['level'], text=_text(alert['text'], 200))
+        if any(b['id'] == banner['id'] for b in banners):
+            continue  # one banner per id: the contract needs unique ids, and a repeated alert is one alert
         if alert['level'] == 'alert':
             banner['notify'] = True
         banners.append(banner)
