@@ -13,6 +13,7 @@ import math
 import statistics
 import sys
 import time
+import threading
 from collections import Counter
 
 HEARTBEAT_S = 1.0
@@ -271,6 +272,21 @@ class VoteSession:
         self.last_record, self.last_emit_t, self.last_read_ms, self.last_read = None, None, 0., None
         self.stats = dict(finals=0, checks=0, resolved=0, unresolved=0, restarts=0, voided=0)
         self.feed = None
+        self.recount_lock = threading.Lock()
+        self.recount_pending = False
+
+    def request_recount(self):
+        with self.recount_lock:
+            self.recount_pending = True
+
+    def _take_recount(self):
+        with self.recount_lock:
+            pending, self.recount_pending = self.recount_pending, False
+        if pending:
+            self._void('requested')
+            self.stats['restarts'] += 1
+            self.last_emit_t = None
+        return pending
 
     # --- emission -------------------------------------------------------------------------------------------------
     def _emit(self, record, t):
@@ -355,6 +371,8 @@ class VoteSession:
     def step(self, frame, meta):
         t = meta['capture_monotonic_us'] / 1e6
         self.feed = meta.get('stream_id')
+        if self._take_recount():
+            return self.heartbeat(meta, empty=True)
         if self.gate.update(frame, t):  # the scene moved: void everything not yet final and drop the final
             self._void('moved')
             return self.heartbeat(meta, empty=True)
@@ -366,6 +384,8 @@ class VoteSession:
             if self.job['reads'] and t - self.job['last_t'] < self.cfg['interval_s']:
                 return self.heartbeat(meta)
             read = self._read(frame, meta)
+            if self._take_recount():
+                return self.heartbeat(meta, empty=True)
             if self.last_read.get('engine_swapped'):  # a different engine build answered: start the count again
                 self.job = dict(period=self.gate.period, reads=[], last_t=None, t0=self.clock())
                 self.stats['restarts'] += 1
@@ -387,6 +407,8 @@ class VoteSession:
             if t - self.recheck.last_t < self.cfg['interval_s']:
                 return self.heartbeat(meta)
             read = self._read(frame, meta)
+            if self._take_recount():
+                return self.heartbeat(meta, empty=True)
             outcome = 'restart' if self.last_read.get('engine_swapped') else self.recheck.add(read, t)
             if outcome == 'restart':
                 self.stats['restarts'] += 1

@@ -25,3 +25,24 @@ class CaseTests(EngineTestCase):
         now[0] = 1799; self.assertEqual(cases.current('f'), first)
         now[0] += 1801; self.assertNotEqual(cases.current('f'), first)
 
+class RecountTests(unittest.TestCase):       # FakeEngine, SessionTests, frame_meta from test_engine_vote
+    def run_frames(self, session, n, start): return [session.step(SessionTests.still, frame_meta(k)) for k in range(start, start + n)]
+    def test_count_again_voids_and_recounts(self):
+        engine = FakeEngine([[5, 7]] * 6); session = engine.session()
+        self.run_frames(session, 24, 0); self.assertEqual((engine.calls, session.state), (3, 'HOLD'))
+        session.request_recount()
+        out = [r for r in self.run_frames(session, 24, 24) if r is not None]
+        self.assertEqual(out[0]['stacks'], [])
+        self.assertEqual((engine.calls, session.state, session.stats['restarts']), (6, 'HOLD', 1))
+    def test_recount_during_a_read_discards_that_read(self):
+        engine = FakeEngine([[5, 7]] * 6); session = engine.session(); real = engine.read
+        def read(frame, m):
+            if engine.calls == 2: session.request_recount()      # pressed while read 3 is in flight
+            return real(frame, m)
+        session.read_fn = read
+        out = [r for r in self.run_frames(session, 14, 0) if r is not None]            # read 3 happens on frame 13
+        self.assertFalse(any(r.get('count', {}).get('kind') == 'vote' for r in out))
+        self.assertEqual(out[-1]['stacks'], [])
+        later = [r for r in self.run_frames(session, 12, 14) if r is not None and not r['engine']['vote']['heartbeat']]
+        self.assertEqual(later[-1]['count']['kind'], 'vote')
+
