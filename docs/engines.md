@@ -16,6 +16,14 @@ HOLOMED_ENGINE_TIMEOUT_S=60        # optional, per /infer request
 
 ## Contract summary
 
+Optional additions: each counted instance may send boolean `count.held` and
+`count.provisional`. The worker preserves them and maps true values to the legacy
+`occluded` and `warmup` flags respectively. A response may carry `alerts`, at most
+8 objects with `level` (`info`, `warn`, `alert`), `text` (1–240 characters), and
+optional `id` (1–64 characters). Invalid optional fields are contract violations.
+Vote records retain the alerts from the last read. An engine that sends none of
+them is unaffected.
+
 Every JSON body carries `"schema": "holomed-engine/1"`. Unknown keys are ignored on both sides.
 
 | Call | Purpose |
@@ -59,3 +67,35 @@ With the counter on, the worker (`offload/engine_vote.py`) then runs Sean's coun
 3. Check it against the contract before pointing a feed at it: `HOLOMED_ENGINES=name=http://127.0.0.1:<port> python tools/engine_probe.py --frame some_1080p.png` prints the catalog, health, one validated record and the per-island counts.
 4. Replay a clip the way the worker paces it: `tools/engine_probe.py --video clip.mp4 [--vote]`.
 5. Tests: `python -m pytest -q tests/test_engine_bridge.py tests/test_engine_tracker.py tests/test_engine_vote.py tests/test_box_entrypoint.py` (no GPU).
+
+### Case identity
+
+Every inference request carries `X-Case-ID`, an opaque per-feed case identifier
+that engines may ignore. A new value means a new box or case. The worker keeps
+it across configure calls, sessions and link drops, replacing it on "New box"
+or after 30 minutes without calls (`HOLOMED_CASE_IDLE_S`, default 1800 seconds).
+The identity is in worker process memory; a worker restart starts a new case.
+
+### Optional actions
+
+A model may list up to four `actions` using the action schema in `docs/display.md`,
+with ids at most 48 characters. Invalid action lists are ignored with a warning;
+the model remains usable. The worker prefixes these ids with `engine.` in its
+display and checks enabled state and the offered input before forwarding.
+
+`POST /action` accepts JSON `{"schema":"holomed-engine/1","model_id":"...",
+"action":"...","value":12}` (`value` is optional) and the `X-Case-ID` header.
+It returns `{"schema":"holomed-engine/1","ok":true,"message":"done"}`;
+`message` is optional, at most 200 characters, and explains refusals with
+`ok:false`. This endpoint is optional (404 means unsupported). It may arrive
+while `/infer` is in flight and must answer within 2 seconds, like `/health`.
+
+### Feed-independent display source
+
+`HOLOMED_GLOBAL_DISPLAY_FILE` optionally names a worker-local JSON file containing
+a state-scope display from `docs/display.md`. It is re-read by the worker's health
+hook, published when changed and replayed after reconnect; a missing, unreadable
+or invalid file clears it (invalid content is logged). With the variable unset
+there is no global display. Both camera-side and worker-local viewers see it on
+every feed. This is an interim source until the rule layer exists: its buttons
+currently answer "no handler for this action".

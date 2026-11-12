@@ -1,6 +1,7 @@
 #include "platform.h"
 
 #include <QSysInfo>
+#include <QDebug>
 
 namespace platform {
 
@@ -12,6 +13,11 @@ QString deviceName()
 QString deviceModel()
 {
     return QSysInfo::prettyProductName();
+}
+
+void alert(const QString &title, const QString &text)
+{
+    qInfo().noquote() << title << ":" << text;
 }
 
 void keepScreenOn(bool) {}

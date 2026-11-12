@@ -3,7 +3,22 @@
 
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
+#import <UserNotifications/UserNotifications.h>
 #include <sys/utsname.h>
+
+// UNUserNotificationCenter holds its delegate weakly; keep one for the app lifetime.
+@interface HoloAlertDelegate : NSObject <UNUserNotificationCenterDelegate>
+@end
+@implementation HoloAlertDelegate
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+      willPresentNotification:(UNNotification *)notification
+        withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler
+{
+    (void)center;
+    (void)notification;
+    completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound);
+}
+@end
 
 namespace platform {
 
@@ -96,6 +111,35 @@ void backgroundKeepAlive(bool on, const QString &)
             startSilence();
         else
             stopSilence();
+    });
+}
+
+void alert(const QString &title, const QString &text)
+{
+    NSString *heading = title.toNSString(), *body = text.toNSString();
+    dispatch_async(dispatch_get_main_queue(), ^{
+        static HoloAlertDelegate *delegate;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ delegate = [[HoloAlertDelegate alloc] init]; });
+        UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+        center.delegate = delegate;
+        // The system prompts only while authorization is undetermined; send the first alert after approval too.
+        [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
+                              completionHandler:^(BOOL granted, NSError *error) {
+            if (!granted) {
+                if (error) NSLog(@"alert authorization: %@", error);
+                return;
+            }
+            UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+            content.title = heading;
+            content.body = body;
+            content.sound = [UNNotificationSound defaultSound];
+            UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:[[NSUUID UUID] UUIDString]
+                                                                                  content:content trigger:nil];
+            [center addNotificationRequest:request withCompletionHandler:^(NSError *sendError) {
+                if (sendError) NSLog(@"alert: %@", sendError);
+            }];
+        }];
     });
 }
 

@@ -1043,3 +1043,32 @@ class VoteRoutingTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OptionalFieldTests(EngineTestCase):
+    def infer(self, edit):
+        self.engine.server.behaviour['mutate'] = lambda response, headers: edit(response)
+        return self.registry.infer(MID, self.frame, meta())
+    def test_held_and_provisional_reach_the_record_as_old_clients_read_them(self):
+        def edit(r): r['instances'][0]['count']['held'] = True; r['instances'][1]['count']['provisional'] = True
+        stacks = self.infer(edit)['stacks']
+        self.assertEqual([(s.get('held'), s['occluded'], s.get('provisional'), s.get('warmup')) for s in stacks],
+                         [(True, True, None, None), (None, False, True, True), (None, False, None, None)])
+        self.assertEqual([s['shown'] for s in stacks], [5, 8, 1])
+    def test_alerts_reach_the_record(self):
+        alerts = [dict(level='alert', text='Needle removed from cell 7'), dict(level='warn', text='x', id='flag')]
+        self.assertEqual(self.infer(lambda r: r.update(alerts=alerts))['alerts'], alerts)
+        self.assertNotIn('alerts', self.infer(lambda r: None))
+    def test_bad_optional_fields_are_contract_violations(self):
+        for edit in (lambda r: r['instances'][0]['count'].update(held='yes'),
+                     lambda r: r['instances'][0]['count'].update(provisional=1),
+                     lambda r: r.update(alerts={}), lambda r: r.update(alerts=[dict(level='red', text='x')]),
+                     lambda r: r.update(alerts=[dict(level='warn', text='')]),
+                     lambda r: r.update(alerts=[dict(level='warn', text='x' * 241)]),
+                     lambda r: r.update(alerts=[dict(level='info', text='x')] * 9)):
+            with self.assertRaisesRegex(ValueError, 'contract violation'): self.infer(edit)
+    def test_vote_records_carry_the_alerts_of_the_last_read(self):
+        read = self.registry.read(MID, self.frame, meta()); read['raw']['alerts'] = [dict(level='warn', text='x')]
+        record = self.registry.to_record(read, meta(), items=read['instances'], vote={},
+                                         count=dict(value=14, kind='vote', source='harness_vote'))
+        self.assertEqual(record['alerts'], [dict(level='warn', text='x')])

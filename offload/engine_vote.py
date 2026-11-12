@@ -13,6 +13,7 @@ import math
 import statistics
 import sys
 import time
+import threading
 from collections import Counter
 
 HEARTBEAT_S = 1.0
@@ -122,6 +123,16 @@ def cluster(reads, match):
     return clusters
 
 
+FRESHNESS = ('held', 'provisional')
+
+
+def engine_flags(members):
+    """The engine's freshness flags on the reads that gave an island a value. One carried (held) or provisional read
+    makes the voted island carried or provisional: a vote over mixed reads never shows a carried count as fresh."""
+    counts = [m['inst'].get('count') or {} for m in members if m['value'] is not None]
+    return {key: True for key in FRESHNESS if any(c.get(key) is True for c in counts)}
+
+
 def island_value(members, cfg):
     """(count or None, check, measured reads, null reads) of one cluster's members (islands).
 
@@ -157,7 +168,8 @@ def vote(reads, cfg):
         count, check, h, nulls = island_value([m[1] for m in c], cfg)
         latest = max(c, key=lambda m: m[0])[1]
         islands.append(dict(cx=_mean(c, 'cx'), cy=_mean(c, 'cy'), count=count, check=check, reads=h, n_seen=len(c),
-                            null_reads=nulls, fixed=latest['fixed'], inst=latest['inst']))
+                            null_reads=nulls, fixed=latest['fixed'], inst=latest['inst'],
+                            engine_flags=engine_flags([m[1] for m in c])))
     islands.sort(key=lambda i: (i['cy'], i['cx']))
     return dict(islands=islands, total=_total(islands), frame_totals=[r.get('total') for r in reads])
 
@@ -198,6 +210,7 @@ class Recheck:
                 island['null_reads'] = island.get('null_reads', 0) + 1
                 continue
             v = x['value'] if x['fixed'] else max(floor, x['value'])
+            island['engine_flags'] = dict(island.get('engine_flags', {}), **engine_flags([x]))  # a later read cannot erase a held one
             island['reads'] = island['reads'] + [v]
             if settled(island['reads'], equal) is not None:
                 island.update(count=v, check='resolved')
@@ -271,6 +284,23 @@ class VoteSession:
         self.last_record, self.last_emit_t, self.last_read_ms, self.last_read = None, None, 0., None
         self.stats = dict(finals=0, checks=0, resolved=0, unresolved=0, restarts=0, voided=0)
         self.feed = None
+        self.recount_lock = threading.Lock()
+        self.recount_pending = False
+
+    def request_recount(self):
+        with self.recount_lock:
+            self.recount_pending = True
+
+    def _take_recount(self):
+        with self.recount_lock:
+            pending, self.recount_pending = self.recount_pending, False
+        if pending:
+            self._void('requested')
+            self.stats['restarts'] += 1
+            self.last_emit_t = None
+            if self.last_read is not None:  # the empty records until the next read must not repeat the old read's alerts
+                self.last_read = dict(self.last_read, raw={k: v for k, v in self.last_read['raw'].items() if k != 'alerts'})
+        return pending
 
     # --- emission -------------------------------------------------------------------------------------------------
     def _emit(self, record, t):
@@ -307,7 +337,9 @@ class VoteSession:
         items = []
         for island in result['islands']:
             inst = dict(island['inst'])
-            inst['count'] = dict(value=island['count'], source=(island['inst'].get('count') or {}).get('source'))
+            # The latest read's own held/provisional flags are replaced by the ones of the reads that gave the value.
+            engine_count = {k: v for k, v in (inst.get('count') or {}).items() if k not in FRESHNESS}
+            inst['count'] = dict(engine_count, value=island['count'], **island.get('engine_flags', {}))
             flags = dict(reads=list(island['reads']), n_seen=island['n_seen'])
             if island.get('null_reads'):
                 flags['null_reads'] = island['null_reads']  # reads where the engine could not count this island
@@ -355,6 +387,8 @@ class VoteSession:
     def step(self, frame, meta):
         t = meta['capture_monotonic_us'] / 1e6
         self.feed = meta.get('stream_id')
+        if self._take_recount():
+            return self.heartbeat(meta, empty=True)
         if self.gate.update(frame, t):  # the scene moved: void everything not yet final and drop the final
             self._void('moved')
             return self.heartbeat(meta, empty=True)
@@ -366,6 +400,8 @@ class VoteSession:
             if self.job['reads'] and t - self.job['last_t'] < self.cfg['interval_s']:
                 return self.heartbeat(meta)
             read = self._read(frame, meta)
+            if self._take_recount():
+                return self.heartbeat(meta, empty=True)
             if self.last_read.get('engine_swapped'):  # a different engine build answered: start the count again
                 self.job = dict(period=self.gate.period, reads=[], last_t=None, t0=self.clock())
                 self.stats['restarts'] += 1
@@ -387,6 +423,8 @@ class VoteSession:
             if t - self.recheck.last_t < self.cfg['interval_s']:
                 return self.heartbeat(meta)
             read = self._read(frame, meta)
+            if self._take_recount():
+                return self.heartbeat(meta, empty=True)
             outcome = 'restart' if self.last_read.get('engine_swapped') else self.recheck.add(read, t)
             if outcome == 'restart':
                 self.stats['restarts'] += 1

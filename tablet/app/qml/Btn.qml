@@ -3,6 +3,7 @@ import QtQuick.Controls.Basic
 
 // A quiet outlined button.
 Button {
+    property bool plainText: false
     id: b
 
     hoverEnabled: true
@@ -11,6 +12,7 @@ Button {
     rightPadding: 18
     contentItem: Text {
         text: b.text
+        textFormat: b.plainText ? Text.PlainText : Text.AutoText
         color: Theme.text
         font.weight: Font.Medium
         horizontalAlignment: Text.AlignHCenter

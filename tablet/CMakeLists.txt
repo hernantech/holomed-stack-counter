@@ -16,6 +16,8 @@ set(HOLO_BUNDLE_ID "ai.galoislabs.holomed.tablet" CACHE STRING "iOS bundle id / 
 set(HOLO_TEAM_ID "" CACHE STRING "Apple development team id (Xcode > Settings > Accounts)")
 
 qt_add_executable(HoloTablet
+    app/display.h app/display.cpp app/overlay_display.cpp
+    app/displaycore.h app/displaycore.cpp
     app/main.cpp
     app/backend.cpp app/backend.h
     app/rowsmodel.cpp app/rowsmodel.h
@@ -72,7 +74,7 @@ endif()
 if(IOS)
     target_sources(HoloTablet PRIVATE app/platform_ios.mm platform/ios/Assets.xcassets)     # AppIcon: the HoloMedX mark
     set_source_files_properties(platform/ios/Assets.xcassets PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
-    target_link_libraries(HoloTablet PRIVATE "-framework UIKit" "-framework AVFoundation")
+    target_link_libraries(HoloTablet PRIVATE "-framework UIKit" "-framework AVFoundation" "-framework UserNotifications")
     set_source_files_properties(app/platform_ios.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
     set_target_properties(HoloTablet PROPERTIES
         MACOSX_BUNDLE TRUE

@@ -98,6 +98,11 @@ class MultiViewerLink:
         state['feed_id'] = fid
         state['portal'] = copy.deepcopy(self.controller.portal_state())
         state['link'] = self.status(public=True)
+        state.pop('display', None)
+        source = getattr(self.controller, 'global_display', None)
+        display = source() if source else None
+        if display is not None:
+            state['display'] = copy.deepcopy(display)
         return state
 
     def _welcome(self, c, video=None):

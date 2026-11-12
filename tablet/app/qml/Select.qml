@@ -6,6 +6,7 @@ import QtQuick.Shapes
 // A drop-down list. C++ sets `currentIndex` and listens for `activated`. Rows come from a model with the roles optLabel,
 // optOk (can be picked), optTint (label colour), optNote and optNoteVisible (a small second line), optActive (the running one).
 ComboBox {
+    property bool plainText: false
     id: cb
 
     textRole: "optLabel"
@@ -16,6 +17,7 @@ ComboBox {
 
     contentItem: Text {
         text: cb.displayText
+        textFormat: cb.plainText ? Text.PlainText : Text.AutoText
         color: Theme.text
         font.pixelSize: 16
         verticalAlignment: Text.AlignVCenter
@@ -62,8 +64,8 @@ ComboBox {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 2
-                Text { text: optLabel; color: optTint; font.pixelSize: 14; elide: Text.ElideRight; Layout.fillWidth: true }
-                Text { visible: optNoteVisible; text: optNote; color: Theme.faint; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Text { text: optLabel; textFormat: cb.plainText ? Text.PlainText : Text.AutoText; color: optTint; font.pixelSize: 14; elide: Text.ElideRight; Layout.fillWidth: true }
+                Text { visible: optNoteVisible; text: optNote; textFormat: cb.plainText ? Text.PlainText : Text.AutoText; color: Theme.faint; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
             }
             Rectangle { visible: optActive; Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4; color: Theme.accent; Layout.alignment: Qt.AlignVCenter }
         }

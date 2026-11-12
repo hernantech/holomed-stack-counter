@@ -197,3 +197,57 @@ It renders the app offscreen through Qt's RHI on Metal, connects, waits, saves a
   - Tokens are 32 random bytes. The server stores only their SHA-256, and never logs them.
 - **What reaches the tablet:** camera credentials never do. The tablet also never sees the pairing code in the state it receives.
 - **Development builds** keep the token in the app's private settings. A move to the Keychain / Keystore comes before any distribution.
+
+## Display lists
+
+The server decides the headline, shapes and labels, Count rows and Details, banners, layer names and defaults,
+and action labels/confirmation/input. The tablet applies its own freshness styling and local layer overrides.
+The frozen contract is [docs/display.md](../docs/display.md). With no display, the legacy view stays in use;
+with no worker list, the Worker section stays hidden. Global banners precede feed banners, and global actions
+send a null feed. Notifications are once per scope/id in the current 256-entry app-run history, including across reconnects.
+
+These commands require a rebuilt Mac app; they have not been rendered on the Linux implementation machine.
+Run from the repository root. `--replay` accepts a message object or an array of message objects, can be repeated,
+and applies files/messages in order. It does not connect or send commands. `--state` and `--replay` snapshots wait
+only for `--after`, not for video; bad input or failure to save exits nonzero. Files draw over an empty video area.
+
+| Fixture | Expected view |
+|---|---|
+| `tv_final.labels.json` | Values 4, 8, 9, –; third row Check with reads in Details, fourth unreadable; unknown total; four pills. |
+| `tv_provisional.labels.json` | Total 12, settling; Read 1 of 3; two settling rows. |
+| `needle.labels.json` | Held 34, dashed box, cell dots and labels, two alert/warning banners, three layer switches, New box confirmation. |
+| `legacy.labels.json` | Existing stack estimate 8, legacy layer controls, no display headline/banners/actions. |
+| `global.state.json` | Global expected-count headline, alert, number/text/disabled-choice actions, above feed content. |
+| `workers.state.json` | System Worker selector with active Thor box and idle H100; no global display. |
+
+```bash
+build/tablet-mac/HoloTablet.app/Contents/MacOS/HoloTablet --snapshot final.png --replay tests/fixtures/display/tv_final.labels.json --after 2 --tab 0
+build/tablet-mac/HoloTablet.app/Contents/MacOS/HoloTablet --snapshot provisional.png --replay tests/fixtures/display/tv_provisional.labels.json --after 2 --tab 0
+build/tablet-mac/HoloTablet.app/Contents/MacOS/HoloTablet --snapshot layers.png --replay tests/fixtures/display/needle.labels.json --after 2 --tab 1
+build/tablet-mac/HoloTablet.app/Contents/MacOS/HoloTablet --snapshot legacy.png --replay tests/fixtures/display/legacy.labels.json --after 2 --tab 0
+build/tablet-mac/HoloTablet.app/Contents/MacOS/HoloTablet --snapshot global.png --replay tests/fixtures/display/global.state.json --replay tests/fixtures/display/needle.labels.json --after 2 --tab 0
+build/tablet-mac/HoloTablet.app/Contents/MacOS/HoloTablet --snapshot workers.png --replay tests/fixtures/display/workers.state.json --after 2 --tab 3
+build/tablet-mac/HoloTablet.app/Contents/MacOS/HoloTablet --snapshot glance.png --replay tests/fixtures/display/tv_provisional.labels.json --after 2 --glance
+build/tablet-mac/HoloTablet.app/Contents/MacOS/HoloTablet --snapshot fallback.png --replay tests/fixtures/display/needle.labels.json --replay tests/fixtures/display/legacy.labels.json --after 2 --tab 0
+```
+
+For interactive inspection, omit `--snapshot`; `--tab` and `--glance` also work with interactive replay.
+An action sheet can be opened in replay, but submission cannot reach a server. For choice input, use a local copy
+of the global fixture with that action enabled; keep the contract fixtures unchanged.
+
+### What to check on a device
+
+- Build Mac, Android and iOS: Qt/QML compilation, native notification APIs and Android activity registration.
+- Every fixture looks as its table row says, including Details, labels, text wrapping and all layer switches. In local fixture copies, test literal markup-like text and overlapping point/outline entries in both list orders.
+- Switching to a legacy model or an old server leaves no previous display element behind, including the Android keep-alive count while the next result is pending; global absence clears global content. Legacy pulse timing and panel spacing stay unchanged.
+- Stale, paused and lost tiers grey and strike display values; lost outlines dash; explicit disconnect clears displays.
+- An action with confirm, a number input with the on-screen keyboard, text/choice input, validation errors and an error reply work; success replies toast their message. A changed action definition or removed action closes its open sheet; unchanged updates preserve typed input.
+- One notification with sound per alert banner on Android and iOS, foreground and background; initial permission approval retains the first alert; reconnect repeats do not notify, new ids do.
+- Glance shows the headline, including long labels/notes; zoom keeps pills and points at a constant on-screen size.
+- The worker picker with `workers.state.json` shows the current worker; current-row picks do nothing; other picks wait for applied state on a live server.
+
+Local verification (source checks do not compile Qt/QML or exercise platform APIs):
+
+```bash
+python -m pytest -q tests/test_tablet_display_core.py tests/test_tablet_display.py tests/test_tablet_overlay.py tests/test_tablet_campaign_selector.py tests/test_tablet_link_decode.py tests/test_offload_source_ui.py tests/test_offload_viewer_portal.py
+```

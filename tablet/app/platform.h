@@ -12,6 +12,7 @@ void keepScreenOn(bool on);
 // Keep the app running while it is in the background and connected (iOS: a silent, mixed audio session; Android: a
 // foreground service with a notification showing `text`). Off: the OS suspends the app as usual.
 void backgroundKeepAlive(bool on, const QString &text);
+void alert(const QString &title, const QString &text); // one local notification, with sound
 void keepAliveText(const QString &text);              // the Android notification's line (counts); no-op elsewhere
 // Android Back with nothing left to close: the app goes to the background as with Home (it stays connected). No-op elsewhere.
 void moveToBackground();

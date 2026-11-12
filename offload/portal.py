@@ -8,6 +8,7 @@ import signal
 import threading
 import time
 
+from . import protocol as P
 from .edge import ALIASES, DEFAULT_FEEDS, EdgeGateway, SyntheticSource, tablet_module
 from .policy import FEED_IDS, forwarded_feeds, normalize_policy, profile_for, profile_settings
 from .uplink import UplinkRendition
@@ -302,12 +303,21 @@ class PortalController:
         self.policy = normalize_policy({})
         self.pending, self.error, self.applied_once = True, None, False
         self.active_descriptors = {}
+        self._global_display = None
         self.gateways = {f: PortalFeed(self, f, self.config.get(f, {'configured': False, 'label': f})) for f in FEED_IDS}
         self.feeds = {f: FeedView(g) for f, g in self.gateways.items()}
         self.thread = threading.Thread(target=self._run, daemon=True, name='portal-orchestrator')
         self.request_started = time.monotonic()
         self.last_telemetry = 0
         self.preparing_target = None
+
+    def on_display(self, display):
+        with self.lock:
+            self._global_display = copy.deepcopy(display)
+
+    def global_display(self):
+        with self.lock:
+            return copy.deepcopy(self._global_display)
 
     def start(self):
         self.thread.start(); self.wake.set(); return self
@@ -589,6 +599,19 @@ class PortalController:
 
     def command(self, feed_id, op, args):
         if not isinstance(args, dict): raise ValueError('command args must be an object')
+        if op == 'action':
+            P.validate_action_args(args)
+            target = args.get('feed', feed_id)
+            if target is not None:
+                fid = ALIASES.get(target, target)
+                if fid not in self.gateways:
+                    raise ValueError('unknown feed')
+                with self.lock:
+                    descriptor = self.active_descriptors.get(fid)
+                    if descriptor is None:
+                        raise ValueError('feed is not currently forwarded/active')
+                    target = descriptor['stream_id']
+            return self.worker.request_action(target, args['id'], args.get('value'))
         if op == 'portal': return self.request_policy(args)
         if op == 'configure_source': return self.configure_source(args)
         fid = ALIASES.get(feed_id, feed_id)
@@ -674,7 +697,7 @@ def main(argv=None):
     viewer = MultiViewerLink(controller.feeds, controller, host=args.viewer_host, port=args.viewer_port,
                               folder=str(Path(args.folder) / 'viewers'), max_clients=args.max_viewers)
     worker = WorkerServer(args.worker_host, args.worker_port, viewer.trust.context(),
-        load_token(args.worker_token_file), controller.on_result, controller.on_state, on_command=controller.command)
+        load_token(args.worker_token_file), controller.on_result, controller.on_state, on_command=controller.command, on_display=controller.on_display)
     controller.worker, controller.viewer = worker, viewer
     stopped = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM): signal.signal(sig, lambda *_: stopped.set())

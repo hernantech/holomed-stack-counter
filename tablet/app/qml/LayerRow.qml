@@ -3,6 +3,7 @@ import QtQuick.Layouts
 
 // A layer you can show or hide: a colour key, its name and what it draws, and the switch (named by toggleName).
 RowLayout {
+    property bool plainText: false
     id: row
     property alias toggleName: tg.objectName
     property string title: ""
@@ -23,8 +24,8 @@ RowLayout {
     ColumnLayout {
         Layout.fillWidth: true
         spacing: 2
-        Text { text: row.title; color: Theme.text; font.pixelSize: 15 }
-        Text { text: row.subtitle; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+        Text { text: row.title; textFormat: row.plainText ? Text.PlainText : Text.AutoText; color: Theme.text; font.pixelSize: 15 }
+        Text { text: row.subtitle; textFormat: row.plainText ? Text.PlainText : Text.AutoText; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
     }
     Toggle { id: tg; Layout.alignment: Qt.AlignTop }
 }

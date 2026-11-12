@@ -13,14 +13,18 @@ import hashlib
 import http.client
 import json
 import math
+import logging
 import os
 import re
 import time
+import threading
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
 
+from . import protocol as P
 from .campaign import RetryableCampaignError
 from .engine_vote import parse_polygon, parse_vote
 
@@ -29,12 +33,64 @@ PREFIX = 'engine_'
 NAME = re.compile(r'[a-z][a-z0-9]{0,31}')
 MODEL = re.compile(r'[a-z0-9][a-z0-9_]{0,63}')
 TASKS = ('segmentation', 'classification', 'count')
+ALERT_LEVELS = ('info', 'warn', 'alert')
+MAX_ALERTS = 8
 GRID = (1920, 1080)  # every record's overlay grid (the worker's result frame)
 MAX_ENGINES, MAX_MODELS, MAX_ACCEPTS, MAX_CLASSES = 8, 64, 8, 256
 MAX_RESPONSE = 16 * 1024 * 1024
 MAX_INSTANCES, MAX_POLYS, MAX_POINTS = 2000, 256, 4096
 SOFT_RECORD, HARD_RECORD = 1024 * 1024, int(3.5 * 1024 * 1024)  # worker JSON limit is 4 MB
 CATALOG_TTL, META_TIMEOUT, DEFAULT_TIMEOUT = 15., 2., 60.
+
+
+def check_action_value(action, value):
+    """Enforce the offered input again at the worker boundary."""
+    if action.get('enabled', True) is False:
+        raise ValueError('this action is disabled')
+    spec = action.get('input')
+    if not spec:
+        if value is not None:
+            raise ValueError('this action takes no value')
+        return
+    kind = spec['kind']
+    if kind == 'number':
+        if (not _finite(value) or (spec.get('integer') and value != int(value))
+                or ('min' in spec and value < spec['min']) or ('max' in spec and value > spec['max'])):
+            raise ValueError('invalid action number')
+    elif kind == 'text':
+        if not isinstance(value, str) or not value.strip() or len(value) > spec.get('max_len', 120):
+            raise ValueError('invalid action text')
+    elif kind == 'choice':
+        if not isinstance(value, str) or value not in [c['value'] for c in spec['choices']]:
+            raise ValueError('invalid action choice')
+
+
+class CaseRegistry:
+    """Process-wide feed identity, independent of engine/link sessions."""
+    def __init__(self, idle_s=1800.0, clock=time.monotonic):
+        if not math.isfinite(idle_s) or idle_s <= 0:
+            raise ValueError('HOLOMED_CASE_IDLE_S must be positive and finite')
+        self.idle_s, self.clock = idle_s, clock
+        self.cases = {}
+        self.lock = threading.Lock()
+
+    def current(self, feed):
+        with self.lock:
+            now = self.clock()
+            case, last = self.cases.get(feed, (None, now))
+            if case is None or now - last > self.idle_s:
+                case = uuid.uuid4().hex
+            self.cases[feed] = (case, now)
+            return case
+
+    def new(self, feed):
+        with self.lock:
+            case = uuid.uuid4().hex
+            self.cases[feed] = (case, self.clock())
+            return case
+
+
+CASES = CaseRegistry(float(os.environ.get('HOLOMED_CASE_IDLE_S', '1800')))
 
 
 class RetryableEngineError(RetryableCampaignError):
@@ -192,7 +248,15 @@ def validate_catalog(raw):
             problems.append(f'invalid scene block: {exc}')
         artifacts = m.get('artifacts')
         artifacts = {str(k)[:128]: str(v)[:128] for k, v in list(artifacts.items())[:64]} if isinstance(artifacts, dict) else None
-        out.append(dict(id=mid, label=label, task=m['task'], accepts=[list(a) for a in accepts], classes=list(classes),
+        actions = m.get('actions', [])
+        try:
+            P.validate_display(dict(v=1, actions=actions))
+            if len(actions) > 4 or any(len(a['id']) > 48 for a in actions):
+                raise ValueError('at most 4 actions with ids at most 48 characters')
+        except ValueError as exc:
+            logging.getLogger(__name__).warning('engine %s: actions ignored: %s', engine['name'], exc)
+            actions = []
+        out.append(dict(id=mid, actions=copy.deepcopy(actions), label=label, task=m['task'], accepts=[list(a) for a in accepts], classes=list(classes),
                         counting=dict(per_instance=counting.get('per_instance', False), image=counting.get('image', False)),
                         enabled=m['enabled'], reason=reason, qualification=_trim(q),
                         vote=vote, scene_polygon=polygon, artifacts=artifacts, problems=problems))
@@ -262,6 +326,18 @@ def validate_response(raw, model, model_id, identity, width, height):
             if (not isinstance(count, dict) or 'value' not in count or not _count_value(count['value'])
                     or not isinstance(count.get('source', ''), str)):
                 raise bad('instance count must be {"value": int >= 0 or null, "source": str}')
+            for key in ('held', 'provisional'):
+                if key in count and type(count[key]) is not bool:
+                    raise bad(f'count.{key} must be bool')
+    if 'alerts' in raw:
+        alerts = raw['alerts']
+        if not isinstance(alerts, list) or len(alerts) > MAX_ALERTS:
+            raise bad('alerts must be a list of at most 8 entries')
+        for alert in alerts:
+            if (not isinstance(alert, dict) or alert.get('level') not in ALERT_LEVELS
+                    or not isinstance(alert.get('text'), str) or not 1 <= len(alert['text']) <= 240
+                    or ('id' in alert and (not isinstance(alert['id'], str) or not 1 <= len(alert['id']) <= 64))):
+                raise bad('invalid alert')
     count = raw.get('count')
     if counting['image']:
         if (not isinstance(count, dict) or 'value' not in count or not _count_value(count['value'])
@@ -340,13 +416,34 @@ class EngineClient:
     def health(self):
         return validate_health(self._request('/health'))
 
-    def infer_raw(self, model, frame, identity):
+    def action(self, model, action_id, value=None, case_id=None):
+        body = dict(schema=SCHEMA, model_id=model['model_id'], action=action_id)
+        if value is not None:
+            body['value'] = value
+        headers = {'Content-Type': 'application/json'}
+        if case_id is not None:
+            headers['X-Case-ID'] = case_id
+        try:
+            response = self._request('/action', json.dumps(body, allow_nan=False).encode(), headers, timeout=2.)
+        except Exception as exc:
+            if isinstance(exc.__cause__, urllib.error.HTTPError) and exc.__cause__.code == 404:
+                raise ValueError(f'engine {self.name} does not accept actions') from exc
+            raise ValueError(str(exc)) from exc
+        if (response.get('schema') != SCHEMA or type(response.get('ok')) is not bool
+                or ('message' in response and (not isinstance(response['message'], str) or len(response['message']) > 200))):
+            raise ValueError('engine action contract violation')
+        if not response['ok']:
+            raise ValueError(response.get('message') or 'engine refused the action')
+        return {'message': response['message']} if 'message' in response else {}
+
+    def infer_raw(self, model, frame, identity, case_id=None):
         """POST one HxWx3 uint8 BGR frame; `model` is a catalog row (classes, counting)."""
         import numpy as np
         height, width = frame.shape[:2]
         raw = self._request('/infer', np.ascontiguousarray(frame).tobytes(),
                             {'Content-Type': 'application/octet-stream', 'X-Model-ID': model['model_id'],
-                             'X-Frame-Identity': identity, 'X-Frame-Width': str(width), 'X-Frame-Height': str(height)},
+                             'X-Frame-Identity': identity, 'X-Frame-Width': str(width), 'X-Frame-Height': str(height),
+                             **({'X-Case-ID': case_id} if case_id is not None else {})},
                             timeout=self.timeout)
         return validate_response(raw, model, model['model_id'], identity, width, height)
 
@@ -457,7 +554,7 @@ class EngineRegistry:
         enabled = m['enabled'] and not problems
         reason = '; '.join(problems) if problems else m['reason'] or ('' if m['enabled'] else 'disabled by the engine')
         return dict(id=f'{PREFIX}{name}_{m["id"]}', model_id=m['id'], engine=name, engine_version=version,
-                    label=m['label'],
+                    label=m['label'], actions=copy.deepcopy(m.get('actions', [])),
                     kind='campaign',  # deployed clients pick the input/output/qualification note formatter on this
                     service='engine',
                     enabled=enabled, reason=reason,
@@ -564,7 +661,8 @@ class EngineRegistry:
             raise RuntimeError(row['reason'] or 'engine model disabled')
         send, sent_w, sent_h = fit_frame(frame, row['accepts'])
         identity = frame_identity(meta)
-        raw = client.infer_raw(row, send, identity)
+        case_id = CASES.current(meta['stream_id'])
+        raw = client.infer_raw(row, send, identity, case_id=case_id)
         echo = raw.get('engine')
         swapped = isinstance(echo, dict) and echo.get('version', row['engine_version']) != row['engine_version']
         if swapped:  # another engine build answered: refresh the catalog on the next look
@@ -579,7 +677,7 @@ class EngineRegistry:
                              centre=None if centre is None else [round(centre[0] * sx, 2), round(centre[1] * sy, 2)],
                              area=None if area is None else area * sx * sy))
         return dict(full_id=full_id, name=name, model_id=mid, row=row, identity=identity, sent_wh=[sent_w, sent_h],
-                    raw=raw, instances=inst, elapsed_ms=(time.monotonic() - started) * 1000, engine_swapped=swapped)
+                    raw=raw, case_id=case_id, instances=inst, elapsed_ms=(time.monotonic() - started) * 1000, engine_swapped=swapped)
 
     def blank_read(self, full_id):
         """A read-shaped context with no instances (for records before the first read), or None if the row is unknown."""
@@ -608,6 +706,26 @@ class EngineRegistry:
         show_counts = bool(counter and row['counting']['per_instance'])
         heads = PREFIX + name + (f"_vote{row['vote']['reads']}" if vote is not None and row.get('vote') else '')
         raw, elapsed = read['raw'], read['elapsed_ms']
+        stacks = []
+        for item in inst if show_counts else []:
+            c = item.get('count')
+            if not isinstance(c, dict):
+                continue
+            stack = dict(track=item['track'], shown=c['value'],
+                         pool=None if c['value'] is None else float(c['value']),
+                         polys=item['polys'], roi=item['xyxy'], skipped=False, occluded=False,
+                         name=item['class_name'], count_source=c.get('source'),
+                         centre=item.get('centre'), area=item.get('area'), score=item['score'], attrs=item.get('attrs'))
+            stack.update(item.get('vote', {}))
+            if 'held' in c:
+                stack.update(held=c['held'])
+                if c['held']:
+                    stack.update(occluded=True)
+            if 'provisional' in c:
+                stack.update(provisional=c['provisional'])
+                if c['provisional']:
+                    stack.update(warmup=True)
+            stacks.append(stack)
         record = dict(
             type='update', uid=identity, seq=meta['seq'], wall=time.time(), source=meta['stream_id'],
             mask_model=full_id, counter=show_counts,
@@ -617,17 +735,15 @@ class EngineRegistry:
             n_inst=len(inst), classes=dict(Counter(i['class_name'] for i in inst)),
             instances=[dict(name=i['class_name'], class_id=classes.index(i['class_name']), score=i['score'],
                             xyxy=i['xyxy'], polys=i['polys'], track=i['track'], source_instance_id=i['id']) for i in inst],
-            stacks=[dict(track=i['track'], shown=i['count']['value'],
-                         pool=None if i['count']['value'] is None else float(i['count']['value']),
-                         polys=i['polys'], roi=i['xyxy'], skipped=False, occluded=False,
-                         name=i['class_name'], count_source=i['count'].get('source'),
-                         centre=i.get('centre'), area=i.get('area'), score=i['score'], attrs=i.get('attrs'),
-                         **i.get('vote', {}))
-                    for i in inst if isinstance(i.get('count'), dict)] if show_counts else [],
+            stacks=stacks,
             t_ms=dict(raw.get('timings_ms', {}), bridge_total=elapsed, total=elapsed),
             rate_hz=1000 / max(elapsed, 1e-6),
             engine=dict(name=name, version=row['engine_version'], model_id=read['model_id'], frame_identity=read['identity'],
                         metadata=raw['metadata'], sent_wh=read['sent_wh']))
+        if read.get('case_id') is not None:
+            record['engine']['case_id'] = read['case_id']
+        if 'alerts' in raw:
+            record['alerts'] = copy.deepcopy(raw['alerts'])
         if vote is not None:
             record['engine']['vote'] = vote
         if counter and count is not None:

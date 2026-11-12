@@ -171,8 +171,32 @@ class MultiWorkerRuntime:
         self.cv = threading.Condition()
         self.contexts, self.retired = {}, []
         self.counter, self.cursor, self.stopped = 0, 0, False
+        self.on_action = lambda feed: None   # called with no lock held, after an action finished on a feed
         self.thread = threading.Thread(target=self._run, daemon=True, name='multi-cloud-inference')
         self.thread.start()
+
+    def action(self, feed, action_id, value=None):
+        if feed is None:
+            raise ValueError('no handler for this action')
+        with self.cv:
+            context = self.contexts.get(feed)
+            engine = context.get('engine') if context else None
+            if engine is None or not context['state'].get('ready'):
+                raise ValueError('no model is running on this feed')
+            context['actions_inflight'] = context.get('actions_inflight', 0) + 1   # no new read starts meanwhile
+        try:
+            result = engine.action(action_id, value)
+            with self.cv:   # only an action that took effect makes a running read stale; a refused one changes nothing
+                context['action_epoch'] = context.get('action_epoch', 0) + 1
+            try:
+                self.on_action(feed)
+            except Exception as exc:   # the action itself worked; do not report it as failed
+                print(f'worker action cleanup failed: {type(exc).__name__}', flush=True)
+            return result
+        finally:
+            with self.cv:
+                context['actions_inflight'] -= 1
+                self.cv.notify_all()
 
     @staticmethod
     def initial_state(stream):
@@ -258,14 +282,14 @@ class MultiWorkerRuntime:
                         for offset in range(len(items)):
                             index=(self.cursor+offset)%len(items)
                             feed,c=items[index]
-                            if c['configure'] or (c['pending'] is not None and time.monotonic()>=c['next_infer']):
+                            if c['configure'] or (not c.get('actions_inflight') and c['pending'] is not None and time.monotonic()>=c['next_infer']):
                                 eligible.append((index,feed,c))
                         if eligible:
                             index,feed,c=eligible[0];self.cursor=(index+1)%len(items)
                             if c['configure']:c['configure']=False;job=('configure',feed,c)
                             else:
                                 pending,c['pending']=c['pending'],None
-                                job=('infer',feed,c,pending)
+                                job=('infer',feed,c,pending,c.get('action_epoch', 0))
                             break
                         self.cv.wait(.05)
                 if job[0]=='close':
@@ -297,7 +321,7 @@ class MultiWorkerRuntime:
                         record.update({k:meta[k] for k in ('stream_id','session_id','config_epoch','seq','capture_monotonic_us')})
                         P.validate_result(record)
                         with self.cv:
-                            if self._current(feed,c):
+                            if self._current(feed,c) and c.get('action_epoch', 0) == rest[1]:
                                 if getattr(c['engine'], 'campaign_model', None) or getattr(c['engine'], 'engine_model', None):
                                     state=dict(c['engine'].state(), inference_enabled=True)
                                     state.update({k:stream[k] for k in ('stream_id','session_id','config_epoch')})
@@ -306,13 +330,13 @@ class MultiWorkerRuntime:
                                 self.emit(dict(type='result',result=record))
                 except RetryableCampaignError as e:
                     with self.cv:
-                        if self._current(feed,c):
+                        if self._current(feed,c) and (not rest or c.get('action_epoch', 0) == rest[1]):
                             c['next_infer']=time.monotonic()+e.retry_after
                             c['state']=dict(c['state'],ready=True,error=str(e))
                             self.emit(dict(type='state',state=c['state']))
                 except Exception as e:
                     with self.cv:
-                        if self._current(feed,c):
+                        if self._current(feed,c) and (not rest or c.get('action_epoch', 0) == rest[1]):
                             c['state']=dict(c['state'],ready=False,error=f'{type(e).__name__}: {e}'[:500])
                             self.emit(dict(type='state',state=c['state']))
         finally:
@@ -324,6 +348,53 @@ class MultiWorkerRuntime:
     def close(self):
         with self.cv:self.stopped=True;self.cv.notify_all()
         self.thread.join(timeout=1.)
+
+
+class GlobalPublisher:
+    def __init__(self, source, emit):
+        self.source, self.emit = source, emit
+        self.connected(())
+
+    def connected(self, caps):
+        self.supported = 'display' in caps
+        self.last = object()
+
+    def tick(self):
+        import copy
+        display = self.source()
+        if self.supported and display != self.last:
+            self.emit(dict(type='display', display=copy.deepcopy(display)))
+            self.last = copy.deepcopy(display)
+        return display
+
+
+class ActionHandler:
+    """A bounded set of actions that never blocks the link reader."""
+    def __init__(self, act, emit, limit=4):
+        self.act, self.emit = act, emit
+        self.slots = threading.BoundedSemaphore(limit)
+
+    def handle(self, message):
+        P.validate_action(message)
+        if not self.slots.acquire(blocking=False):
+            self.emit(dict(type='action_reply', id=message['id'], ok=False, error='the worker is busy'))
+            return
+
+        def work():
+            try:
+                try:
+                    result = self.act(message['feed_id'], message['action'], message.get('value'))
+                    reply = dict(type='action_reply', id=message['id'], ok=True)
+                    if 'message' in result:
+                        reply['message'] = result['message']
+                    P.validate_action_reply(reply)
+                except Exception as exc:
+                    reply = dict(type='action_reply', id=message['id'], ok=False,
+                                 error=(str(exc) or type(exc).__name__)[:200])
+                self.emit(reply)
+            finally:
+                self.slots.release()
+        threading.Thread(target=work, daemon=True, name='worker-action').start()
 
 
 class _Outbox:
@@ -354,7 +425,7 @@ class _Outbox:
         with self.cv:
             if not self.connected or not self._current(message): return
             value=message.get('state') or message.get('result') or {}
-            key=(message['type'],value.get('stream_id'))
+            key=(message['type'],message['id'] if message['type']=='action_reply' else value.get('stream_id'))
             self.items[key] = message
             if message['type'] == 'state': self.latest_state = message['state']
             self.cv.notify_all()
@@ -475,7 +546,11 @@ def run(args, engine=None, stop=None, engine_factory=None):
         with portal.dispatch_lock:
             if portal.on_message(message):outbox.emit(message)
     runtime = MultiWorkerRuntime(factory, emit)
+    runtime.on_action = portal.clear_results
+    from .display import GlobalDisplay
+    publisher = GlobalPublisher(GlobalDisplay(os.environ.get('HOLOMED_GLOBAL_DISPLAY_FILE')).get, outbox.emit)
     def health():
+        portal.set_global_display(publisher.tick())
         portal.tick()
         return portal.health(runtime.health(outbox.connected))
     outbox.health=health
@@ -496,11 +571,14 @@ def run(args, engine=None, stop=None, engine_factory=None):
             try:
                 write_status(False,health())
                 sock = pinned_connect(host, port, fingerprint)
-                P.send_message(sock, dict(type='hello', v=1, token=token, worker_id=args.worker_id, result_ack=True))
+                P.send_message(sock, dict(type='hello', v=1, token=token, worker_id=args.worker_id, result_ack=True, caps=['display']))
                 kind, welcome = P.recv_message(sock)
                 if kind != 'json' or welcome.get('type') != 'welcome' or welcome.get('v') != 1:
                     raise ValueError('edge rejected worker authentication')
+                action_handler = ActionHandler(runtime.action,
+                    lambda reply, ended=session_stop: outbox.emit(reply) if not ended.is_set() else None)
                 outbox.connected = True;portal.set_connected(True)
+                publisher.connected(welcome.get('caps', []))
                 write_status(True,health())
                 writer = threading.Thread(target=outbox.write, args=(sock, session_stop), daemon=True, name='cloud-writer'); writer.start()
                 def cancel_socket(watched_sock=sock, watched_stop=session_stop):
@@ -534,6 +612,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
                         elif typ=='portal':portal.set_portal_state(payload.get('state'))
                         elif typ=='result_ack':portal.on_result_ack(payload)
                         elif typ=='reply':outbox.reply(payload)
+                        elif typ=='action' and 'display' in welcome.get('caps', []):action_handler.handle(payload)
                         elif typ == 'ping': outbox.emit(dict(type='pong'))
                         elif typ != 'pong': raise ValueError('unexpected edge message')
                     else:
@@ -568,6 +647,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
                 print(f'worker link read failed: {type(exc).__name__}', flush=True)
             finally:
                 outbox.connected = False
+                publisher.connected(())
                 runtime.set_streams({});outbox.invalidate();portal.set_connected(False)
                 session_stop.set()
                 with outbox.cv: outbox.cv.notify_all()

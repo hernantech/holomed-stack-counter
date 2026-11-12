@@ -6,6 +6,7 @@
 #pragma once
 
 #include "estimates.h"
+#include "display.h"
 #include "frames.h"
 
 #include <QHash>
@@ -30,6 +31,9 @@ class VideoItem;
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QObject *ui READ ui CONSTANT)
+    Q_PROPERTY(QObject *workerOptions READ workerOptions CONSTANT)
+    Q_PROPERTY(QObject *actionChoices READ actionChoices CONSTANT)
+    Q_PROPERTY(QObject *bannersModel READ bannersModel CONSTANT)
     Q_PROPERTY(QObject *stacksModel READ stacksModel CONSTANT)
     Q_PROPERTY(QObject *linkRows READ linkRows CONSTANT)
     Q_PROPERTY(QObject *serverRows READ serverRows CONSTANT)
@@ -45,11 +49,15 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *pulseModel READ pulseModel CONSTANT)
 
 public:
+    void replay(const QJsonArray &messages);
     void loadState(const QJsonObject &st) { applyState(st); }   // tests: show a saved server state, no link
     explicit Backend(QObject *parent = nullptr);
     ~Backend() override;
 
     QObject *ui() const;
+    QObject *workerOptions() const;
+    QObject *actionChoices() const;
+    QObject *bannersModel() const;
     QObject *stacksModel() const;
     QObject *linkRows() const;
     QObject *serverRows() const;
@@ -97,14 +105,22 @@ protected:
 private:
     void command(const QString &op, const QVariantMap &args = {});
     void onLabels(const QJsonObject &m);
+    void applyDisplay();
+    void notifyBanners();
+    void pressAction(bool global, int i);
+    void sendAction(const disp::Action &a, bool global, const QVariant &value);
+    void closeActionSheet();
+    void submitAction();
     void refreshCounts(const QList<int> &pulse = {});
     QString tierNow() const;
     void videoOn(bool on);
     void back();                                            // Android Back: one step back, never quit
     void updateKeepAlive();
+    void resetDisplayKeepAlive();
     void rememberServer();
     void refreshServers();
     void pickServer(int i);
+    void pickWorker(int i);
     void pickModel(const QString &kind, int i);   // kind: mask | counter | device -> the server's mask_model / counter / device
     void clampZoom();
     void resetZoom();
@@ -132,6 +148,19 @@ private:
     bool m_inBackground = false;
     QString m_keepText;
     // the estimates (tablet/UX.md): the latest labels record, when it came, the stacks' names, the freshness tier
+    dispcore::NotifyOnce m_notified;
+    disp::Display m_display, m_globalDisplay;
+    QString m_displayFeed;
+    QString m_displayModel;
+    QHash<QString, bool> m_layerOverride;
+    RowsModel *m_banners;
+    RowsModel *m_actionChoices;
+    RowsModel *m_workerOpts;
+    QString m_actionId, m_actionModel;
+    disp::Action m_presentedAction;
+    QJsonValue m_actionFeed;
+    bool m_actionGlobal = false;
+    int m_actionChoice = -1;
     QJsonObject m_labelsRec;
     QDateTime m_labelsAt;
     QHash<int, QString> m_names;
@@ -154,6 +183,7 @@ private:
     QString m_decProblem;                                   // the decoder's last problem sentence, toasted once
     QSize m_videoSize, m_frameSize{1920, 1080};
     bool m_sourceSetupInitialized = false;
+    bool m_replaying = false;
     bool m_wantConnected = false;
     bool m_resumeOnActive = false;
     std::atomic<bool> m_framePending{false};

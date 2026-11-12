@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# Deploy a commit to the Thor: the camera-side app (offload.portal, a systemd user service) and the box
+# (engine-only worker + TrayVision engine, one container). Run from a checkout on a machine that can SSH to the Thor.
+#
+#   deploy/thor/deploy.sh [REV]       ship REV (default HEAD), build its box image, switch, restart, verify
+#   deploy/thor/deploy.sh --status    what is deployed and whether it is healthy
+#   deploy/thor/deploy.sh --rollback  back to the previous release and its box image
+#
+# Env: THOR (default user@thor.example).
+#
+# Layout on the Thor (~/holomed):
+#   releases/<sha>/      `git archive` of the commit; releases/current -> the live one
+#   service/             run_portal.sh (from this checkout's deploy/thor/)
+#   state/live/          site.env (site settings, never overwritten), worker_token, portal/ (TLS cert, paired
+#                        devices), box.env (written here), box/ (engine run dir), portal.log, DEPLOYED
+#
+# What is built: holomed-box:<sha>, a thin worker layer (offload/, deploy/box/) on the engine image, on the Thor.
+# What is NOT built: the engine image holomed-tvbox:v1. If engines/trayvision or colsr changed since that image's
+# commit, this script stops and tells you to run engines/trayvision/build_on_thor.sh first (about 8 minutes).
+# Models, the two Python environments and Sean's own app (~/tv) are never touched.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(git -C "$HERE" rev-parse --show-toplevel)
+THOR=${THOR:-user@thor.example}
+SSH=(ssh -o ControlMaster=no -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=15)
+ACTION=deploy
+REV=HEAD
+case "${1:-}" in
+    --status) ACTION=status ;;
+    --rollback) ACTION=rollback ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    "") ;;
+    *) REV=$1 ;;
+esac
+
+# Runs on the Thor for every action; prints what is live.
+read -r -d '' REMOTE_STATUS <<'EOF' || true
+L=~/holomed/state/live
+PY=~/holomed/venv_app/bin/python
+echo "release   $(basename "$(readlink -f ~/holomed/releases/current)")  ($(cat $L/DEPLOYED 2>/dev/null | tr '\n' ' '))"
+echo "portal    $(systemctl --user is-active holomed-portal.service)  viewer $(ss -ltnH 2>/dev/null | awk '$4 ~ /:8770$/ {print $4; exit}')"
+echo "pairing   $(grep -o 'pairing code [0-9 ]*' $L/portal.log | tail -1)"
+echo "box       $(docker inspect tvbox-box --format '{{.Config.Image}}  {{.State.Status}}  restarts {{.RestartCount}}' 2>/dev/null || echo 'no container')"
+docker exec tvbox-box "$PY" /opt/holomed/deploy/box/entrypoint.py preflight --health 2>/dev/null | "$PY" -c '
+import json, sys
+try: h = json.load(sys.stdin)["health"]
+except Exception: print("health    no answer from the box"); sys.exit(0)
+print("health    link connected:", h["link"]["connected"], "| models ready:", h["models"]["ready"], "| ok:", h["ok"])
+if h.get("error"): print("          " + "; ".join(sorted(set(h["error"].split("; ")))))' || true
+EOF
+
+if [ "$ACTION" = status ]; then
+    "${SSH[@]}" "$THOR" bash -s <<<"$REMOTE_STATUS"
+    exit 0
+fi
+
+if [ "$ACTION" = rollback ]; then
+    "${SSH[@]}" "$THOR" bash -s <<EOF
+set -euo pipefail
+L=~/holomed/state/live
+PREV=\$(cat \$L/previous_release 2>/dev/null || true)
+[ -n "\$PREV" ] && [ -d ~/holomed/releases/\$PREV ] && [ -f \$L/box.env.prev ] || { echo "nothing to roll back to"; exit 1; }
+echo "rolling back to \$PREV"
+ln -sfn ~/holomed/releases/\$PREV ~/holomed/releases/current
+cp \$L/box.env.prev \$L/box.env
+systemctl --user restart holomed-portal.service
+for _ in \$(seq 90); do ss -ltnH | grep -q '127.0.0.1:8771 ' && break; sleep 1; done
+docker compose -p holomed-live --env-file \$L/box.env -f ~/holomed/releases/current/deploy/box/compose.yaml up -d 2>&1 | tail -2
+printf 'rev %s\nrolled-back %s\n' "\$PREV" "\$(date -Iseconds)" > \$L/DEPLOYED
+sleep 20
+$REMOTE_STATUS
+EOF
+    exit 0
+fi
+
+SHA=$(git -C "$REPO" rev-parse --short "$REV")
+if [ "$REV" = HEAD ] && [ -n "$(git -C "$REPO" status --porcelain -- offload mac deploy/box deploy/cloud engines tools)" ]; then
+    echo "warning: uncommitted changes are NOT shipped (the release is git archive of $SHA)" >&2
+fi
+
+# The engine image is reused. Stop if its code changed since the commit it was built from.
+ENGINE_REV=$("${SSH[@]}" "$THOR" "docker inspect holomed-tvbox:v1 --format '{{index .Config.Labels \"org.opencontainers.image.revision\"}}'")
+[ -n "$ENGINE_REV" ] || { echo "no holomed-tvbox:v1 image on the Thor: run engines/trayvision/build_on_thor.sh first" >&2; exit 1; }
+if ! git -C "$REPO" cat-file -e "$ENGINE_REV^{commit}" 2>/dev/null; then
+    echo "warning: engine image commit $ENGINE_REV is not in this checkout; cannot tell whether the engine is current" >&2
+elif ! git -C "$REPO" diff --quiet "$ENGINE_REV" "$REV" -- engines/trayvision colsr ':(exclude)*.md'; then
+    echo "engines/trayvision or colsr changed since the engine image (holomed-tvbox:v1 = $ENGINE_REV):" >&2
+    git -C "$REPO" diff --stat "$ENGINE_REV" "$REV" -- engines/trayvision colsr ':(exclude)*.md' | tail -5 >&2
+    echo "run engines/trayvision/build_on_thor.sh, then deploy again" >&2
+    exit 1
+fi
+echo "deploying $SHA to $THOR (engine image holomed-tvbox:$ENGINE_REV, reused)"
+
+# 1. the release, and the service files from this checkout
+git -C "$REPO" archive --format=tar "$REV" | "${SSH[@]}" "$THOR" "mkdir -p ~/holomed/releases/$SHA ~/holomed/service ~/.config/systemd/user && tar -xf - -C ~/holomed/releases/$SHA"
+"${SSH[@]}" "$THOR" "cat > ~/holomed/service/run_portal.sh && chmod 755 ~/holomed/service/run_portal.sh" < "$HERE/run_portal.sh"
+"${SSH[@]}" "$THOR" "cat > ~/.config/systemd/user/holomed-portal.service" < "$HERE/holomed-portal.service"
+
+# 2. on the Thor: box image, switch, restart, verify
+"${SSH[@]}" "$THOR" bash -s "$SHA" "$ENGINE_REV" <<'EOF'
+set -euo pipefail
+SHA=$1; ENGINE_REV=$2
+H=~/holomed; L=$H/state/live; REL=$H/releases/$SHA
+mkdir -p "$L/box" && chmod 700 "$L"
+[ -f "$L/worker_token" ] || (umask 077 && $H/venv_app/bin/python -c 'import secrets; print(secrets.token_hex(32))' > "$L/worker_token")
+if [ ! -f "$L/site.env" ]; then
+    # First scripted deploy: the settings the hand-written unit had (zoom camera only; the wide feed kept off Sean's camera).
+    cat > "$L/site.env" <<SITE
+# Site settings for holomed-portal.service (read by ~/holomed/service/run_portal.sh). Deploys never overwrite this file.
+CAMERA_URLS="ptz20x=rtsp://192.168.1.129:554/media/live/1/1 ptz5x=file://$L/ptz5x-disabled-sean-camera.mp4"
+PORTAL_ARGS="--mode single --priority-feed ptz20x --primary-profile native --infer-feed ptz20x"
+HOLOMED_DEFAULT_MASK_MODEL=engine_trayvision_tv_h229a
+SITE
+    echo "wrote $L/site.env (settings carried over from the old unit)"
+fi
+
+echo "building holomed-box:$SHA"
+(cd "$REL" && nice -n 10 docker build -q -f deploy/box/Dockerfile --build-arg ENGINE_IMAGE=holomed-tvbox:$ENGINE_REV \
+    --label org.opencontainers.image.revision=$SHA -t holomed-box:$SHA . >/dev/null)
+
+# remember what was live, for --rollback
+PREV=$(basename "$(readlink -f $H/releases/current 2>/dev/null)" 2>/dev/null || true)
+if [ -n "$PREV" ] && [ "$PREV" != "$SHA" ]; then
+    echo "$PREV" > "$L/previous_release"
+    [ -f "$L/box.env" ] && cp "$L/box.env" "$L/box.env.prev"
+fi
+
+ln -sfn "$REL" $H/releases/current
+systemctl --user daemon-reload
+systemctl --user enable -q holomed-portal.service
+systemctl --user restart holomed-portal.service
+for _ in $(seq 150); do ss -ltnH | grep -q '127.0.0.1:8771 ' && break; sleep 1; done
+ss -ltnH | grep -q '127.0.0.1:8771 ' || { echo "portal did not open its worker port; last log lines:"; tail -n 15 "$L/portal.log"; exit 1; }
+
+FP=$(openssl x509 -in "$L/portal/viewers/link_cert.pem" -noout -fingerprint -sha256 | cut -d= -f2)
+(umask 077 && cat > "$L/box.env" <<BOX
+HOLOMED_BOX_IMAGE=holomed-box:$SHA
+HOLOMED_EDGE=127.0.0.1:8771
+HOLOMED_FINGERPRINT=$FP
+HOLOMED_TOKEN_PATH=$L/worker_token
+HOLOMED_BOX_STATE=$L/box
+HOLOMED_WORKER_ID=tv-box-live
+BOX
+)
+docker compose -p holomed-live --env-file "$L/box.env" -f $H/releases/current/deploy/box/compose.yaml up -d 2>&1 | tail -2
+printf 'rev %s\ndeployed %s\n' "$SHA" "$(date -Iseconds)" > "$L/DEPLOYED"
+
+# The box's worker should be linked to the portal within about a minute (engine warm-up is ~30 s on top).
+PY=$H/venv_app/bin/python
+# preflight exits non-zero whenever a feed has an error (e.g. a camera is unplugged), so read its output, not its status.
+for _ in $(seq 40); do
+    HEALTH=$(docker exec tvbox-box "$PY" /opt/holomed/deploy/box/entrypoint.py preflight --health 2>/dev/null || true)
+    case $HEALTH in *'"link": {"connected": true}'*) LINKED=1; break ;; esac
+    sleep 3
+done
+[ "${LINKED:-}" = 1 ] || { echo "the box did not link to the portal in 120 s:"; docker logs --tail 20 tvbox-box 2>&1; exit 1; }
+echo "certificate $FP"
+EOF
+"${SSH[@]}" "$THOR" bash -s <<<"$REMOTE_STATUS"

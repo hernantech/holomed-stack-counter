@@ -64,7 +64,7 @@ The server listens only when asked: `--tablet [PORT]`, default port 8770. It nev
   - `decode` (optional, sent by the Android app): the largest picture the tablet decodes per codec,
     `{"hevc": [w, h], "h264": [w, h]}`. A tablet that states it and cannot take the camera's stream gets an encoded
     1080p stream (below); without it, the native stream as before.
-  - `cmd {id, op, args}`. `op` is one of `power`, `toggle`, `counter`, `mask_model`, `device` (cpu / metal), `record`, `snapshot` or `source` (cameras only). It mirrors `mac/gui/app.py`'s `/api/*`.
+  - `cmd {id, op, args}`. `op` is one of `power`, `toggle`, `counter`, `mask_model`, `device` (cpu / metal), `record`, `snapshot`, `source` (cameras only), `portal`, or `action` (server-defined buttons). It mirrors `mac/gui/app.py`'s `/api/*`.
 - **server -> tablet:**
   - `paired {token, server}`
   - `welcome {server, video:{codec,w,h,fps}, frame:{w:1920,h:1080}}`
@@ -246,3 +246,12 @@ It runs first on the Mac (Core ML on the M1 Max GPU), then on the device from bu
 - **Android fp32 GPU support** is uneven across runtimes and SoCs.
 - **iPad USB networking** to the Jetson (NCM/ECM) is unverified.
 - **Qt 6.11 versus the Xcode version** needed for iPadOS 26.
+
+## Server-defined displays
+
+The optional display lists, action arguments and worker picker follow [docs/display.md](../docs/display.md).
+`displaycore` owns the Qt-free state palette, numeric input validation and notification history; `display` parses
+bounded display entries and builds UI rows. `overlay_display` draws the display when present. Without a display,
+the existing estimates and overlay path apply. A state display is independent of the selected feed.
+QML stays declarative; C++ binds all action, layer and worker controls. `--replay` feeds saved messages through the
+normal backend message handler for desktop/device inspection without a live server.
