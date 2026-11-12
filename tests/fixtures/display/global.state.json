@@ -1,0 +1,62 @@
+{
+  "t": "state",
+  "display": {
+    "v": 1,
+    "headline": {
+      "label": "Expected needles",
+      "value": "40",
+      "state": "alert",
+      "note": "Check all cameras before closing"
+    },
+    "banners": [
+      {
+        "id": "rule-1",
+        "level": "alert",
+        "text": "Needle total does not match the expected count",
+        "notify": true
+      }
+    ],
+    "actions": [
+      {
+        "id": "rule.set_expected",
+        "label": "Set expected",
+        "input": {
+          "kind": "number",
+          "label": "Expected needle count",
+          "min": 0,
+          "max": 200,
+          "integer": true,
+          "value": 40
+        }
+      },
+      {
+        "id": "rule.note",
+        "label": "Add note",
+        "input": {
+          "kind": "text",
+          "label": "Short note",
+          "max_len": 80
+        }
+      },
+      {
+        "id": "rule.mode",
+        "label": "Mode",
+        "enabled": false,
+        "input": {
+          "kind": "choice",
+          "label": "Counting mode",
+          "choices": [
+            {
+              "value": "count",
+              "label": "Count"
+            },
+            {
+              "value": "review",
+              "label": "Review"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

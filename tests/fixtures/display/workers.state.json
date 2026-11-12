@@ -1,0 +1,19 @@
+{
+  "t": "state",
+  "portal": {
+    "workers": [
+      {
+        "id": "thor-box",
+        "label": "Thor box",
+        "state": "active",
+        "note": "TrayVision and needle counter"
+      },
+      {
+        "id": "h100",
+        "label": "H100",
+        "state": "idle",
+        "note": "Stack counter, campaigns and SAM 3.1"
+      }
+    ]
+  }
+}

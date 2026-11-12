@@ -1,0 +1,500 @@
+{
+  "t": "labels",
+  "feed_id": "ptz5x",
+  "stream_id": "ptz5x",
+  "session_id": "11111111-2222-4333-8444-555555555555",
+  "config_epoch": 0,
+  "seq": 1,
+  "capture_monotonic_us": 1000000,
+  "v": 1,
+  "frame": {
+    "width": 1920,
+    "height": 1080
+  },
+  "uid": 1,
+  "counter": true,
+  "mask_model": "engine_trayvision_tv_h229a",
+  "counter_heads": "engine_fixture",
+  "n_inst": 4,
+  "classes": {
+    "forceps_stack": 4
+  },
+  "t_ms": {
+    "total": 20
+  },
+  "instances": [
+    {
+      "track": 1,
+      "class_id": 0,
+      "name": "forceps_stack",
+      "score": 0.98,
+      "xyxy": [
+        150,
+        350,
+        400,
+        650
+      ],
+      "polys": [
+        [
+          [
+            150,
+            350
+          ],
+          [
+            400,
+            350
+          ],
+          [
+            400,
+            650
+          ],
+          [
+            150,
+            650
+          ]
+        ]
+      ],
+      "source_instance_id": "1"
+    },
+    {
+      "track": 2,
+      "class_id": 0,
+      "name": "forceps_stack",
+      "score": 0.98,
+      "xyxy": [
+        550,
+        350,
+        800,
+        650
+      ],
+      "polys": [
+        [
+          [
+            550,
+            350
+          ],
+          [
+            800,
+            350
+          ],
+          [
+            800,
+            650
+          ],
+          [
+            550,
+            650
+          ]
+        ]
+      ],
+      "source_instance_id": "2"
+    },
+    {
+      "track": 3,
+      "class_id": 0,
+      "name": "forceps_stack",
+      "score": 0.98,
+      "xyxy": [
+        950,
+        350,
+        1200,
+        650
+      ],
+      "polys": [
+        [
+          [
+            950,
+            350
+          ],
+          [
+            1200,
+            350
+          ],
+          [
+            1200,
+            650
+          ],
+          [
+            950,
+            650
+          ]
+        ]
+      ],
+      "source_instance_id": "3"
+    },
+    {
+      "track": 4,
+      "class_id": 0,
+      "name": "forceps_stack",
+      "score": 0.98,
+      "xyxy": [
+        1350,
+        350,
+        1600,
+        650
+      ],
+      "polys": [
+        [
+          [
+            1350,
+            350
+          ],
+          [
+            1600,
+            350
+          ],
+          [
+            1600,
+            650
+          ],
+          [
+            1350,
+            650
+          ]
+        ]
+      ],
+      "source_instance_id": "4"
+    }
+  ],
+  "stacks": [
+    {
+      "track": 1,
+      "shown": 4,
+      "name": "forceps_stack",
+      "polys": [
+        [
+          [
+            150,
+            350
+          ],
+          [
+            400,
+            350
+          ],
+          [
+            400,
+            650
+          ],
+          [
+            150,
+            650
+          ]
+        ]
+      ],
+      "roi": [
+        150,
+        350,
+        400,
+        650
+      ],
+      "skipped": false,
+      "occluded": false,
+      "reads": [
+        4,
+        4,
+        4
+      ]
+    },
+    {
+      "track": 2,
+      "shown": 8,
+      "name": "forceps_stack",
+      "polys": [
+        [
+          [
+            550,
+            350
+          ],
+          [
+            800,
+            350
+          ],
+          [
+            800,
+            650
+          ],
+          [
+            550,
+            650
+          ]
+        ]
+      ],
+      "roi": [
+        550,
+        350,
+        800,
+        650
+      ],
+      "skipped": false,
+      "occluded": false,
+      "reads": [
+        8,
+        8,
+        8
+      ]
+    },
+    {
+      "track": 3,
+      "shown": 9,
+      "name": "forceps_stack",
+      "polys": [
+        [
+          [
+            950,
+            350
+          ],
+          [
+            1200,
+            350
+          ],
+          [
+            1200,
+            650
+          ],
+          [
+            950,
+            650
+          ]
+        ]
+      ],
+      "roi": [
+        950,
+        350,
+        1200,
+        650
+      ],
+      "skipped": false,
+      "occluded": false,
+      "confirmed": false,
+      "check": "open",
+      "reads": [
+        9,
+        10,
+        9
+      ]
+    },
+    {
+      "track": 4,
+      "shown": null,
+      "name": "forceps_stack",
+      "polys": [
+        [
+          [
+            1350,
+            350
+          ],
+          [
+            1600,
+            350
+          ],
+          [
+            1600,
+            650
+          ],
+          [
+            1350,
+            650
+          ]
+        ]
+      ],
+      "roi": [
+        1350,
+        350,
+        1600,
+        650
+      ],
+      "skipped": false,
+      "occluded": false,
+      "null_reads": 3
+    }
+  ],
+  "engine": {
+    "name": "trayvision",
+    "model_id": "tv_h229a",
+    "vote": {
+      "state": "RECHECK",
+      "read": 3,
+      "of": 3
+    }
+  },
+  "count": {
+    "value": null,
+    "kind": "vote"
+  },
+  "display": {
+    "v": 1,
+    "headline": {
+      "label": "Tray total",
+      "value": "–",
+      "state": "unknown"
+    },
+    "shapes": [
+      {
+        "kind": "polygon",
+        "pts": [
+          [
+            150,
+            350
+          ],
+          [
+            400,
+            350
+          ],
+          [
+            400,
+            650
+          ],
+          [
+            150,
+            650
+          ]
+        ],
+        "color": "ok",
+        "label": "4",
+        "label_state": "ok",
+        "layer": "counted"
+      },
+      {
+        "kind": "polygon",
+        "pts": [
+          [
+            550,
+            350
+          ],
+          [
+            800,
+            350
+          ],
+          [
+            800,
+            650
+          ],
+          [
+            550,
+            650
+          ]
+        ],
+        "color": "ok",
+        "label": "8",
+        "label_state": "ok",
+        "layer": "counted"
+      },
+      {
+        "kind": "polygon",
+        "pts": [
+          [
+            950,
+            350
+          ],
+          [
+            1200,
+            350
+          ],
+          [
+            1200,
+            650
+          ],
+          [
+            950,
+            650
+          ]
+        ],
+        "color": "check",
+        "label": "9",
+        "label_state": "check",
+        "layer": "counted"
+      },
+      {
+        "kind": "polygon",
+        "pts": [
+          [
+            1350,
+            350
+          ],
+          [
+            1600,
+            350
+          ],
+          [
+            1600,
+            650
+          ],
+          [
+            1350,
+            650
+          ]
+        ],
+        "color": "unknown",
+        "label": "–",
+        "label_state": "unknown",
+        "layer": "counted"
+      }
+    ],
+    "rows": [
+      {
+        "id": "t1",
+        "title": "Forceps stack",
+        "value": "4",
+        "state": "ok",
+        "details": [
+          {
+            "label": "Reads",
+            "text": "4, 4, 4"
+          }
+        ]
+      },
+      {
+        "id": "t2",
+        "title": "Forceps stack",
+        "value": "8",
+        "state": "ok",
+        "details": [
+          {
+            "label": "Reads",
+            "text": "8, 8, 8"
+          }
+        ]
+      },
+      {
+        "id": "t3",
+        "title": "Forceps stack",
+        "value": "9",
+        "state": "check",
+        "note": "Check: reads 9, 10, 9",
+        "details": [
+          {
+            "label": "Reads",
+            "text": "9, 10, 9"
+          }
+        ]
+      },
+      {
+        "id": "t4",
+        "title": "Forceps stack",
+        "value": "–",
+        "state": "unknown",
+        "note": "Could not be read",
+        "details": [
+          {
+            "label": "Missing reads",
+            "text": "3"
+          }
+        ]
+      }
+    ],
+    "layers": [
+      {
+        "id": "counted",
+        "title": "Counted",
+        "on": true,
+        "note": "Counts for each island"
+      }
+    ],
+    "actions": [
+      {
+        "id": "vote.recount",
+        "label": "Count again"
+      }
+    ]
+  }
+}

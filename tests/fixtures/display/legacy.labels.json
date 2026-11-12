@@ -1,0 +1,94 @@
+{
+  "t": "labels",
+  "feed_id": "ptz5x",
+  "stream_id": "ptz5x",
+  "session_id": "11111111-2222-4333-8444-555555555555",
+  "config_epoch": 0,
+  "seq": 4,
+  "capture_monotonic_us": 4000000,
+  "v": 1,
+  "frame": {
+    "width": 1920,
+    "height": 1080
+  },
+  "uid": 4,
+  "counter": true,
+  "mask_model": "seg7_432",
+  "counter_heads": "fixture",
+  "n_inst": 1,
+  "classes": {
+    "forceps_stack": 1
+  },
+  "t_ms": {
+    "total": 20
+  },
+  "instances": [
+    {
+      "track": 1,
+      "class_id": 0,
+      "name": "forceps_stack",
+      "score": 0.98,
+      "xyxy": [
+        600,
+        300,
+        1000,
+        700
+      ],
+      "polys": [
+        [
+          [
+            600,
+            300
+          ],
+          [
+            1000,
+            300
+          ],
+          [
+            1000,
+            700
+          ],
+          [
+            600,
+            700
+          ]
+        ]
+      ]
+    }
+  ],
+  "stacks": [
+    {
+      "track": 1,
+      "shown": 8,
+      "name": "forceps_stack",
+      "polys": [
+        [
+          [
+            600,
+            300
+          ],
+          [
+            1000,
+            300
+          ],
+          [
+            1000,
+            700
+          ],
+          [
+            600,
+            700
+          ]
+        ]
+      ],
+      "roi": [
+        600,
+        300,
+        1000,
+        700
+      ],
+      "skipped": false,
+      "occluded": false
+    }
+  ]
+}

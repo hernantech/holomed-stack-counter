@@ -4,6 +4,7 @@ import errno
 import json
 import math
 import os
+import re
 import select
 import socket
 import ssl
@@ -301,6 +302,168 @@ def validate_result_ack(ack):
     if not _finite_number(remaining) or remaining<0:raise ValueError('invalid result budget')
     _json(ack,MAX_METADATA)
     return ack
+
+
+DISPLAY_STATES = ('ok', 'settling', 'check', 'held', 'unknown', 'alert')
+DISPLAY_LEVELS = ('info', 'warn', 'alert')
+ACTION_ID = re.compile(r'[a-z0-9][a-z0-9_.-]{0,63}')
+LAYER_ID = re.compile(r'[a-z][a-z0-9_]{0,31}')
+MAX_DISPLAY = 262144
+MAX_STATE_DISPLAY = 16384
+_DISPLAY_COLOR = re.compile(r'(?:c[0-7]|#[0-9a-fA-F]{6})')
+
+
+def validate_display(display, scope='record'):
+    """Check a bounded display without changing it; see docs/display.md."""
+    def fail(reason):
+        raise ValueError('display: ' + reason)
+
+    def obj(value, path):
+        if not isinstance(value, dict): fail(path + ' must be an object')
+
+    def text(entry, key, low, high, path, pattern=None):
+        value = entry.get(key)
+        if not isinstance(value, str) or not low <= len(value) <= high:
+            fail(path + ' ' + key + ' length/type')
+        if pattern is not None and pattern.fullmatch(value) is None:
+            fail(path + ' ' + key + ' format')
+
+    def optional_text(entry, key, low, high, path):
+        if key in entry: text(entry, key, low, high, path)
+
+    def boolean(entry, key, path):
+        if type(entry.get(key)) is not bool: fail(path + ' ' + key + ' must be boolean')
+
+    def member(entry, key, values, path):
+        if entry.get(key) not in values: fail(path + ' ' + key + ' invalid')
+
+    def entries(value, maximum, path):
+        if not isinstance(value, list) or len(value) > maximum:
+            fail(path + ' list limit/type')
+        for entry in value: obj(entry, path)
+        return value
+
+    def identified(name, maximum, pattern=None):
+        rows = entries(display.get(name, []), maximum, name)
+        seen = set()
+        path = 'action' if name == 'actions' else name
+        for row in rows:
+            text(row, 'id', 1, 64 if name != 'layers' else 32, path, pattern)
+            if row['id'] in seen: fail(name + ' ids must be unique')
+            seen.add(row['id'])
+        return rows
+
+    def input_spec(spec):
+        obj(spec, 'input')
+        optional_text(spec, 'label', 1, 60, 'input')
+        member(spec, 'kind', ('number', 'text', 'choice'), 'input')
+        if spec['kind'] == 'number':
+            for key in ('min', 'max', 'value'):
+                if key in spec and not _finite_number(spec[key]): fail('input ' + key + ' must be finite')
+            if 'min' in spec and 'max' in spec and spec['min'] > spec['max']:
+                fail('input min above max')
+            if 'integer' in spec: boolean(spec, 'integer', 'input')
+        elif spec['kind'] == 'text':
+            if 'max_len' in spec and (type(spec['max_len']) is not int or not 1 <= spec['max_len'] <= 120):
+                fail('input max_len must be an integer in 1..120')
+        else:
+            choices = entries(spec.get('choices'), 12, 'input choices')
+            if not choices: fail('input choices must not be empty')
+            for choice in choices:
+                text(choice, 'value', 1, 64, 'input choices')
+                text(choice, 'label', 1, 40, 'input choices')
+
+    if scope not in ('record', 'state'): fail('scope must be record or state')
+    obj(display, 'display')
+    if type(display.get('v')) is not int or display['v'] != 1: fail('version must be 1')
+    if scope == 'state':
+        for key in ('shapes', 'rows', 'layers'):
+            if key in display: fail(key + ' not allowed in state scope')
+
+    if 'headline' in display:
+        headline = display['headline']
+        obj(headline, 'headline')
+        text(headline, 'label', 1, 40, 'headline')
+        text(headline, 'value', 0, 12, 'headline')
+        member(headline, 'state', DISPLAY_STATES, 'headline')
+        optional_text(headline, 'note', 0, 120, 'headline')
+
+    layers = identified('layers', 8, LAYER_ID)
+    for layer in layers:
+        text(layer, 'title', 1, 40, 'layers')
+        boolean(layer, 'on', 'layers')
+        optional_text(layer, 'note', 0, 100, 'layers')
+    layer_ids = {layer['id'] for layer in layers}
+    shapes = entries(display.get('shapes', []), 400, 'shapes')
+    total_points = 0
+    for shape in shapes:
+        member(shape, 'kind', ('polygon', 'box', 'point'), 'shapes')
+        pts = shape.get('pts')
+        low, high = {'polygon': (3, 256), 'box': (2, 2), 'point': (1, 1)}[shape['kind']]
+        if not isinstance(pts, list) or not low <= len(pts) <= high: fail('shapes points count/type')
+        total_points += len(pts)
+        if total_points > 12000: fail('shapes total points limit')
+        for pair in pts:
+            if (not isinstance(pair, list) or len(pair) != 2 or
+                    any(not _finite_number(x) or not -8192 <= x <= 8192 for x in pair)):
+                fail('shapes coordinate must be a finite pair in -8192..8192')
+        color = shape.get('color')
+        if not isinstance(color, str) or (color not in DISPLAY_STATES and _DISPLAY_COLOR.fullmatch(color) is None):
+            fail('shapes color invalid')
+        optional_text(shape, 'label', 1, 24, 'shapes')
+        if 'label_state' in shape: member(shape, 'label_state', DISPLAY_STATES, 'shapes')
+        if 'layer' in shape:
+            text(shape, 'layer', 1, 32, 'shapes', LAYER_ID)
+            if shape['layer'] not in layer_ids: fail('shapes layer must be declared')
+        if 'dash' in shape: boolean(shape, 'dash', 'shapes')
+
+    for row in identified('rows', 64):
+        text(row, 'title', 1, 60, 'rows')
+        text(row, 'value', 0, 12, 'rows')
+        member(row, 'state', DISPLAY_STATES, 'rows')
+        optional_text(row, 'note', 0, 160, 'rows')
+        for detail in entries(row.get('details', []), 6, 'rows details'):
+            text(detail, 'label', 1, 40, 'rows details')
+            text(detail, 'text', 0, 120, 'rows details')
+
+    for banner in identified('banners', 4):
+        member(banner, 'level', DISPLAY_LEVELS, 'banners')
+        text(banner, 'text', 1, 200, 'banners')
+        if 'notify' in banner: boolean(banner, 'notify', 'banners')
+
+    for action in identified('actions', 4 if scope == 'state' else 6, ACTION_ID):
+        text(action, 'label', 1, 28, 'action')
+        optional_text(action, 'confirm', 1, 160, 'action')
+        if 'enabled' in action: boolean(action, 'enabled', 'action')
+        if 'input' in action: input_spec(action['input'])
+
+    try:
+        _json(display, MAX_STATE_DISPLAY if scope == 'state' else MAX_DISPLAY)
+    except ValueError as error:
+        fail('size limit exceeded' if str(error) == 'JSON limit exceeded' else 'invalid JSON')
+    return display
+
+
+def validate_workers(workers):
+    """Check the viewer's optional worker menu, preserving order and unknown keys."""
+    def fail(reason):
+        raise ValueError('workers: ' + reason)
+
+    if not isinstance(workers, list) or len(workers) > 8: fail('list limit/type')
+    seen = set()
+    selected = 0
+    for worker in workers:
+        if not isinstance(worker, dict): fail('entry must be an object')
+        for key, low, high in (('id', 1, 256), ('label', 1, 60), ('note', 0, 120)):
+            if key == 'note' and key not in worker: continue
+            value = worker.get(key)
+            if not isinstance(value, str) or not low <= len(value) <= high: fail(key + ' length/type')
+        if worker['id'] in seen: fail('ids must be unique')
+        seen.add(worker['id'])
+        if worker.get('state') not in ('active', 'idle', 'lost'): fail('state invalid')
+        selected += worker['state'] != 'idle'
+        if selected > 1: fail('at most one non-idle worker')
+    return workers
 
 
 def validate_result(result):

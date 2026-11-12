@@ -1,0 +1,285 @@
+{
+  "t": "labels",
+  "feed_id": "ptz5x",
+  "stream_id": "ptz5x",
+  "session_id": "11111111-2222-4333-8444-555555555555",
+  "config_epoch": 0,
+  "seq": 2,
+  "capture_monotonic_us": 2000000,
+  "v": 1,
+  "frame": {
+    "width": 1920,
+    "height": 1080
+  },
+  "uid": 2,
+  "counter": true,
+  "mask_model": "engine_trayvision_tv_h229a",
+  "counter_heads": "engine_fixture",
+  "n_inst": 2,
+  "classes": {
+    "forceps_stack": 2
+  },
+  "t_ms": {
+    "total": 20
+  },
+  "instances": [
+    {
+      "track": 1,
+      "class_id": 0,
+      "name": "forceps_stack",
+      "score": 0.98,
+      "xyxy": [
+        150,
+        350,
+        400,
+        650
+      ],
+      "polys": [
+        [
+          [
+            150,
+            350
+          ],
+          [
+            400,
+            350
+          ],
+          [
+            400,
+            650
+          ],
+          [
+            150,
+            650
+          ]
+        ]
+      ],
+      "source_instance_id": "1"
+    },
+    {
+      "track": 2,
+      "class_id": 0,
+      "name": "forceps_stack",
+      "score": 0.98,
+      "xyxy": [
+        550,
+        350,
+        800,
+        650
+      ],
+      "polys": [
+        [
+          [
+            550,
+            350
+          ],
+          [
+            800,
+            350
+          ],
+          [
+            800,
+            650
+          ],
+          [
+            550,
+            650
+          ]
+        ]
+      ],
+      "source_instance_id": "2"
+    }
+  ],
+  "stacks": [
+    {
+      "track": 1,
+      "shown": 4,
+      "name": "forceps_stack",
+      "polys": [
+        [
+          [
+            150,
+            350
+          ],
+          [
+            400,
+            350
+          ],
+          [
+            400,
+            650
+          ],
+          [
+            150,
+            650
+          ]
+        ]
+      ],
+      "roi": [
+        150,
+        350,
+        400,
+        650
+      ],
+      "skipped": false,
+      "occluded": false,
+      "warmup": true,
+      "reads": [
+        4
+      ]
+    },
+    {
+      "track": 2,
+      "shown": 8,
+      "name": "forceps_stack",
+      "polys": [
+        [
+          [
+            550,
+            350
+          ],
+          [
+            800,
+            350
+          ],
+          [
+            800,
+            650
+          ],
+          [
+            550,
+            650
+          ]
+        ]
+      ],
+      "roi": [
+        550,
+        350,
+        800,
+        650
+      ],
+      "skipped": false,
+      "occluded": false,
+      "warmup": true,
+      "reads": [
+        8
+      ]
+    }
+  ],
+  "engine": {
+    "name": "trayvision",
+    "model_id": "tv_h229a",
+    "vote": {
+      "state": "READING",
+      "read": 1,
+      "of": 3
+    }
+  },
+  "count": {
+    "value": 12,
+    "kind": "provisional"
+  },
+  "display": {
+    "v": 1,
+    "headline": {
+      "label": "Tray total",
+      "value": "12",
+      "state": "settling",
+      "note": "Read 1 of 3"
+    },
+    "shapes": [
+      {
+        "kind": "polygon",
+        "pts": [
+          [
+            150,
+            350
+          ],
+          [
+            400,
+            350
+          ],
+          [
+            400,
+            650
+          ],
+          [
+            150,
+            650
+          ]
+        ],
+        "color": "settling",
+        "label": "4",
+        "label_state": "settling",
+        "layer": "counted"
+      },
+      {
+        "kind": "polygon",
+        "pts": [
+          [
+            550,
+            350
+          ],
+          [
+            800,
+            350
+          ],
+          [
+            800,
+            650
+          ],
+          [
+            550,
+            650
+          ]
+        ],
+        "color": "settling",
+        "label": "8",
+        "label_state": "settling",
+        "layer": "counted"
+      }
+    ],
+    "rows": [
+      {
+        "id": "t1",
+        "title": "Forceps stack",
+        "value": "4",
+        "state": "settling",
+        "note": "Settling",
+        "details": [
+          {
+            "label": "Reads",
+            "text": "4"
+          }
+        ]
+      },
+      {
+        "id": "t2",
+        "title": "Forceps stack",
+        "value": "8",
+        "state": "settling",
+        "note": "Settling",
+        "details": [
+          {
+            "label": "Reads",
+            "text": "8"
+          }
+        ]
+      }
+    ],
+    "layers": [
+      {
+        "id": "counted",
+        "title": "Counted",
+        "on": true,
+        "note": "Counts for each island"
+      }
+    ],
+    "actions": [
+      {
+        "id": "vote.recount",
+        "label": "Count again"
+      }
+    ]
+  }
+}
