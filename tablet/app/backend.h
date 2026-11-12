@@ -116,6 +116,7 @@ private:
     void videoOn(bool on);
     void back();                                            // Android Back: one step back, never quit
     void updateKeepAlive();
+    void resetDisplayKeepAlive();
     void rememberServer();
     void refreshServers();
     void pickServer(int i);

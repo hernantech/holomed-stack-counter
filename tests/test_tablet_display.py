@@ -191,3 +191,14 @@ class PlainTextTests(Sources):
         self.assertEqual(self.qml.count(conditional), 4) # panel number, title, detail, note
         overlay = (APP / 'qml/Overlay.qml').read_text()
         self.assertEqual(overlay.count(conditional), 3) # tag, headline digit and line
+
+class KeepAliveResetTests(Sources):
+    def test_invalidated_display_removes_the_notification_count_without_new_labels(self):
+        apply = body(self.backend_cpp, 'void Backend::applyState(')
+        clearing = apply.split('m_display = {};', 1)[1].split('m_state = st;', 1)[0]
+        self.assertIn('resetDisplayKeepAlive();', clearing)
+        offline = body(self.backend_cpp, 'void Backend::onLinkStatus(')
+        self.assertIn('resetDisplayKeepAlive();', offline.split('m_display = {};', 1)[1])
+        reset = body(self.backend_cpp, 'void Backend::resetDisplayKeepAlive()')
+        self.assertIn('m_keepText = m_ui->value(QStringLiteral("serverName")).toString();', reset)
+        self.assertIn('platform::keepAliveText(m_keepText);', reset)

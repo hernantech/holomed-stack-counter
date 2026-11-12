@@ -535,6 +535,7 @@ void Backend::onLinkStatus(const QString &state, const QString &detail)
         platform::keepScreenOn(false);
         if (!m_wantConnected) {                          // Disconnect: nothing left on screen
             m_display = {};
+            resetDisplayKeepAlive();
             m_displayFeed.clear();
             m_overlay->clear();
             m_labelsRec = {};
@@ -647,6 +648,7 @@ void Backend::applyState(const QJsonObject &st)
     if (m_display.present && (changedFeed || (!selectedMask.isEmpty()
         && selectedMask != m_labelsRec.value(QStringLiteral("mask_model")).toString()))) {
         m_display = {};
+        resetDisplayKeepAlive();
         m_displayFeed.clear();
         m_labelsRec = {};
         m_labelsAt = {};
@@ -1251,6 +1253,12 @@ void Backend::back()
         return;
     }
     platform::moveToBackground();
+}
+
+void Backend::resetDisplayKeepAlive()
+{
+    m_keepText = m_ui->value(QStringLiteral("serverName")).toString();
+    platform::keepAliveText(m_keepText);
 }
 
 void Backend::updateKeepAlive()
