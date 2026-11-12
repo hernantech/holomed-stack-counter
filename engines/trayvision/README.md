@@ -36,3 +36,33 @@ ready again in 29 s; `replay.py 12` 12/12 frames + 48/48 islands and `replay.py 
 3.8–4.1 s/frame, same as native (SAM 3 0.9 s, namer 0.33 s, landmarks + hinge + crops 2.3 s); kernel mapped in
 hinge_server, max |kernel − reference| 1.8e-6; NV GStreamer elements visible as uid 1000; ORT on CUDA EP;
 `/models`, `/health`, `/infer` pass `offload/engines.py` validators (branch engine-contract-v1).
+
+## H100 / amd64
+
+The amd64 image builds both Python 3.12 environments from the captured Thor pins
+in `requirements/`, compiles CoLSR for sm_90 with `deploy/cloud/build_colsr.py`,
+and runs the same `server.py` and unmodified vendor code. `startup_amd64.py`
+requires a working CUDA extension before starting the adapter; `/health` adds
+`colsr_kernel` including whether the hinge subprocess has mapped that extension.
+No model weights are included in the image.
+
+Build from a clean commit (set `COLSR_REPO` if this worktree has no submodule):
+
+```sh
+COLSR_REPO=/path/to/initialized/CoLSR engines/trayvision/build_on_h100.sh
+```
+
+On H100, stage hash-verified weights under `/data/holomed/models/sean`, including
+`colsr/weights/colsr_released_model_only.pth` and `colsr/CoLSR/checkpoints/bert-base-uncased/`.
+Put a recorded 1080p frame at `/data/holomed/tvbox-amd64/testdata/frame_live.png`,
+and the selected recorded `counts/` and `count_frames/` under `tvbox-amd64/replay/`.
+Create `tvbox-amd64/state` owned by uid/gid 1000. Run the committed compose file:
+
+```sh
+TVBOX_IMAGE=holomed-tvbox-amd64:<commit> sudo -E docker compose -f engines/trayvision/compose.amd64.yaml up -d
+```
+
+This uses host networking with the API bound only to `127.0.0.1:8781`, read-only
+root and model mounts, dropped capabilities, and no-new-privileges. It does not
+start or modify the cloud worker. Acceptance results will be recorded after the
+H100 build, both replay suites, and the protocol probe finish.
