@@ -464,6 +464,7 @@ void Backend::command(const QString &op, const QVariantMap &args)
 // ---------------------------------------------------------------------- the link
 void Backend::connectServer(const QString &host, int port, const QString &code)
 {
+    m_replaying = false;
     if (host.isEmpty() || port <= 0) {
         toast(QStringLiteral("Enter the server's address and port"), vm::WARN);
         return;
@@ -564,6 +565,14 @@ void Backend::onPaired(const QString &token, const QString &fp, const QString &s
         o->setProperty("text", QString());
     setUi(QStringLiteral("pairedNote"), QStringLiteral("Paired with %1 (%2)").arg(m_host, server));
     toast(QStringLiteral("Paired with %1. Check the fingerprint matches the one the server shows: %2…").arg(server, fp.left(23)), vm::ACCENT);
+}
+
+void Backend::replay(const QJsonArray &messages)
+{
+    m_replaying = true;
+    setUi(QStringLiteral("videoNote"), QString());
+    for (const auto &message : messages)
+        if (message.isObject()) onMessage(message.toObject());
 }
 
 void Backend::onMessage(const QJsonObject &m)
@@ -895,7 +904,7 @@ QString Backend::tierNow() const
 {
     if (!m_labelsAt.isValid())
         return QStringLiteral("fresh");
-    if (m_linkState != QLatin1String("online"))
+    if (!m_replaying && m_linkState != QLatin1String("online"))
         return QStringLiteral("lost");
     const QString power = m_state.value(QStringLiteral("power")).toObject().value(QStringLiteral("state")).toString();
     if (power == QLatin1String("paused") || power == QLatin1String("off"))

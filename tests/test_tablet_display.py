@@ -143,3 +143,15 @@ class WorkerTests(Sources):
         self.assertIn('"selWorker"', self.backend_cpp); self.assertIn('pickWorker(i)', self.backend_cpp)
         self.assertIn('setUi(QStringLiteral("workersVisible"), !workers.isEmpty());', body(self.backend_cpp, 'void Backend::applyPortal'))
         self.assertNotRegex(self.qml, r'on[A-Z]\w*\s*:|\bfunction\s+|=>')
+
+class ReplayTests(Sources):
+    def test_replay_option_feeds_the_normal_message_path(self):
+        main = (APP / 'main.cpp').read_text()
+        self.assertIn('QStringLiteral("replay")', main)
+        self.assertIn('onMessage(', body(self.backend_cpp, 'void Backend::replay(const QJsonArray &messages)'))
+        self.assertIn('replayFiles', (APP / 'snapshot.cpp').read_text())
+    def test_docs_cover_every_fixture_the_action_op_and_the_device_checks(self):
+        readme, design = (ROOT / 'tablet/README.md').read_text(), (ROOT / 'tablet/DESIGN.md').read_text()
+        for name in sorted(p.name for p in FIX.glob('*.json')): self.assertIn(name, readme, name)
+        self.assertIn('--replay', readme); self.assertIn('docs/display.md', readme); self.assertIn('`action`', design)
+        for check in ('notification', 'Glance', 'worker', 'keyboard', 'old server'): self.assertIn(check, readme, check)

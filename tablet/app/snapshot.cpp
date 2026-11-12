@@ -20,6 +20,32 @@
 #include <cstdio>
 #include <rhi/qrhi.h>
 
+bool readReplayFiles(const QStringList &files, QJsonArray &messages)
+{
+    for (const auto &file : files) {
+        QFile f(file);
+        if (!f.open(QIODevice::ReadOnly)) {
+            qWarning("replay: cannot open %s", qPrintable(file));
+            return false;
+        }
+        QJsonParseError error;
+        const auto doc = QJsonDocument::fromJson(f.readAll(), &error);
+        if (error.error != QJsonParseError::NoError || (!doc.isArray() && !doc.isObject())) {
+            qWarning("replay: invalid JSON in %s: %s", qPrintable(file), qPrintable(error.errorString()));
+            return false;
+        }
+        const QJsonArray batch = doc.isArray() ? doc.array() : QJsonArray{doc.object()};
+        for (const auto &message : batch) {
+            if (!message.isObject()) {
+                qWarning("replay: expected message objects in %s", qPrintable(file));
+                return false;
+            }
+            messages.append(message);
+        }
+    }
+    return true;
+}
+
 int runSnapshot(const SnapshotArgs &a)
 {
     // The offscreen platform plugin makes Qt Quick pick its software renderer; the render-control path needs the RHI one.
@@ -68,28 +94,36 @@ int runSnapshot(const SnapshotArgs &a)
     win.setRenderTarget(QQuickRenderTarget::fromRhiRenderTarget(rt.get()));
 
     backend.bind(root);
+    const bool offline = !a.stateFile.isEmpty() || !a.replayFiles.isEmpty();
     if (!a.stateFile.isEmpty()) {
         QFile f(a.stateFile);
         if (!f.open(QIODevice::ReadOnly))
             return 4;
-        backend.loadState(QJsonDocument::fromJson(f.readAll()).object());
-    } else {
-        backend.connectServer(a.host, a.port, a.code);
+        QJsonParseError error;
+        const auto doc = QJsonDocument::fromJson(f.readAll(), &error);
+        if (error.error != QJsonParseError::NoError || !doc.isObject()) return 4;
+        backend.loadState(doc.object());
     }
+    if (!a.replayFiles.isEmpty()) {
+        QJsonArray messages;
+        if (!readReplayFiles(a.replayFiles, messages)) return 4;
+        backend.replay(messages);
+    }
+    if (!offline) backend.connectServer(a.host, a.port, a.code);
     if (a.tab >= 0)
-        QTimer::singleShot(500, root, [root, tab = a.tab] {
+        QTimer::singleShot(offline ? 0 : 500, root, [root, tab = a.tab] {
             if (QObject *o = root->findChild<QObject *>(QStringLiteral("tabs")))
                 o->setProperty("currentIndex", tab);
         });
     if (a.glance)
-        QTimer::singleShot(3000, &backend, [&backend] { backend.setGlance(true); });
+        QTimer::singleShot(offline ? 0 : 3000, &backend, [&backend] { backend.setGlance(true); });
 
     QElapsedTimer t;
     t.start();
     int rc_exit = -1;
     QTimer timer;
     QObject::connect(&timer, &QTimer::timeout, [&] {
-        const bool done = t.elapsed() > qint64(a.afterS * 1000) && backend.framesShown() > 0;
+        const bool done = t.elapsed() > qint64(a.afterS * 1000) && (offline || backend.framesShown() > 0);
         const bool timeout = t.elapsed() > qint64((a.afterS + 20) * 1000);
         rc.polishItems();
         rc.beginFrame();
@@ -107,12 +141,12 @@ int runSnapshot(const SnapshotArgs &a)
                        QImage::Format_RGBA8888_Premultiplied);
             if (rhi->isYUpInFramebuffer())
                 img = img.flipped();
-            img.copy().save(a.out);
+            const bool saved = img.copy().save(a.out);
             printf("{\"png\": \"%s\", \"frames_shown\": %llu, \"labels\": %llu, \"backend\": \"%s\", \"ok\": %s}\n", qPrintable(a.out),
                    static_cast<unsigned long long>(backend.framesShown()), static_cast<unsigned long long>(backend.labelsSeen()),
-                   rhi->backendName(), done ? "true" : "false");
+                   rhi->backendName(), done && saved ? "true" : "false");
             fflush(stdout);
-            rc_exit = done ? 0 : 4;
+            rc_exit = done && saved ? 0 : 4;
             qApp->exit(rc_exit);
         }
     });

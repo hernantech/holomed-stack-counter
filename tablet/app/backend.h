@@ -49,6 +49,7 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *pulseModel READ pulseModel CONSTANT)
 
 public:
+    void replay(const QJsonArray &messages);
     void loadState(const QJsonObject &st) { applyState(st); }   // tests: show a saved server state, no link
     explicit Backend(QObject *parent = nullptr);
     ~Backend() override;
@@ -180,6 +181,7 @@ private:
     QString m_decProblem;                                   // the decoder's last problem sentence, toasted once
     QSize m_videoSize, m_frameSize{1920, 1080};
     bool m_sourceSetupInitialized = false;
+    bool m_replaying = false;
     bool m_wantConnected = false;
     bool m_resumeOnActive = false;
     std::atomic<bool> m_framePending{false};

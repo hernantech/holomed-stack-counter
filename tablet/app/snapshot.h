@@ -4,6 +4,8 @@
 
 #include <QSize>
 #include <QString>
+#include <QStringList>
+#include <QJsonArray>
 
 struct SnapshotArgs {
     QString out;
@@ -14,7 +16,9 @@ struct SnapshotArgs {
     QSize size{1366, 1024};
     bool glance = false;
     int tab = -1;          // show this tab (0 Count, 1 Layers, 2 Connect, 3 System)
+    QStringList replayFiles;
     QString stateFile;     // render this saved server state (JSON) instead of connecting
 };
 
+bool readReplayFiles(const QStringList &files, QJsonArray &messages);
 int runSnapshot(const SnapshotArgs &a);
