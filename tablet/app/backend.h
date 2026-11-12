@@ -31,6 +31,7 @@ class VideoItem;
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QObject *ui READ ui CONSTANT)
+    Q_PROPERTY(QObject *workerOptions READ workerOptions CONSTANT)
     Q_PROPERTY(QObject *actionChoices READ actionChoices CONSTANT)
     Q_PROPERTY(QObject *bannersModel READ bannersModel CONSTANT)
     Q_PROPERTY(QObject *stacksModel READ stacksModel CONSTANT)
@@ -53,6 +54,7 @@ public:
     ~Backend() override;
 
     QObject *ui() const;
+    QObject *workerOptions() const;
     QObject *actionChoices() const;
     QObject *bannersModel() const;
     QObject *stacksModel() const;
@@ -116,6 +118,7 @@ private:
     void rememberServer();
     void refreshServers();
     void pickServer(int i);
+    void pickWorker(int i);
     void pickModel(const QString &kind, int i);   // kind: mask | counter | device -> the server's mask_model / counter / device
     void clampZoom();
     void resetZoom();
@@ -150,6 +153,7 @@ private:
     QHash<QString, bool> m_layerOverride;
     RowsModel *m_banners;
     RowsModel *m_actionChoices;
+    RowsModel *m_workerOpts;
     QString m_actionId, m_actionModel;
     QJsonValue m_actionFeed;
     bool m_actionGlobal = false;

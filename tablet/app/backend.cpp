@@ -72,6 +72,7 @@ Backend::Backend(QObject *parent)
       m_deviceOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_banners(new RowsModel({"text", "tint", "bg"}, this)),
       m_actionChoices(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
+      m_workerOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_statsTimer(new QTimer(this))
 {
     // defaults for every ui key the QML binds to
@@ -86,6 +87,7 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("maskNoteTint"), QString::fromLatin1(vm::FAINT));
     m_ui->insert(QStringLiteral("deviceNoteTint"), QString::fromLatin1(vm::FAINT));
     m_ui->insert(QStringLiteral("modelsVisible"), false);
+    m_ui->insert(QStringLiteral("workersVisible"), false);
     m_ui->insert(QStringLiteral("sam3PromptVisible"), false);
     m_ui->insert(QStringLiteral("sam3PromptNote"), QString());
     m_ui->insert(QStringLiteral("portalVisible"), false);
@@ -176,6 +178,7 @@ Backend::~Backend()
 }
 
 QObject *Backend::ui() const { return m_ui; }
+QObject *Backend::workerOptions() const { return m_workerOpts; }
 QObject *Backend::actionChoices() const { return m_actionChoices; }
 QObject *Backend::bannersModel() const { return m_banners; }
 QObject *Backend::stacksModel() const { return m_stacks; }
@@ -408,6 +411,8 @@ void Backend::bind(QObject *root)
         if (QObject *o = m_controls.value(QString::fromLatin1(name)))
             QObject::connect(o, SIGNAL(activated(int)), new IntRelay([this, k](int i) { pickModel(k, i); }, this), SLOT(fire(int)));
     }
+    if (QObject *o = m_controls.value(QStringLiteral("selWorker")))
+        QObject::connect(o, SIGNAL(activated(int)), new IntRelay([this](int i) { pickWorker(i); }, this), SLOT(fire(int)));
     on("applySam3Prompt", SIGNAL(clicked()), [this] {
         if (!m_ui->value(QStringLiteral("sam3PromptVisible")).toBool())
             return;
@@ -702,6 +707,14 @@ void Backend::applyState(const QJsonObject &st)
 void Backend::applyPortal(const QJsonObject &st)
 {
     const auto portal = st.value(QStringLiteral("portal")).toObject();
+    const auto workers = disp::workers(portal);
+    m_workerOpts->setRows(disp::workerRows(workers));
+    setUi(QStringLiteral("workersVisible"), !workers.isEmpty());
+    int selectedWorker = -1;
+    for (int i = 0; i < workers.size(); ++i)
+        if (workers[i].state == QLatin1String("active") || workers[i].state == QLatin1String("lost")) { selectedWorker = i; break; }
+    if (QObject *o = m_controls.value(QStringLiteral("selWorker")))
+        o->setProperty("currentIndex", selectedWorker);
     const auto policy = portal.value(QStringLiteral("policy")).toObject();
     const bool present = !portal.isEmpty(), pending = portal.value(QStringLiteral("pending")).toBool();
     setUi(QStringLiteral("portalVisible"), present);
@@ -1046,6 +1059,16 @@ void Backend::applyDisplay()
         if (!exists || (!m_actionGlobal && (m_actionFeed != m_labelsRec.value(QStringLiteral("feed_id")) || m_actionModel != m_displayModel)))
             closeActionSheet();
     }
+}
+
+void Backend::pickWorker(int i)
+{
+    const auto workers = disp::workers(m_state.value(QStringLiteral("portal")).toObject());
+    if (i < 0 || i >= workers.size()) return;
+    const auto &worker = workers[i];
+    if (worker.state == QLatin1String("active") || worker.state == QLatin1String("lost")) return;
+    command(QStringLiteral("portal"), {{QStringLiteral("worker"), worker.id}});
+    applyPortal(m_state); // Show the applied worker until the server confirms the change.
 }
 
 void Backend::notifyBanners()

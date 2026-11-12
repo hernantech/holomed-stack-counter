@@ -130,3 +130,16 @@ class GlobalTests(Sources):
         self.assertIn('public static void alert(Context ctx, int id, String title, String text)', java)
         self.assertIn('IMPORTANCE_HIGH', java)
         self.assertIn('UserNotifications', self.cmake)
+
+class WorkerTests(Sources):
+    def test_picker_reads_the_contract_and_sends_the_portal_argument(self):
+        fixture = json.loads((FIX / 'workers.state.json').read_text())['portal']['workers']
+        workers = body(self.display_cpp, 'QList<Worker> workers(')
+        for key in {'workers'} | {k for w in fixture for k in w}: self.assertIn(f'QStringLiteral("{key}")', workers, key)
+        self.assertIn('command(QStringLiteral("portal"), {{QStringLiteral("worker"), ', body(self.backend_cpp, 'void Backend::pickWorker(int i)'))
+    def test_picker_is_declared_bound_and_hidden_without_a_list(self):
+        self.assertIn('objectName: "selWorker"', self.qml); self.assertIn('model: backend.workerOptions', self.qml)
+        self.assertIn('visible: backend.ui.workersVisible', self.qml)
+        self.assertIn('"selWorker"', self.backend_cpp); self.assertIn('pickWorker(i)', self.backend_cpp)
+        self.assertIn('setUi(QStringLiteral("workersVisible"), !workers.isEmpty());', body(self.backend_cpp, 'void Backend::applyPortal'))
+        self.assertNotRegex(self.qml, r'on[A-Z]\w*\s*:|\bfunction\s+|=>')

@@ -159,6 +159,35 @@ Display parse(const QJsonValue &display, bool stateScope)
     }
     return d;
 }
+QList<Worker> workers(const QJsonObject &portal)
+{
+    QList<Worker> out;
+    QSet<QString> seen;
+    for (const auto &v : portal.value(QStringLiteral("workers")).toArray()) {
+        if (out.size() >= 8) break;
+        const auto o = v.toObject();
+        Worker w{o.value(QStringLiteral("id")).toString(), o.value(QStringLiteral("label")).toString(),
+                 o.value(QStringLiteral("state")).toString(), o.value(QStringLiteral("note")).toString()};
+        if (w.id.isEmpty() || seen.contains(w.id)) continue;
+        if (w.state != QLatin1String("active") && w.state != QLatin1String("idle") && w.state != QLatin1String("lost")) continue;
+        seen.insert(w.id);
+        out.append(w);
+    }
+    return out;
+}
+QList<QVariantMap> workerRows(const QList<Worker> &w)
+{
+    QList<QVariantMap> out;
+    for (const auto &worker : w) {
+        const bool active = worker.state == QLatin1String("active"), lost = worker.state == QLatin1String("lost");
+        const QString note = !worker.note.isEmpty() ? worker.note : active ? QStringLiteral("Active")
+            : lost ? QStringLiteral("Not connected") : QStringLiteral("Connected, idle");
+        out.append({{QStringLiteral("optLabel"), worker.label}, {QStringLiteral("optOk"), true},
+                    {QStringLiteral("optTint"), QString::fromLatin1(lost ? vm::BAD : vm::TEXT)},
+                    {QStringLiteral("optNote"), note}, {QStringLiteral("optNoteVisible"), true}, {QStringLiteral("optActive"), active}});
+    }
+    return out;
+}
 QVariantMap actionArgs(const Action &a, const QJsonValue &feed, const QVariant &value)
 {
     QVariantMap args{{QStringLiteral("id"), a.id}};

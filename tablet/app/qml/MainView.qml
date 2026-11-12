@@ -467,6 +467,14 @@ Item {
                             spacing: 16
                             Item { Layout.preferredHeight: 4 }
                             ColumnLayout {
+                                visible: backend.ui.workersVisible
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Heading { text: "Worker" }
+                                Select { objectName: "selWorker"; model: backend.workerOptions; Layout.fillWidth: true }
+                                Text { text: "Changes the models on offer for every viewer."; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            }
+                            ColumnLayout {
                                 visible: backend.ui.modelsVisible
                                 Layout.fillWidth: true
                                 spacing: 8
