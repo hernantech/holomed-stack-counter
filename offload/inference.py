@@ -65,6 +65,8 @@ class InferenceEngine:
         self.still_s = _positive_env('HOLOMED_VOTE_STILL_S', 1.0, zero=True)
         self.vote_session, self.vote_decided = None, False
         self.engine_stats = dict(retries=0, contract_violations=0, last_latency_ms=None)
+        self.case_lock = threading.Lock()
+        self.case_epoch = 0
 
     def action(self, action_id, value=None):
         if self.engine_route and self.engine_model:
@@ -81,7 +83,11 @@ class InferenceEngine:
                 return {'message': 'Counting again'}
             if action_id == 'case.new':
                 from .engines import CASES
-                CASES.new(self.stream['stream_id'])
+                with self.case_lock:
+                    CASES.new(self.stream['stream_id'])
+                    self.case_epoch += 1
+                    if self.vote_session is not None:
+                        self.vote_session.request_recount()
                 return {'message': 'New box started'}
         raise ValueError(f'this model has no action {action_id}')
 
@@ -392,6 +398,8 @@ class InferenceEngine:
                         mask_model='synthetic', counter_heads='synthetic', n_inst=0, classes={}, t_ms={}, rate_hz=0,
                         stacks=[], instances=[])
         if self.engine_model:
+            with self.case_lock:
+                case_epoch = self.case_epoch
             try:
                 session = self._vote_session()
                 if session:
@@ -406,6 +414,9 @@ class InferenceEngine:
                 self.error = str(exc)[:500]
                 raise
             self.error = None
+            with self.case_lock:
+                if case_epoch != self.case_epoch:
+                    return None
             if result is not None:
                 from .display import attach
                 attach(result, self.engines.specs.get(self.engine_model))

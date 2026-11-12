@@ -146,3 +146,38 @@ class EngineActionTests(unittest.TestCase):   # setUp: self.server = a reference
     def test_bad_actions_block_is_ignored_and_the_model_still_runs(self):
         rows = EngineRegistry({'reference': self.bad_url}).catalog()   # a second server made with actions=[dict(id='Bad Id', label='x')]
         self.assertEqual((rows[0]['enabled'], rows[0]['actions']), (True, []))
+
+class CaseRaceTests(EngineTestCase):
+    def setUp(self):
+        super().setUp()
+        p = patch.dict('sys.modules', modelzoo=FAKE_MODELZOO)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_new_box_during_a_read_discards_the_old_case(self):
+        engine = make_engine(self.engine.url)
+        engine.configure(engine_stream(counter=True))
+        first = CASES.current('cam102')
+        real = engine.engines.infer
+        def infer(*args, **kwargs):
+            record = real(*args, **kwargs)
+            engine.action('case.new')
+            return record
+        with patch.object(engine.engines, 'infer', side_effect=infer):
+            self.assertIsNone(engine.infer(self.frame, meta()))
+        fresh = engine.infer(self.frame, meta(2))
+        self.assertNotEqual(fresh['engine']['case_id'], first)
+        self.assertEqual(fresh['engine']['case_id'], CASES.current('cam102'))
+
+    def test_new_box_counts_again_when_the_model_votes(self):
+        from engines.reference.server import VOTE, SCENE
+        self.engine.server.vote, self.engine.server.scene = VOTE, SCENE
+        try:
+            engine = make_engine(self.engine.url)
+            engine.configure(engine_stream(counter=True))
+            engine.infer(self.frame, meta())
+            self.assertIsNotNone(engine.vote_session)
+            engine.action('case.new')
+            self.assertTrue(engine.vote_session.recount_pending)      # the reads so far belong to the old box
+        finally:
+            self.engine.server.vote = self.engine.server.scene = None
