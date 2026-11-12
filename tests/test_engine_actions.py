@@ -182,6 +182,23 @@ class CaseRaceTests(EngineTestCase):
         finally:
             self.engine.server.vote = self.engine.server.scene = None
 
+    def test_new_box_before_the_vote_session_exists_still_restarts_the_count(self):
+        from engines.reference.server import VOTE, SCENE
+        self.engine.server.vote, self.engine.server.scene = VOTE, SCENE
+        try:
+            engine = make_engine(self.engine.url)
+            engine.configure(engine_stream(counter=True))
+            real, pressed = engine._vote_session, []
+            def vote_session():
+                if not pressed:
+                    pressed.append(engine.action('case.new'))      # the button lands before the first session is created
+                return real()
+            engine._vote_session = vote_session
+            self.assertIsNone(engine.infer(self.frame, meta()))    # a read begun before the new box is dropped
+            self.assertTrue(engine.vote_session.recount_pending)   # and so is whatever the new session took from it
+        finally:
+            self.engine.server.vote = self.engine.server.scene = None
+
     def test_runtime_drops_a_result_finished_after_an_action(self):
         import threading
         from test_engine_bridge import until

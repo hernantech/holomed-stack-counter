@@ -416,6 +416,8 @@ class InferenceEngine:
             self.error = None
             with self.case_lock:
                 if case_epoch != self.case_epoch:
+                    if self.vote_session is not None:
+                        self.vote_session.request_recount()   # a session made during this read took a read of the old box
                     return None
             if result is not None:
                 from .display import attach
