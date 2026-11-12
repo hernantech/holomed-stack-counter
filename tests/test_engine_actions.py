@@ -234,6 +234,63 @@ class CaseRaceTests(EngineTestCase):
         until(self, lambda:any(m['type']=='result' for m in emitted))
         self.assertEqual([m['result']['seq'] for m in emitted if m['type']=='result'], [0])
 
+    def test_no_read_starts_while_an_action_is_running(self):
+        import threading
+        import time
+        from test_engine_bridge import until
+        in_action, finish = threading.Event(), threading.Event()
+        engine = make_engine(self.engine.url)
+        real_action, real_infer, reads = engine.action, engine.infer, []
+        def action(*args):
+            in_action.set()
+            finish.wait(2)
+            return real_action(*args)
+        def infer(*args):
+            reads.append(1)
+            return real_infer(*args)
+        engine.action, engine.infer = action, infer
+        runtime = MultiWorkerRuntime(lambda feed:engine, lambda message:None)
+        self.addCleanup(runtime.close)
+        self.addCleanup(finish.set)
+        runtime.set_streams({'cam102':engine_stream(counter=True)})
+        until(self, lambda:runtime.states()['cam102']['ready'])
+        acting = threading.Thread(target=runtime.action, args=('cam102', 'case.new'), daemon=True)
+        acting.start()
+        self.assertTrue(in_action.wait(2))
+        runtime.submit(meta(), self.frame)
+        time.sleep(.3)                                   # six scheduler ticks
+        self.assertEqual(reads, [])
+        finish.set()
+        acting.join(2)
+        until(self, lambda:reads == [1])
+
+    def test_a_read_that_fails_after_an_action_leaves_the_feed_state_alone(self):
+        import threading
+        import time
+        from offload.campaign import RetryableCampaignError
+        from test_engine_bridge import until
+        for error in (RuntimeError('boom'), RetryableCampaignError('later')):
+            with self.subTest(error=type(error).__name__):
+                entered, release = threading.Event(), threading.Event()
+                engine = make_engine(self.engine.url)
+                def infer(*args):
+                    entered.set()
+                    release.wait(2)
+                    raise error
+                engine.infer = infer
+                runtime = MultiWorkerRuntime(lambda feed:engine, lambda message:None)
+                self.addCleanup(runtime.close)
+                self.addCleanup(release.set)
+                runtime.set_streams({'cam102':engine_stream(counter=True)})
+                until(self, lambda:runtime.states()['cam102']['ready'])
+                runtime.submit(meta(), self.frame)
+                self.assertTrue(entered.wait(2))
+                runtime.action('cam102', 'case.new')
+                release.set()
+                time.sleep(.3)
+                state = runtime.states()['cam102']
+                self.assertEqual((state['ready'], state['error']), (True, None))
+
 
 class ActionHookTests(EngineTestCase):
     def setUp(self):
