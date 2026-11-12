@@ -100,6 +100,29 @@ Item {
                         font.weight: Font.DemiBold
                     }
                 }
+                Column {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.topMargin: backend.ui.bannerTop
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    spacing: 6
+                    Repeater {
+                        model: backend.bannersModel
+                        delegate: Rectangle {
+                            required property string text
+                            required property color tint
+                            required property color bg
+                            width: parent.width
+                            height: bannerText.implicitHeight + 20
+                            color: bg
+                            border.color: tint
+                            radius: 8
+                            Text { id: bannerText; anchors.fill: parent; anchors.margins: 10; text: parent.text; color: parent.tint; textFormat: Text.PlainText; font.pixelSize: 18; wrapMode: Text.Wrap }
+                        }
+                    }
+                }
                 Text {
                     visible: backend.ui.glance
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -168,6 +191,14 @@ Item {
                             }
                             Text { text: "A decision aid: the two-person count is the record."; color: Theme.faint; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
                             Text { visible: backend.ui.emptyVisible; text: backend.ui.emptyNote; color: Theme.muted; font.pixelSize: 16; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                            ColumnLayout {
+                                visible: backend.ui.headlineVisible
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Text { text: backend.ui.headlineLabel; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: 18; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                Text { text: backend.ui.headlineValue; textFormat: Text.PlainText; color: backend.ui.headlineTint; font.strikeout: backend.ui.headlineStruck; font.pixelSize: 40; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                Text { text: backend.ui.headlineNote; visible: backend.ui.headlineNote; textFormat: Text.PlainText; color: backend.ui.headlineTint; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            }
                             Repeater {
                                 model: backend.stacksModel
                                 delegate: RowLayout {
@@ -237,13 +268,14 @@ Item {
                             Item { Layout.preferredHeight: 4 }
                             LayerRow { toggleName: "tgMasks"; title: "Segmentation"; subtitle: "Find the instruments and stacks. Off idles the server's models."; keyA: Theme.accent; keyB: "#e5736a" }
                             LayerRow { toggleName: "tgOverlay"; title: "Overlay"; subtitle: "Instrument outlines, stack status and counts"; keyA: "#3fb6a8"; keyB: "#6a7076" }
-                            LayerRow { toggleName: "tgInstances"; title: "Instruments"; subtitle: "Class-colored outlines and instrument names"; keyA: "#2896ff"; keyB: "#aa6ee6" }
-                            LayerRow { toggleName: "tgBoxes"; title: "Rings"; subtitle: "CoLSR boxes: cyan = a ring, grey = weak"; keyA: "#00ffff"; keyB: "#6e6e6e"; keyRadius: 1 }
-                            LayerRow { toggleName: "tgPoints"; title: "Points"; subtitle: "Where each head places an instrument"; keyA: "#ff8c00"; keyB: "#ff00ff" }
-                            LayerRow { toggleName: "tgHeat"; title: "Density"; subtitle: "The counter's density map"; keyA: "#fca50a"; keyB: "#56106e" }
+                            LayerRow { visible: backend.ui.legacyLayersVisible; toggleName: "tgInstances"; title: "Instruments"; subtitle: "Class-colored outlines and instrument names"; keyA: "#2896ff"; keyB: "#aa6ee6" }
+                            LayerRow { visible: backend.ui.legacyLayersVisible; toggleName: "tgBoxes"; title: "Rings"; subtitle: "CoLSR boxes: cyan = a ring, grey = weak"; keyA: "#00ffff"; keyB: "#6e6e6e"; keyRadius: 1 }
+                            LayerRow { visible: backend.ui.legacyLayersVisible; toggleName: "tgPoints"; title: "Points"; subtitle: "Where each head places an instrument"; keyA: "#ff8c00"; keyB: "#ff00ff" }
+                            LayerRow { visible: backend.ui.legacyLayersVisible; toggleName: "tgHeat"; title: "Density"; subtitle: "The counter's density map"; keyA: "#fca50a"; keyB: "#56106e" }
                             LayerRow { toggleName: "tgAutoGlance"; title: "Glance mode when idle"; subtitle: "After 20 s without a touch: big counts readable from across the room. A tap brings the controls back."; keyA: Theme.accent; keyB: "transparent" }
-                            Heading { text: "Points: minimum confidence" }
+                            Heading { visible: backend.ui.legacyLayersVisible; text: "Points: minimum confidence" }
                             Flow {
+                                visible: backend.ui.legacyLayersVisible
                                 Layout.fillWidth: true
                                 spacing: 8
                                 Chip { objectName: "pChip0"; text: "0.05" }

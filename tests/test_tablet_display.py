@@ -1,0 +1,65 @@
+"""Source integration checks; these do not compile or render Qt/QML."""
+import hashlib
+import json
+import unittest
+from test_tablet_display_core import ROOT, APP, WORDS
+FIX = ROOT / 'tests/fixtures/display'
+def collect_keys(value, out):
+    if isinstance(value, dict):
+        out.update(value)
+        for child in value.values(): collect_keys(child, out)
+    elif isinstance(value, list):
+        for child in value: collect_keys(child, out)
+
+GUARD = '    if (m_display.present) {\n        rebuildDisplay();\n        return;\n    }\n'
+FEED_KEYS = ['headlineVisible', 'headlineLabel', 'headlineValue', 'headlineTint', 'headlineNote', 'headlineStruck', 'legacyLayersVisible']
+def body(src, signature): return src.split(signature, 1)[1].split('\n}\n', 1)[0]      # one function, to its closing brace
+def sha(text): return hashlib.sha256(text.encode()).hexdigest()
+
+class Sources(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        for name in ('display.cpp', 'overlay.cpp', 'overlay_display.cpp', 'backend.cpp'):
+            setattr(cls, name.replace('.', '_'), (APP / name).read_text())
+        cls.qml = (APP / 'qml/MainView.qml').read_text()
+        cls.cmake = (ROOT / 'tablet/CMakeLists.txt').read_text()
+
+class PanelTests(Sources):
+    def test_parser_reads_every_contract_key(self):          # collect_keys adds the keys of every dict nested in a display
+        used = set()
+        for name in ('tv_final.labels.json', 'tv_provisional.labels.json', 'needle.labels.json', 'global.state.json'):
+            collect_keys(json.loads((FIX / name).read_text())['display'], used)
+        for key in sorted(used): self.assertIn(f'QStringLiteral("{key}")', self.display_cpp, key)
+    def test_display_code_names_no_model(self):
+        for name in ('display.cpp', 'display.h', 'overlay_display.cpp'):
+            for word in WORDS: self.assertNotIn(word, (APP / name).read_text().lower(), f'{name}: {word}')
+    def test_legacy_estimates_file_is_untouched(self):
+        self.assertEqual(hashlib.sha256((APP / 'estimates.cpp').read_bytes()).hexdigest(),
+                         '2b8bf02d6a9753f710ad3a56fe6286fa36333f74d3458a807a49e9d959f64992')
+    def test_legacy_overlay_body_is_untouched_behind_one_guard(self):
+        tail = self.overlay_cpp.split('void Overlay::rebuild()', 1)[1]          # to the end of the file
+        self.assertEqual(tail.count(GUARD), 1)
+        self.assertEqual(sha(tail.replace(GUARD, '')), 'd737b349de0294a59cb31751257e4a8aae6302ac6db7dc6347e4960773a9176b')
+    def test_display_is_used_only_when_present_with_version_one(self):
+        self.assertIn('m_display = disp::parse(m.value(QStringLiteral("display")), false);', body(self.backend_cpp, 'void Backend::onLabels'))
+        parse = body(self.display_cpp, 'Display parse(')
+        self.assertIn('QStringLiteral("v")', parse); self.assertIn('!= 1', parse)
+    def test_a_record_without_display_clears_every_display_surface(self):
+        apply = body(self.backend_cpp, 'void Backend::applyDisplay()')
+        for key in FEED_KEYS: self.assertIn(f'setUi(QStringLiteral("{key}"), ', apply, key)
+        self.assertIn('m_banners->setRows(disp::bannerRows(m_globalDisplay, m_display));', apply)
+        self.assertNotIn('return;', apply)
+        self.assertRegex(apply, r'setUi\(QStringLiteral\("emptyVisible"\), .*!m_display\.present\);')
+        self.assertIn('applyDisplay();', body(self.backend_cpp, 'void Backend::refreshCounts'))
+        self.assertIn('setUi(QStringLiteral("emptyVisible"), !empty.isEmpty() && !m_display.present);',
+                      body(self.backend_cpp, 'void Backend::applyState'))
+    def test_panel_rows_never_carry_a_range_note_and_follow_the_tier(self):
+        rows = body(self.display_cpp, 'QList<QVariantMap> panelRows(')
+        self.assertIn('{QStringLiteral("rangeVisible"), false}', rows)
+        self.assertIn('{QStringLiteral("struck"), tier != QLatin1String("fresh")}', rows)
+    def test_qml_is_declarative_and_bound(self):
+        for key in FEED_KEYS + ['bannerTop']: self.assertIn('backend.ui.' + key, self.qml, key)
+        self.assertIn('model: backend.bannersModel', self.qml)
+        self.assertNotRegex(self.qml, r'on[A-Z]\w*\s*:|\bfunction\s+|=>')
+    def test_cmake_builds_the_new_sources(self):
+        for name in ('app/display.cpp', 'app/displaycore.cpp', 'app/overlay_display.cpp'): self.assertIn(name, self.cmake)

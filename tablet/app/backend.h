@@ -6,6 +6,7 @@
 #pragma once
 
 #include "estimates.h"
+#include "display.h"
 #include "frames.h"
 
 #include <QHash>
@@ -30,6 +31,7 @@ class VideoItem;
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QObject *ui READ ui CONSTANT)
+    Q_PROPERTY(QObject *bannersModel READ bannersModel CONSTANT)
     Q_PROPERTY(QObject *stacksModel READ stacksModel CONSTANT)
     Q_PROPERTY(QObject *linkRows READ linkRows CONSTANT)
     Q_PROPERTY(QObject *serverRows READ serverRows CONSTANT)
@@ -50,6 +52,7 @@ public:
     ~Backend() override;
 
     QObject *ui() const;
+    QObject *bannersModel() const;
     QObject *stacksModel() const;
     QObject *linkRows() const;
     QObject *serverRows() const;
@@ -97,6 +100,7 @@ protected:
 private:
     void command(const QString &op, const QVariantMap &args = {});
     void onLabels(const QJsonObject &m);
+    void applyDisplay();
     void refreshCounts(const QList<int> &pulse = {});
     QString tierNow() const;
     void videoOn(bool on);
@@ -132,6 +136,9 @@ private:
     bool m_inBackground = false;
     QString m_keepText;
     // the estimates (tablet/UX.md): the latest labels record, when it came, the stacks' names, the freshness tier
+    disp::Display m_display, m_globalDisplay;
+    QString m_displayFeed;
+    RowsModel *m_banners;
     QJsonObject m_labelsRec;
     QDateTime m_labelsAt;
     QHash<int, QString> m_names;

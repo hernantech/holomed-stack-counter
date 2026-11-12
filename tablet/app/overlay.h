@@ -5,6 +5,7 @@
 #pragma once
 
 #include "estimates.h"
+#include "display.h"
 #include "rowsmodel.h"
 
 #include <QHash>
@@ -54,6 +55,7 @@ public:
     RowsModel *pulses() const { return m_pulses; }   // color, x, y, w, h, radius (one count-tag fade when a count changes)
     HeatProvider *provider() const { return m_provider; }   // owned by the QML engine once added
 
+    void setDisplay(const disp::Display &d);
     void setLabels(const QJsonObject &rec);
     void setOptions(const OverlayOptions &o);
     void setView(const QRectF &videoRect, QSize frame);
@@ -67,6 +69,8 @@ public:
 
 private:
     void rebuild();
+    void rebuildDisplay();
+    disp::Display m_display;
 
     RowsModel *m_shapes, *m_dots, *m_heat, *m_tags, *m_glance, *m_pulses;
     QList<StackEst> m_est;

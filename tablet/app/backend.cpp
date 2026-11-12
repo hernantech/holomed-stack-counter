@@ -69,6 +69,7 @@ Backend::Backend(QObject *parent)
       m_maskOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_counterOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_deviceOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
+      m_banners(new RowsModel({"text", "tint", "bg"}, this)),
       m_statsTimer(new QTimer(this))
 {
     // defaults for every ui key the QML binds to
@@ -160,6 +161,7 @@ Backend::Backend(QObject *parent)
     m_autoGlance = m_settings.value(QStringLiteral("ui/autoGlance"), true).toBool();
     m_lastInputMs = QDateTime::currentMSecsSinceEpoch();
     refreshServers();
+    applyDisplay();
 }
 
 Backend::~Backend()
@@ -171,6 +173,7 @@ Backend::~Backend()
 }
 
 QObject *Backend::ui() const { return m_ui; }
+QObject *Backend::bannersModel() const { return m_banners; }
 QObject *Backend::stacksModel() const { return m_stacks; }
 QObject *Backend::linkRows() const { return m_linkRows; }
 QObject *Backend::serverRows() const { return m_serverRows; }
@@ -493,10 +496,13 @@ void Backend::onLinkStatus(const QString &state, const QString &detail)
     updateKeepAlive();
     refreshServers();
     if (state != QLatin1String("online")) {
+        m_globalDisplay = {};
         setUi(QStringLiteral("statusText"), detail);
         setUi(QStringLiteral("statusTint"), QString::fromLatin1(tint));
         platform::keepScreenOn(false);
         if (!m_wantConnected) {                          // Disconnect: nothing left on screen
+            m_display = {};
+            m_displayFeed.clear();
             m_overlay->clear();
             m_labelsRec = {};
             m_labelsAt = {};
@@ -561,7 +567,9 @@ void Backend::onMessage(const QJsonObject &m)
         onLabels(m);
         emit labelsArrived();
         QStringList counts;
-        for (const auto &v : m.value(QStringLiteral("stacks")).toArray()) {
+        if (m_display.present && m_display.headline.present)
+            counts << m_display.headline.label + QLatin1Char(' ') + m_display.headline.value;
+        if (!m_display.present) for (const auto &v : m.value(QStringLiteral("stacks")).toArray()) {
             const QJsonObject x = v.toObject();
             if (!x.value(QStringLiteral("skipped")).toBool() && x.value(QStringLiteral("shown")).isDouble())
                 counts << QStringLiteral("stack %1: %2").arg(x.value(QStringLiteral("track")).toInt()).arg(x.value(QStringLiteral("shown")).toInt());
@@ -588,6 +596,16 @@ void Backend::applyState(const QJsonObject &st)
 {
     const QJsonObject previousMask = m_state.value(QStringLiteral("models")).toObject().value(QStringLiteral("mask")).toObject();
     const bool changedFeed = m_state.value(QStringLiteral("feed_id")) != st.value(QStringLiteral("feed_id"));
+    const QString selectedMask = st.value(QStringLiteral("models")).toObject().value(QStringLiteral("mask")).toObject()
+        .value(QStringLiteral("selected")).toString();
+    if (m_display.present && (changedFeed || (!selectedMask.isEmpty()
+        && selectedMask != m_labelsRec.value(QStringLiteral("mask_model")).toString()))) {
+        m_display = {};
+        m_displayFeed.clear();
+        m_labelsRec = {};
+        m_labelsAt = {};
+        m_overlay->clear();
+    }
     m_state = st;
     const QVariantMap c = vm::chrome(st);
     for (auto it = c.cbegin(); it != c.cend(); ++it)
@@ -596,7 +614,7 @@ void Backend::applyState(const QJsonObject &st)
     refreshCounts();
     const QString empty = vm::emptyNote(st);
     setUi(QStringLiteral("emptyNote"), empty);
-    setUi(QStringLiteral("emptyVisible"), !empty.isEmpty());
+    setUi(QStringLiteral("emptyVisible"), !empty.isEmpty() && !m_display.present);
     m_serverRows->setRows(vm::serverRows(st));
     m_maskOpts->setRows(vm::modelOptions(st, QStringLiteral("mask")));
     m_counterOpts->setRows(vm::modelOptions(st, QStringLiteral("counter")));
@@ -846,8 +864,18 @@ QString Backend::tierNow() const
 
 void Backend::onLabels(const QJsonObject &m)
 {
+    m_display = disp::parse(m.value(QStringLiteral("display")), false);
+    m_displayFeed = m.value(QStringLiteral("feed_id")).toString();
+    m_overlay->setDisplay(m_display);
     m_labelsRec = m;
     m_labelsAt = QDateTime::currentDateTime();
+    if (m_display.present) {
+        m_prevShown.clear();
+        m_names.clear();
+        m_overlay->setLabels(m);
+        refreshCounts();
+        return;
+    }
     const QJsonArray stacks = m.value(QStringLiteral("stacks")).toArray();
     m_names = est::assignNames(stacks, m_names, m_frameSize.width());
     m_overlay->setLabels(m);
@@ -868,7 +896,7 @@ void Backend::refreshCounts(const QList<int> &pulse)
 {
     m_tier = tierNow();
     const QString asOf = m_labelsAt.isValid() ? m_labelsAt.toString(QStringLiteral("HH:mm:ss")) : QString();
-    const QList<StackEst> ests = m_labelsRec.isEmpty() ? QList<StackEst>()
+    const QList<StackEst> ests = (m_display.present || m_labelsRec.isEmpty()) ? QList<StackEst>()
                                                        : est::build(m_labelsRec, m_names, m_tier, asOf, nullptr);
     m_overlay->setEstimates(ests, m_tier);
     QList<QVariantMap> rows;
@@ -887,11 +915,11 @@ void Backend::refreshCounts(const QList<int> &pulse)
                      {QStringLiteral("rangeNote"), e.rangeNote}, {QStringLiteral("rangeVisible"), !e.rangeNote.isEmpty()},
                      {QStringLiteral("pulse"), pulse.contains(e.track)}});
     }
-    m_stacks->setRows(rows);
+    m_stacks->setRows(m_display.present ? disp::panelRows(m_display, m_tier) : rows);
     // the takeover: when the counts are not fresh, say so across the video, with the clock time of the last count
     QString banner;
     const char *bt = vm::MUTED;
-    if (!ests.isEmpty() && m_tier != QLatin1String("fresh")) {
+    if ((m_display.present || !ests.isEmpty()) && m_tier != QLatin1String("fresh")) {
         const int ago = int(m_labelsAt.secsTo(QDateTime::currentDateTime()));
         if (m_tier == QLatin1String("lost"))
             banner = QStringLiteral("Connection lost · showing the counts from %1 (%2 s ago)").arg(asOf).arg(ago), bt = vm::BAD;
@@ -921,6 +949,25 @@ void Backend::refreshCounts(const QList<int> &pulse)
     setUi(QStringLiteral("bannerVisible"), !banner.isEmpty());
     setUi(QStringLiteral("bannerText"), banner);
     setUi(QStringLiteral("bannerTint"), QString::fromLatin1(bt));
+    applyDisplay();
+}
+
+void Backend::applyDisplay()
+{
+    const auto &h = m_display.headline;
+    const bool headline = m_display.present && h.present;
+    const bool struck = m_tier != QLatin1String("fresh");
+    setUi(QStringLiteral("headlineVisible"), headline);
+    setUi(QStringLiteral("headlineLabel"), headline ? h.label : QString());
+    setUi(QStringLiteral("headlineValue"), headline ? h.value : QString());
+    setUi(QStringLiteral("headlineNote"), headline ? h.note : QString());
+    setUi(QStringLiteral("headlineTint"), struck ? QString::fromLatin1(vm::FAINT)
+        : h.state == QLatin1String("ok") ? QString::fromLatin1(vm::TEXT) : disp::color(h.state).name());
+    setUi(QStringLiteral("headlineStruck"), headline && struck);
+    setUi(QStringLiteral("legacyLayersVisible"), !m_display.present);
+    setUi(QStringLiteral("emptyVisible"), !m_ui->value(QStringLiteral("emptyNote")).toString().isEmpty() && !m_display.present);
+    setUi(QStringLiteral("bannerTop"), m_ui->value(QStringLiteral("bannerVisible")).toBool() ? 64 : 8);
+    m_banners->setRows(disp::bannerRows(m_globalDisplay, m_display));
 }
 
 void Backend::setGlance(bool on)

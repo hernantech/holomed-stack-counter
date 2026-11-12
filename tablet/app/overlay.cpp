@@ -234,7 +234,15 @@ void Overlay::pulse(const QList<int> &tracks)
 
 void Overlay::clear()
 {
+    m_display = {};
     m_rec = {};
+    rebuild();
+}
+
+void Overlay::setDisplay(const disp::Display &d)
+{
+    m_display = d;
+    m_pulses->setRows({});
     rebuild();
 }
 
@@ -248,6 +256,10 @@ void Overlay::rebuild()
         m_tags->setRows({});
         m_glance->setRows({});
         m_provider->replace({});
+        return;
+    }
+    if (m_display.present) {
+        rebuildDisplay();
         return;
     }
     const double W = m_frame.width(), H = m_frame.height();
