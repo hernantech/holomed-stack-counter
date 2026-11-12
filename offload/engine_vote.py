@@ -123,6 +123,16 @@ def cluster(reads, match):
     return clusters
 
 
+FRESHNESS = ('held', 'provisional')
+
+
+def engine_flags(members):
+    """The engine's freshness flags on the reads that gave an island a value. One carried (held) or provisional read
+    makes the voted island carried or provisional: a vote over mixed reads never shows a carried count as fresh."""
+    counts = [m['inst'].get('count') or {} for m in members if m['value'] is not None]
+    return {key: True for key in FRESHNESS if any(c.get(key) is True for c in counts)}
+
+
 def island_value(members, cfg):
     """(count or None, check, measured reads, null reads) of one cluster's members (islands).
 
@@ -158,7 +168,8 @@ def vote(reads, cfg):
         count, check, h, nulls = island_value([m[1] for m in c], cfg)
         latest = max(c, key=lambda m: m[0])[1]
         islands.append(dict(cx=_mean(c, 'cx'), cy=_mean(c, 'cy'), count=count, check=check, reads=h, n_seen=len(c),
-                            null_reads=nulls, fixed=latest['fixed'], inst=latest['inst']))
+                            null_reads=nulls, fixed=latest['fixed'], inst=latest['inst'],
+                            engine_flags=engine_flags([m[1] for m in c])))
     islands.sort(key=lambda i: (i['cy'], i['cx']))
     return dict(islands=islands, total=_total(islands), frame_totals=[r.get('total') for r in reads])
 
@@ -323,7 +334,7 @@ class VoteSession:
         items = []
         for island in result['islands']:
             inst = dict(island['inst'])
-            inst['count'] = dict(inst.get('count') or {}, value=island['count'])
+            inst['count'] = dict(inst.get('count') or {}, value=island['count'], **island.get('engine_flags', {}))
             flags = dict(reads=list(island['reads']), n_seen=island['n_seen'])
             if island.get('null_reads'):
                 flags['null_reads'] = island['null_reads']  # reads where the engine could not count this island

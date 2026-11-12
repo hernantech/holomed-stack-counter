@@ -163,3 +163,17 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertTrue(final['stacks'][1].get('provisional'))
         self.assertTrue(final['stacks'][1]['warmup'])
         self.assertEqual([r['state'] for r in D.build(final)['rows']], ['held', 'settling'])
+    def test_vote_keeps_flags_from_contributing_reads(self):
+        engine = FakeEngine([[4, 8]] * 3)
+        real = engine.read
+        def read(frame, meta):
+            result = real(frame, meta)
+            if engine.calls < 3:
+                result['instances'][0]['count']['held'] = True
+                result['instances'][1]['count']['provisional'] = True
+            return result
+        engine.read = read
+        session = engine.session()
+        records = [session.step(SessionTests.still, frame_meta(k)) for k in range(24)]
+        final = [r for r in records if r and r.get('count', {}).get('kind') == 'vote'][-1]
+        self.assertEqual([r['state'] for r in D.build(final)['rows']], ['held', 'settling'])
