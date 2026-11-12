@@ -238,10 +238,10 @@ of the global fixture with that action enabled; keep the contract fixtures uncha
 ### What to check on a device
 
 - Build Mac, Android and iOS: Qt/QML compilation, native notification APIs and Android activity registration.
-- Every fixture looks as its table row says, including Details, labels, text wrapping and all layer switches.
-- Switching to a legacy model or an old server leaves no previous display element behind; global absence clears global content.
+- Every fixture looks as its table row says, including Details, labels, text wrapping and all layer switches. In local fixture copies, test literal markup-like text and overlapping point/outline entries in both list orders.
+- Switching to a legacy model or an old server leaves no previous display element behind, including the Android keep-alive count while the next result is pending; global absence clears global content. Legacy pulse timing and panel spacing stay unchanged.
 - Stale, paused and lost tiers grey and strike display values; lost outlines dash; explicit disconnect clears displays.
-- An action with confirm, a number input with the on-screen keyboard, text/choice input, validation errors and an error reply work; success replies toast their message.
+- An action with confirm, a number input with the on-screen keyboard, text/choice input, validation errors and an error reply work; success replies toast their message. A changed action definition or removed action closes its open sheet; unchanged updates preserve typed input.
 - One notification with sound per alert banner on Android and iOS, foreground and background; initial permission approval retains the first alert; reconnect repeats do not notify, new ids do.
 - Glance shows the headline, including long labels/notes; zoom keeps pills and points at a constant on-screen size.
 - The worker picker with `workers.state.json` shows the current worker; current-row picks do nothing; other picks wait for applied state on a live server.
