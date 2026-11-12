@@ -102,6 +102,7 @@ class WorkerServer:
         self.token = P.validate_token(token)
         self.on_result, self.on_state, self.log = on_result, on_state or (lambda s: None), log or (lambda s: None)
         self.lock = threading.RLock()
+        self.display_lock = threading.Lock()
         self.stop_event = threading.Event()
         self.conn, self.stream = None, None
         self.gop, self.gop_bytes, self.last_seq = collections.deque(), 0, None
@@ -324,8 +325,10 @@ class WorkerServer:
                     except ValueError as exc:
                         self.log(f'display dropped: {exc}')
                         display = None
-                    with self.lock:
-                        if self.conn is conn and not conn.closed:
+                    with self.display_lock:
+                        with self.lock:
+                            current = self.conn is conn and not conn.closed
+                        if current:
                             self.on_display(display)
                 elif typ == 'action_reply':
                     P.validate_action_reply(message)
@@ -351,14 +354,16 @@ class WorkerServer:
         finally:
             if conn: conn.close()
             else: sock.close()
-            with self.lock:
-                self.pending.discard(raw)
-                lost = conn is not None and self.conn is conn
+            with self.display_lock:
+                with self.lock:
+                    self.pending.discard(raw)
+                    lost = conn is not None and self.conn is conn
+                    if lost:
+                        self.conn = None
+                        for waiter in self.actions.values():
+                            if waiter['conn'] is conn:
+                                waiter['reply'] = dict(ok=False, error='worker disconnected')
+                                waiter['event'].set()
                 if lost:
-                    self.conn = None
                     self.on_display(None)
-                    for waiter in self.actions.values():
-                        if waiter['conn'] is conn:
-                            waiter['reply'] = dict(ok=False, error='worker disconnected')
-                            waiter['event'].set()
             if lost: self.on_state(dict(connected=False))

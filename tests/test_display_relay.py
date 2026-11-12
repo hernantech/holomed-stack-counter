@@ -252,6 +252,66 @@ class GlobalDisplayTests(unittest.TestCase):
         self.assertNotIn('display',self.link._state(self.clients[0]))
 
 class ReviewRelayRegressionTests(unittest.TestCase):
+    def test_global_display_callback_does_not_hold_the_worker_lock(self):
+        app_lock = threading.Lock()
+        app_locked, callback_entered, update_done = (threading.Event() for _ in range(3))
+        def callback(display):
+            if display is None:
+                return
+            callback_entered.set()
+            if app_lock.acquire(timeout=1):
+                app_lock.release()
+        server = WorkerServer('127.0.0.1',0,Context(),'a'*64,lambda _:None,on_display=callback).start()
+        self.addCleanup(server.stop)
+        server.set_stream(stream())
+        sock = socket.create_connection(('127.0.0.1', server.port),timeout=2)
+        self.addCleanup(sock.close)
+        P.send_message(sock,dict(type='hello',v=1,worker_id='review',token='a'*64,caps=['display']))
+        P.recv_message(sock);P.recv_message(sock)
+        def update():
+            with app_lock:
+                app_locked.set()
+                callback_entered.wait(1)
+                server.set_stream(stream())
+                update_done.set()
+        thread = threading.Thread(target=update,daemon=True)
+        thread.start()
+        self.assertTrue(app_locked.wait(1))
+        P.send_message(sock,dict(type='display',display=GLOBAL))
+        self.assertTrue(callback_entered.wait(1))
+        self.assertTrue(update_done.wait(.3), 'display callback deadlocks a portal update')
+        thread.join(2)
+
+    def test_disconnect_callback_does_not_hold_the_worker_lock(self):
+        app_lock = threading.Lock()
+        app_locked, callback_entered, update_done = (threading.Event() for _ in range(3))
+        def callback(display):
+            if display is not None:
+                return
+            callback_entered.set()
+            if app_lock.acquire(timeout=1):
+                app_lock.release()
+        server = WorkerServer('127.0.0.1',0,Context(),'a'*64,lambda _:None,on_display=callback).start()
+        self.addCleanup(server.stop)
+        server.set_stream(stream())
+        sock = socket.create_connection(('127.0.0.1', server.port),timeout=2)
+        self.addCleanup(sock.close)
+        P.send_message(sock,dict(type='hello',v=1,worker_id='review',token='a'*64,caps=['display']))
+        P.recv_message(sock);P.recv_message(sock)
+        def update():
+            with app_lock:
+                app_locked.set()
+                callback_entered.wait(2)
+                server.set_stream(stream())
+                update_done.set()
+        thread = threading.Thread(target=update,daemon=True)
+        thread.start()
+        self.assertTrue(app_locked.wait(1))
+        sock.close()
+        self.assertTrue(callback_entered.wait(2))
+        self.assertTrue(update_done.wait(.3), 'the disconnect callback deadlocks a portal update')
+        thread.join(2)
+
     def test_action_clears_cloud_candidates_and_queued_results(self):
         from test_offload_protocol import meta
         from test_engine_bridge import wire
