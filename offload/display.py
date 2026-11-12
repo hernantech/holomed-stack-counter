@@ -27,6 +27,10 @@ def _value(value):
     return '–' if value is None else str(value)
 
 
+def _text(value, limit):
+    return value if len(value) <= limit else value[:limit - 1] + '…'
+
+
 def _outlines(item, color, layer, label, state=None):
     shapes = [dict(kind='polygon', pts=poly, color=color, layer=layer) for poly in item.get('polys', [])]
     if not shapes:
@@ -34,7 +38,7 @@ def _outlines(item, color, layer, label, state=None):
         if box:
             shapes = [dict(kind='box', pts=[box[:2], box[2:]], color=color, layer=layer)]
     if shapes:
-        shapes[0]['label'] = label
+        shapes[0]['label'] = _text(label, 24)
         if state:
             shapes[0]['label_state'] = state
     if state == 'held':
@@ -49,7 +53,7 @@ def _banners(record):
     for alert in alerts:
         key = '\n'.join((record['engine'].get('case_id', ''), alert['level'], alert['text']))
         banner = dict(id=alert.get('id') or 'a-' + hashlib.sha1(key.encode()).hexdigest()[:12],
-                      level=alert['level'], text=alert['text'])
+                      level=alert['level'], text=_text(alert['text'], 200))
         if alert['level'] == 'alert':
             banner['notify'] = True
         banners.append(banner)
@@ -96,7 +100,7 @@ def engine_display(record, row=None, total_label='Total'):
     for stack, state in zip(stacks, states):
         value = _value(stack.get('shown'))
         title = stack.get('name', 'Count').replace('_', ' ')
-        entry = dict(id=f"t{stack['track']}", title=title[:1].upper()+title[1:], value=value, state=state)
+        entry = dict(id=f"t{stack['track']}", title=_text(title[:1].upper()+title[1:], 60), value=value, state=state)
         reads = ', '.join(str(r) for r in stack.get('reads', []))
         note = {'unknown': 'Could not be read', 'held': 'Held: not seen in this frame', 'settling': 'Settling'}.get(state)
         if state == 'check':

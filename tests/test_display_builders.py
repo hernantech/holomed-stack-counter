@@ -130,3 +130,19 @@ class ProbeTests(EngineTestCase):
              contextlib.redirect_stdout(output):
             self.assertEqual(engine_probe.main(['--frame', 'unused.png']), 0)
         self.assertIn('display: Total 14 (ok), 3 rows, 3 shapes, 0 banners', output.getvalue())
+
+class ReviewRegressionTests(unittest.TestCase):
+    def test_valid_engine_text_fits_the_display_without_losing_the_record(self):
+        record = dense_record(stacks=1, points=4)
+        record['stacks'][0]['name'] = 'a' * 64
+        record['alerts'] = [dict(level='alert', text='b' * 240)]
+        record['instances'] = [dict(track=999, name='c' * 64, class_id=2, polys=[[[0,0],[1,0],[1,1]]])]
+        D.attach(record)
+        self.assertIn('display', record)
+        display = P.validate_display(record['display'])
+        self.assertEqual(len(display['rows'][0]['title']), 60)
+        self.assertEqual(len(display['shapes'][-1]['label']), 24)
+        self.assertEqual(len(display['banners'][0]['text']), 200)
+        self.assertTrue(display['banners'][0]['notify'])
+        self.assertEqual(record['alerts'][0]['text'], 'b' * 240)
+        self.assertEqual(record['instances'][0]['name'], 'c' * 64)
