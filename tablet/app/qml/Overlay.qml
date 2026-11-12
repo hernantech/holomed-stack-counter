@@ -65,6 +65,7 @@ Item {
             Text {
                 anchors.centerIn: parent
                 text: model.text
+                textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText
                 color: model.textColor
                 font.pixelSize: model.fontSize
                 font.weight: model.weight
@@ -112,6 +113,7 @@ Item {
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: model.digits
+                textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText
                     color: model.textColor
                     font.pixelSize: model.digitPx
                     font.weight: Font.Medium
@@ -120,6 +122,7 @@ Item {
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: model.line
+                textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText
                     color: model.color
                     font.pixelSize: model.linePx
                     font.weight: Font.DemiBold

@@ -169,3 +169,25 @@ class ActionRevisionTests(Sources):
         for field in ('id', 'label', 'confirm', 'enabled', 'kind', 'number', 'hasMin', 'hasMax', 'integer',
                       'min', 'max', 'hasValue', 'value', 'maxLen', 'choiceValues', 'choiceLabels'):
             self.assertIn('.' + field, compare)
+
+class PlainTextTests(Sources):
+    def test_server_text_is_literal_without_changing_legacy_text_format(self):
+        for filename, owner, roles in (
+            ('Btn.qml', 'b', ('b.text',)),
+            ('Select.qml', 'cb', ('cb.displayText', 'optLabel', 'optNote')),
+            ('LayerRow.qml', 'row', ('row.title', 'row.subtitle')),
+        ):
+            source = (APP / 'qml' / filename).read_text()
+            self.assertIn('property bool plainText: false', source)
+            self.assertEqual(source.count('textFormat: ' + owner + '.plainText ? Text.PlainText : Text.AutoText'), len(roles))
+        self.assertIn('Heading { text: backend.ui.actionSheetTitle; textFormat: Text.PlainText }', self.qml)
+        for control in ('actBtn0', 'actBtn5', 'gActBtn0', 'gActBtn3', 'actionChoice', 'selWorker'):
+            line = next(line for line in self.qml.splitlines() if 'objectName: "' + control + '"' in line)
+            self.assertIn('plainText: true', line)
+        for i in range(8):
+            line = next(line for line in self.qml.splitlines() if f'toggleName: "dispLayer{i}"' in line)
+            self.assertIn('plainText: true', line)
+        conditional = 'textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText'
+        self.assertEqual(self.qml.count(conditional), 4) # panel number, title, detail, note
+        overlay = (APP / 'qml/Overlay.qml').read_text()
+        self.assertEqual(overlay.count(conditional), 3) # tag, headline digit and line

@@ -218,6 +218,7 @@ Item {
                                     spacing: 16
                                     Text {
                                         text: number
+                                        textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText
                                         color: numberTint
                                         font.pixelSize: 88
                                         font.weight: Font.Normal
@@ -233,8 +234,8 @@ Item {
                                         Layout.minimumWidth: 0
                                         Layout.alignment: Qt.AlignVCenter
                                         spacing: 5
-                                        Text { text: title; color: Theme.text; font.pixelSize: 20; font.weight: Font.DemiBold }
-                                        Text { visible: backend.ui.showDetails; text: detail; color: Theme.muted; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                        Text { text: title; textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText; color: Theme.text; font.pixelSize: 20; font.weight: Font.DemiBold }
+                                        Text { visible: backend.ui.showDetails; text: detail; textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText; color: Theme.muted; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
                                         Pane {
                                             visible: noteVisible
                                             padding: 0
@@ -243,7 +244,7 @@ Item {
                                             topPadding: 4
                                             bottomPadding: 4
                                             background: Rectangle { radius: 12; color: noteBg }
-                                            contentItem: Text { text: note; color: noteTint; font.pixelSize: 14; wrapMode: Text.Wrap }
+                                            contentItem: Text { text: note; textFormat: backend.ui.legacyLayersVisible ? Text.AutoText : Text.PlainText; color: noteTint; font.pixelSize: 14; wrapMode: Text.Wrap }
                                             Layout.fillWidth: true
                                             Layout.minimumWidth: 0
                                         }
@@ -265,29 +266,29 @@ Item {
                             Flow {
                                 Layout.fillWidth: true
                                 spacing: 8
-                                Btn { objectName: "actBtn0"; visible: backend.ui.act0Visible; text: backend.ui.act0Label; enabled: backend.ui.act0Enabled }
-                                Btn { objectName: "actBtn1"; visible: backend.ui.act1Visible; text: backend.ui.act1Label; enabled: backend.ui.act1Enabled }
-                                Btn { objectName: "actBtn2"; visible: backend.ui.act2Visible; text: backend.ui.act2Label; enabled: backend.ui.act2Enabled }
-                                Btn { objectName: "actBtn3"; visible: backend.ui.act3Visible; text: backend.ui.act3Label; enabled: backend.ui.act3Enabled }
-                                Btn { objectName: "actBtn4"; visible: backend.ui.act4Visible; text: backend.ui.act4Label; enabled: backend.ui.act4Enabled }
-                                Btn { objectName: "actBtn5"; visible: backend.ui.act5Visible; text: backend.ui.act5Label; enabled: backend.ui.act5Enabled }
+                                Btn { objectName: "actBtn0"; plainText: true; visible: backend.ui.act0Visible; text: backend.ui.act0Label; enabled: backend.ui.act0Enabled }
+                                Btn { objectName: "actBtn1"; plainText: true; visible: backend.ui.act1Visible; text: backend.ui.act1Label; enabled: backend.ui.act1Enabled }
+                                Btn { objectName: "actBtn2"; plainText: true; visible: backend.ui.act2Visible; text: backend.ui.act2Label; enabled: backend.ui.act2Enabled }
+                                Btn { objectName: "actBtn3"; plainText: true; visible: backend.ui.act3Visible; text: backend.ui.act3Label; enabled: backend.ui.act3Enabled }
+                                Btn { objectName: "actBtn4"; plainText: true; visible: backend.ui.act4Visible; text: backend.ui.act4Label; enabled: backend.ui.act4Enabled }
+                                Btn { objectName: "actBtn5"; plainText: true; visible: backend.ui.act5Visible; text: backend.ui.act5Label; enabled: backend.ui.act5Enabled }
                             }
                             Flow {
                                 Layout.fillWidth: true
                                 spacing: 8
-                                Btn { objectName: "gActBtn0"; visible: backend.ui.gAct0Visible; text: backend.ui.gAct0Label; enabled: backend.ui.gAct0Enabled }
-                                Btn { objectName: "gActBtn1"; visible: backend.ui.gAct1Visible; text: backend.ui.gAct1Label; enabled: backend.ui.gAct1Enabled }
-                                Btn { objectName: "gActBtn2"; visible: backend.ui.gAct2Visible; text: backend.ui.gAct2Label; enabled: backend.ui.gAct2Enabled }
-                                Btn { objectName: "gActBtn3"; visible: backend.ui.gAct3Visible; text: backend.ui.gAct3Label; enabled: backend.ui.gAct3Enabled }
+                                Btn { objectName: "gActBtn0"; plainText: true; visible: backend.ui.gAct0Visible; text: backend.ui.gAct0Label; enabled: backend.ui.gAct0Enabled }
+                                Btn { objectName: "gActBtn1"; plainText: true; visible: backend.ui.gAct1Visible; text: backend.ui.gAct1Label; enabled: backend.ui.gAct1Enabled }
+                                Btn { objectName: "gActBtn2"; plainText: true; visible: backend.ui.gAct2Visible; text: backend.ui.gAct2Label; enabled: backend.ui.gAct2Enabled }
+                                Btn { objectName: "gActBtn3"; plainText: true; visible: backend.ui.gAct3Visible; text: backend.ui.gAct3Label; enabled: backend.ui.gAct3Enabled }
                             }
                             ColumnLayout {
                                 visible: backend.ui.actionSheetVisible
                                 Layout.fillWidth: true
                                 spacing: 10
-                                Heading { text: backend.ui.actionSheetTitle }
+                                Heading { text: backend.ui.actionSheetTitle; textFormat: Text.PlainText }
                                 Text { text: backend.ui.actionSheetText; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
                                 Field { objectName: "actionField"; visible: backend.ui.actionFieldVisible; placeholderText: backend.ui.actionFieldHint; maximumLength: backend.ui.actionFieldMax; Layout.fillWidth: true }
-                                Select { objectName: "actionChoice"; visible: backend.ui.actionChoiceVisible; model: backend.actionChoices; Layout.fillWidth: true }
+                                Select { objectName: "actionChoice"; plainText: true; visible: backend.ui.actionChoiceVisible; model: backend.actionChoices; Layout.fillWidth: true }
                                 RowLayout {
                                     spacing: 8
                                     Btn { objectName: "actionSend"; text: "Send" }
@@ -319,14 +320,14 @@ Item {
                                 visible: backend.ui.dispLayersVisible
                                 Layout.fillWidth: true
                                 spacing: 18
-                                LayerRow { visible: backend.ui.dispLayer0Visible; toggleName: "dispLayer0"; title: backend.ui.dispLayer0Title; subtitle: backend.ui.dispLayer0Note; keyA: Theme.accent; keyB: "transparent" }
-                                LayerRow { visible: backend.ui.dispLayer1Visible; toggleName: "dispLayer1"; title: backend.ui.dispLayer1Title; subtitle: backend.ui.dispLayer1Note; keyA: Theme.accent; keyB: "transparent" }
-                                LayerRow { visible: backend.ui.dispLayer2Visible; toggleName: "dispLayer2"; title: backend.ui.dispLayer2Title; subtitle: backend.ui.dispLayer2Note; keyA: Theme.accent; keyB: "transparent" }
-                                LayerRow { visible: backend.ui.dispLayer3Visible; toggleName: "dispLayer3"; title: backend.ui.dispLayer3Title; subtitle: backend.ui.dispLayer3Note; keyA: Theme.accent; keyB: "transparent" }
-                                LayerRow { visible: backend.ui.dispLayer4Visible; toggleName: "dispLayer4"; title: backend.ui.dispLayer4Title; subtitle: backend.ui.dispLayer4Note; keyA: Theme.accent; keyB: "transparent" }
-                                LayerRow { visible: backend.ui.dispLayer5Visible; toggleName: "dispLayer5"; title: backend.ui.dispLayer5Title; subtitle: backend.ui.dispLayer5Note; keyA: Theme.accent; keyB: "transparent" }
-                                LayerRow { visible: backend.ui.dispLayer6Visible; toggleName: "dispLayer6"; title: backend.ui.dispLayer6Title; subtitle: backend.ui.dispLayer6Note; keyA: Theme.accent; keyB: "transparent" }
-                                LayerRow { visible: backend.ui.dispLayer7Visible; toggleName: "dispLayer7"; title: backend.ui.dispLayer7Title; subtitle: backend.ui.dispLayer7Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer0Visible; toggleName: "dispLayer0"; plainText: true; title: backend.ui.dispLayer0Title; subtitle: backend.ui.dispLayer0Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer1Visible; toggleName: "dispLayer1"; plainText: true; title: backend.ui.dispLayer1Title; subtitle: backend.ui.dispLayer1Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer2Visible; toggleName: "dispLayer2"; plainText: true; title: backend.ui.dispLayer2Title; subtitle: backend.ui.dispLayer2Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer3Visible; toggleName: "dispLayer3"; plainText: true; title: backend.ui.dispLayer3Title; subtitle: backend.ui.dispLayer3Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer4Visible; toggleName: "dispLayer4"; plainText: true; title: backend.ui.dispLayer4Title; subtitle: backend.ui.dispLayer4Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer5Visible; toggleName: "dispLayer5"; plainText: true; title: backend.ui.dispLayer5Title; subtitle: backend.ui.dispLayer5Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer6Visible; toggleName: "dispLayer6"; plainText: true; title: backend.ui.dispLayer6Title; subtitle: backend.ui.dispLayer6Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer7Visible; toggleName: "dispLayer7"; plainText: true; title: backend.ui.dispLayer7Title; subtitle: backend.ui.dispLayer7Note; keyA: Theme.accent; keyB: "transparent" }
                             }
                             LayerRow { toggleName: "tgAutoGlance"; title: "Glance mode when idle"; subtitle: "After 20 s without a touch: big counts readable from across the room. A tap brings the controls back."; keyA: Theme.accent; keyB: "transparent" }
                             Heading { visible: backend.ui.legacyLayersVisible; text: "Points: minimum confidence" }
@@ -471,7 +472,7 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 8
                                 Heading { text: "Worker" }
-                                Select { objectName: "selWorker"; model: backend.workerOptions; Layout.fillWidth: true }
+                                Select { objectName: "selWorker"; plainText: true; model: backend.workerOptions; Layout.fillWidth: true }
                                 Text { text: "Changes the models on offer for every viewer."; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
                             }
                             ColumnLayout {
