@@ -116,3 +116,17 @@ class AttachTests(EngineTestCase):          # EngineTestCase, wire, make_engine,
         self.assertNotIn('display', engine.infer(self.frame, meta()))
         self.assertIsNone(D.build(dict(mask_model='seg7_432', counter=True, stacks=[], instances=[])))
 
+class ProbeTests(EngineTestCase):
+    def test_probe_prints_the_attached_display(self):
+        import contextlib
+        import io
+        import os
+        from tools import engine_probe
+        from offload.engines import EngineClient
+        output = io.StringIO()
+        with patch.dict(os.environ, HOLOMED_ENGINES=f'reference={self.engine.url}'), \
+             patch('cv2.imread', return_value=self.frame), \
+             patch.object(EngineClient, 'infer_raw', EngineClient.infer_raw), \
+             contextlib.redirect_stdout(output):
+            self.assertEqual(engine_probe.main(['--frame', 'unused.png']), 0)
+        self.assertIn('display: Total 14 (ok), 3 rows, 3 shapes, 0 banners', output.getvalue())

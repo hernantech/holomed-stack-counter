@@ -25,6 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from offload.display import attach
 from offload import protocol as P  # noqa: E402
 from offload.engines import EngineClient, EngineRegistry, IslandTracker  # noqa: E402
 
@@ -176,6 +177,7 @@ def main(argv=None):
             failures += 1
             continue
         wall = time.monotonic() - started
+        attach(record, registry.specs.get(model))
         wire = dict(record, v=1, frame=dict(width=1920, height=1080),
                     **{k: meta[k] for k in ('stream_id', 'session_id', 'config_epoch', 'seq', 'capture_monotonic_us')})
         try:
@@ -199,6 +201,14 @@ def main(argv=None):
             print(f"  track {inst['track']:>2} {inst['name']:<18} score {inst['score']:.3f} shown {shown!s:>4} "
                   f"engine {engine_count!s:>4} polys {len(inst['polys'])}x{max((len(p) for p in inst['polys']), default=0)}pts "
                   f"xyxy {[round(v) for v in inst['xyxy']]}")
+        display = record.get('display')
+        if display:
+            h = display['headline']
+            print(f"  display: {h['label']} {h['value']} ({h['state']}), "
+                  f"{len(display.get('rows', []))} rows, {len(display.get('shapes', []))} shapes, "
+                  f"{len(display.get('banners', []))} banners")
+        else:
+            print('  display: none')
         engine_counts = [i['count']['value'] for i in raw['instances'] if isinstance(i.get('count'), dict)]
         shown = [s['shown'] for s in record['stacks']]
         if record['counter'] and shown != engine_counts:
