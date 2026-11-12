@@ -66,6 +66,17 @@ class InferenceEngine:
         self.vote_session, self.vote_decided = None, False
         self.engine_stats = dict(retries=0, contract_violations=0, last_latency_ms=None)
 
+    def action(self, action_id, value=None):
+        if self.engine_route and self.engine_model:
+            if action_id == 'vote.recount' and self.vote_session is not None:
+                self.vote_session.request_recount()
+                return {'message': 'Counting again'}
+            if action_id == 'case.new':
+                from .engines import CASES
+                CASES.new(self.stream['stream_id'])
+                return {'message': 'New box started'}
+        raise ValueError(f'this model has no action {action_id}')
+
     def configure(self, stream):
         self.stream = P.validate_stream(stream)
         self.error, self.ready = None, False

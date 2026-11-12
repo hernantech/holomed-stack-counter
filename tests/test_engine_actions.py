@@ -46,3 +46,42 @@ class RecountTests(unittest.TestCase):       # FakeEngine, SessionTests, frame_m
         later = [r for r in self.run_frames(session, 12, 14) if r is not None and not r['engine']['vote']['heartbeat']]
         self.assertEqual(later[-1]['count']['kind'], 'vote')
 
+class ActionTests(EngineTestCase):
+    def setUp(self):
+        super().setUp()
+        p = patch.dict('sys.modules', modelzoo=FAKE_MODELZOO)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_vote_model_accepts_recount(self):
+        from engines.reference.server import VOTE, SCENE
+        self.engine.server.vote, self.engine.server.scene = VOTE, SCENE
+        try:
+            engine = make_engine(self.engine.url)
+            engine.configure(engine_stream(counter=True))
+            engine.infer(self.frame, meta())
+            self.assertEqual(engine.action('vote.recount'), {'message': 'Counting again'})
+        finally:
+            self.engine.server.vote = self.engine.server.scene = None
+
+    def test_action_the_model_does_not_offer_is_refused(self):
+        engine = make_engine(self.engine.url); engine.configure(engine_stream(counter=True))   # the reference model has no vote
+        for bad in ('vote.recount', 'nope'):
+            with self.assertRaisesRegex(ValueError, 'no action'): engine.action(bad)
+    def test_new_box_action_replaces_the_case(self):
+        engine = make_engine(self.engine.url); engine.configure(engine_stream(counter=True))
+        before = CASES.current('cam102')
+        self.assertEqual(engine.action('case.new'), {'message': 'New box started'})
+        self.assertNotEqual(CASES.current('cam102'), before)
+    def test_runtime_needs_a_running_feed(self):
+        runtime = MultiWorkerRuntime(lambda feed: make_engine(self.engine.url), lambda message: None)
+        try:
+            with self.assertRaisesRegex(ValueError, 'no model is running'): runtime.action('nofeed', 'case.new')
+            with self.assertRaisesRegex(ValueError, 'no handler'): runtime.action(None, 'rule.x')
+        finally: runtime.close()
+    def test_displays_offer_the_actions(self):
+        vote = FakeEngine([[4, 8]] * 3).session(); record = [r for r in (vote.step(SessionTests.still, frame_meta(k)) for k in range(8)) if r][-1]
+        self.assertEqual(D.build(record)['actions'], [dict(id='vote.recount', label='Count again')])
+        self.assertNotIn('actions', D.build(self.registry.infer(MID, self.frame, meta())))
+        self.assertEqual(D.build(needle_record())['actions'],        # needle_record from test_display_builders
+                         [dict(id='case.new', label='New box', confirm='Start a new box? The record of the current box is cleared.')])

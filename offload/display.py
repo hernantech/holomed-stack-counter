@@ -114,7 +114,10 @@ def engine_display(record, row=None, total_label='Total'):
     for inst in record.get('instances', []):
         if inst.get('track') not in counted:
             shapes.extend(_outlines(inst, f"c{inst['class_id'] % 8}", 'other', inst['name']))
-    return _finish(record, headline, rows, shapes, [('counted', 'Counted'), ('other', 'Not counted')])
+    out = _finish(record, headline, rows, shapes, [('counted', 'Counted'), ('other', 'Not counted')])
+    if 'vote' in record['engine']:
+        out['actions'] = [dict(id='vote.recount', label='Count again')]
+    return out
 
 
 def needle_display(record, row=None):
@@ -146,7 +149,10 @@ def needle_display(record, row=None):
     for name, rid, title, state in [('needle_removed', 'removed', 'Removed', 'alert'), ('check', 'check', 'To check', 'check')]:
         if counts[name]:
             rows.append(dict(id=rid, title=title, value=str(counts[name]), state=state))
-    return _finish(record, headline, rows, shapes, [('box', 'Box outline'), ('cells', 'Counted needles'), ('flags', 'Removed and to check')])
+    out = _finish(record, headline, rows, shapes, [('box', 'Box outline'), ('cells', 'Counted needles'), ('flags', 'Removed and to check')])
+    out['actions'] = [dict(id='case.new', label='New box',
+                           confirm='Start a new box? The record of the current box is cleared.')]
+    return out
 
 
 BUILDERS = {'trayvision': functools.partial(engine_display, total_label='Tray total'), 'needlebox': needle_display}

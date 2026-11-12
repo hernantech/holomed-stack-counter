@@ -174,6 +174,16 @@ class MultiWorkerRuntime:
         self.thread = threading.Thread(target=self._run, daemon=True, name='multi-cloud-inference')
         self.thread.start()
 
+    def action(self, feed, action_id, value=None):
+        if feed is None:
+            raise ValueError('no handler for this action')
+        with self.cv:
+            context = self.contexts.get(feed)
+            engine = context.get('engine') if context else None
+            if engine is None or not context['state'].get('ready'):
+                raise ValueError('no model is running on this feed')
+        return engine.action(action_id, value)
+
     @staticmethod
     def initial_state(stream):
         s, enabled = stream['settings'], stream.get('inference_enabled', True)
