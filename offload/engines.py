@@ -13,6 +13,7 @@ import hashlib
 import http.client
 import json
 import math
+import logging
 import os
 import re
 import time
@@ -23,6 +24,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 
+from . import protocol as P
 from .campaign import RetryableCampaignError
 from .engine_vote import parse_polygon, parse_vote
 
@@ -39,6 +41,28 @@ MAX_RESPONSE = 16 * 1024 * 1024
 MAX_INSTANCES, MAX_POLYS, MAX_POINTS = 2000, 256, 4096
 SOFT_RECORD, HARD_RECORD = 1024 * 1024, int(3.5 * 1024 * 1024)  # worker JSON limit is 4 MB
 CATALOG_TTL, META_TIMEOUT, DEFAULT_TIMEOUT = 15., 2., 60.
+
+
+def check_action_value(action, value):
+    """Enforce the offered input again at the worker boundary."""
+    if action.get('enabled', True) is False:
+        raise ValueError('this action is disabled')
+    spec = action.get('input')
+    if not spec:
+        if value is not None:
+            raise ValueError('this action takes no value')
+        return
+    kind = spec['kind']
+    if kind == 'number':
+        if (not _finite(value) or (spec.get('integer') and value != int(value))
+                or ('min' in spec and value < spec['min']) or ('max' in spec and value > spec['max'])):
+            raise ValueError('invalid action number')
+    elif kind == 'text':
+        if not isinstance(value, str) or not value.strip() or len(value) > spec.get('max_len', 120):
+            raise ValueError('invalid action text')
+    elif kind == 'choice':
+        if not isinstance(value, str) or value not in [c['value'] for c in spec['choices']]:
+            raise ValueError('invalid action choice')
 
 
 class CaseRegistry:
@@ -224,7 +248,15 @@ def validate_catalog(raw):
             problems.append(f'invalid scene block: {exc}')
         artifacts = m.get('artifacts')
         artifacts = {str(k)[:128]: str(v)[:128] for k, v in list(artifacts.items())[:64]} if isinstance(artifacts, dict) else None
-        out.append(dict(id=mid, label=label, task=m['task'], accepts=[list(a) for a in accepts], classes=list(classes),
+        actions = m.get('actions', [])
+        try:
+            P.validate_display(dict(v=1, actions=actions))
+            if len(actions) > 4 or any(len(a['id']) > 48 for a in actions):
+                raise ValueError('at most 4 actions with ids at most 48 characters')
+        except ValueError as exc:
+            logging.getLogger(__name__).warning('engine %s: actions ignored: %s', engine['name'], exc)
+            actions = []
+        out.append(dict(id=mid, actions=copy.deepcopy(actions), label=label, task=m['task'], accepts=[list(a) for a in accepts], classes=list(classes),
                         counting=dict(per_instance=counting.get('per_instance', False), image=counting.get('image', False)),
                         enabled=m['enabled'], reason=reason, qualification=_trim(q),
                         vote=vote, scene_polygon=polygon, artifacts=artifacts, problems=problems))
@@ -384,6 +416,26 @@ class EngineClient:
     def health(self):
         return validate_health(self._request('/health'))
 
+    def action(self, model, action_id, value=None, case_id=None):
+        body = dict(schema=SCHEMA, model_id=model['model_id'], action=action_id)
+        if value is not None:
+            body['value'] = value
+        headers = {'Content-Type': 'application/json'}
+        if case_id is not None:
+            headers['X-Case-ID'] = case_id
+        try:
+            response = self._request('/action', json.dumps(body, allow_nan=False).encode(), headers, timeout=2.)
+        except Exception as exc:
+            if isinstance(exc.__cause__, urllib.error.HTTPError) and exc.__cause__.code == 404:
+                raise ValueError(f'engine {self.name} does not accept actions') from exc
+            raise ValueError(str(exc)) from exc
+        if (response.get('schema') != SCHEMA or type(response.get('ok')) is not bool
+                or ('message' in response and (not isinstance(response['message'], str) or len(response['message']) > 200))):
+            raise ValueError('engine action contract violation')
+        if not response['ok']:
+            raise ValueError(response.get('message') or 'engine refused the action')
+        return {'message': response['message']} if 'message' in response else {}
+
     def infer_raw(self, model, frame, identity, case_id=None):
         """POST one HxWx3 uint8 BGR frame; `model` is a catalog row (classes, counting)."""
         import numpy as np
@@ -502,7 +554,7 @@ class EngineRegistry:
         enabled = m['enabled'] and not problems
         reason = '; '.join(problems) if problems else m['reason'] or ('' if m['enabled'] else 'disabled by the engine')
         return dict(id=f'{PREFIX}{name}_{m["id"]}', model_id=m['id'], engine=name, engine_version=version,
-                    label=m['label'],
+                    label=m['label'], actions=copy.deepcopy(m.get('actions', [])),
                     kind='campaign',  # deployed clients pick the input/output/qualification note formatter on this
                     service='engine',
                     enabled=enabled, reason=reason,

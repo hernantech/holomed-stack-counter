@@ -169,6 +169,9 @@ def attach(record, row=None, log=None):
     try:
         display = build(record, row)
         if display is not None:
+            actions = display.get('actions', [])
+            if row and row.get('actions'):
+                display['actions'] = (actions + [dict(a, id='engine.' + a['id']) for a in row['actions']])[:6]
             record['display'] = P.validate_display(display)
     except Exception as exc:
         line = f"display dropped ({record.get('mask_model')}): {exc}"

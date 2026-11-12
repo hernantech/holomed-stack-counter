@@ -85,3 +85,64 @@ class ActionTests(EngineTestCase):
         self.assertNotIn('actions', D.build(self.registry.infer(MID, self.frame, meta())))
         self.assertEqual(D.build(needle_record())['actions'],        # needle_record from test_display_builders
                          [dict(id='case.new', label='New box', confirm='Start a new box? The record of the current box is cleared.')])
+
+
+ACTIONS = [dict(id='zero', label='Zero the scale', confirm='Zero now?'),
+           dict(id='set_n', label='Set N', input=dict(kind='number', min=0, max=60, integer=True))]
+
+class EngineActionTests(unittest.TestCase):   # setUp: self.server = a reference server made with actions=ACTIONS, served on a
+    def setUp(self):
+        import threading
+        import numpy as np
+        from engines.reference.server import make_server
+        p = patch.dict('sys.modules', modelzoo=FAKE_MODELZOO)
+        p.start()
+        self.addCleanup(p.stop)
+        self.servers = []
+        self.addCleanup(self.close_servers)
+        def start(actions):
+            server = make_server(actions=actions)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            self.servers.append((server, thread))
+            return server, f'http://127.0.0.1:{server.server_port}'
+        self.server, url = start(ACTIONS)
+        _, self.bad_url = start([dict(id='Bad Id', label='x')])
+        self.engine = make_engine(url)
+        self.engine.configure(engine_stream(counter=True))
+        self.frame = np.zeros((1080,1920,3), dtype=np.uint8)
+
+    def close_servers(self):
+        for server, thread in self.servers:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    def test_inputs_are_checked_before_posting(self):
+        for value in (-1, 61, 1.5, True, '12', None):
+            with self.assertRaises(ValueError):
+                self.engine.action('engine.set_n', value)
+        self.assertEqual(self.server.actions_received, [])
+
+    def test_disabled_action_is_not_posted(self):
+        self.engine.engines.specs[MID]['actions'][0]['enabled'] = False
+        with self.assertRaises(ValueError): self.engine.action('engine.zero')
+        self.assertEqual(self.server.actions_received, [])
+
+    def test_catalog_actions_reach_the_display_with_a_prefix(self):   # thread; self.engine = an InferenceEngine configured on it
+        ids = [a['id'] for a in self.engine.infer(self.frame, meta())['display']['actions']]      # FRAME: a 1080p uint8 frame
+        self.assertEqual(ids, ['engine.zero', 'engine.set_n'])
+    def test_action_is_posted_with_model_value_and_case(self):
+        self.assertEqual(self.engine.action('engine.set_n', 12), {'message': 'done'})
+        sent = self.server.actions_received[-1]
+        self.assertEqual(sent['body'], dict(schema='holomed-engine/1', model_id='ref_islands', action='set_n', value=12))
+        self.assertEqual({k.lower(): v for k, v in sent['headers'].items()}['x-case-id'], CASES.current('cam102'))
+    def test_refusal_is_the_engines_message(self):
+        self.server.behaviour['action_reply'] = dict(schema='holomed-engine/1', ok=False, message='not while counting')
+        with self.assertRaisesRegex(ValueError, 'not while counting'): self.engine.action('engine.zero')
+    def test_unlisted_action_is_never_posted(self):
+        with self.assertRaisesRegex(ValueError, 'no action'): self.engine.action('engine.other')
+        self.assertEqual(self.server.actions_received, [])
+    def test_bad_actions_block_is_ignored_and_the_model_still_runs(self):
+        rows = EngineRegistry({'reference': self.bad_url}).catalog()   # a second server made with actions=[dict(id='Bad Id', label='x')]
+        self.assertEqual((rows[0]['enabled'], rows[0]['actions']), (True, []))

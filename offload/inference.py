@@ -68,6 +68,14 @@ class InferenceEngine:
 
     def action(self, action_id, value=None):
         if self.engine_route and self.engine_model:
+            if action_id.startswith('engine.'):
+                from .engines import CASES, check_action_value
+                row = self.engines.specs.get(self.engine_model, {})
+                offered = next((a for a in row.get('actions', []) if 'engine.' + a['id'] == action_id), None)
+                if offered is not None:
+                    check_action_value(offered, value)
+                    return self.engines.clients[row['engine']].action(
+                        row, offered['id'], value, CASES.current(self.stream['stream_id']))
             if action_id == 'vote.recount' and self.vote_session is not None:
                 self.vote_session.request_recount()
                 return {'message': 'Counting again'}

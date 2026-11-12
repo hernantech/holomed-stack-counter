@@ -75,3 +75,17 @@ that engines may ignore. A new value means a new box or case. The worker keeps
 it across configure calls, sessions and link drops, replacing it on "New box"
 or after 30 minutes without calls (`HOLOMED_CASE_IDLE_S`, default 1800 seconds).
 The identity is in worker process memory; a worker restart starts a new case.
+
+### Optional actions
+
+A model may list up to four `actions` using the action schema in `docs/display.md`,
+with ids at most 48 characters. Invalid action lists are ignored with a warning;
+the model remains usable. The worker prefixes these ids with `engine.` in its
+display and checks enabled state and the offered input before forwarding.
+
+`POST /action` accepts JSON `{"schema":"holomed-engine/1","model_id":"...",
+"action":"...","value":12}` (`value` is optional) and the `X-Case-ID` header.
+It returns `{"schema":"holomed-engine/1","ok":true,"message":"done"}`;
+`message` is optional, at most 200 characters, and explains refusals with
+`ok:false`. This endpoint is optional (404 means unsupported). It may arrive
+while `/infer` is in flight and must answer within 2 seconds, like `/health`.
