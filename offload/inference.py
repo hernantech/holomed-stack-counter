@@ -388,6 +388,8 @@ class InferenceEngine:
                 raise
             self.error = None
             if result is not None:
+                from .display import attach
+                attach(result, self.engines.specs.get(self.engine_model))
                 self.engine_active = self.engine_model
                 if not result.get('engine', {}).get('vote', {}).get('heartbeat'):
                     self.engine_stats['last_latency_ms'] = round(result['t_ms'].get('total', 0.), 1)

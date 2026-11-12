@@ -466,6 +466,9 @@ def validate_workers(workers):
     return workers
 
 
+_DISPLAY_DROPS = set()
+
+
 def validate_result(result):
     _identity(result); _int(result, 'seq'); _int(result, 'capture_monotonic_us')
     if type(result.get('v')) is not int or result['v'] != 1: raise ValueError('invalid version')
@@ -503,6 +506,16 @@ def validate_result(result):
                 for pair in polygon:
                     if not isinstance(pair, list) or len(pair) != 2 or any(not _coordinate(x) for x in pair):
                         raise ValueError('invalid polygon coordinate')
+    if 'display' in result:
+        try:
+            validate_display(result['display'])
+        except ValueError as exc:
+            import logging
+            reason = str(exc)
+            result.pop('display')
+            if reason not in _DISPLAY_DROPS:
+                _DISPLAY_DROPS.add(reason)
+                logging.getLogger(__name__).warning('display dropped: %s', reason)
     _json(result, MAX_JSON)
     return result
 

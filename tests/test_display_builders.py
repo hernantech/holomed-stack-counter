@@ -83,3 +83,36 @@ class NeedleTests(unittest.TestCase):
         ids = [D.build(needle_record(alerts=alert, case_id=c))['banners'][0]['id'] for c in ('c1', 'c1', 'c2')]
         self.assertEqual(ids[0], ids[1]); self.assertNotEqual(ids[0], ids[2])
 
+class AttachTests(EngineTestCase):          # EngineTestCase, wire, make_engine, engine_stream, MID from test_engine_bridge;
+    def setUp(self):
+        super().setUp()
+        p = patch.dict('sys.modules', modelzoo=FAKE_MODELZOO)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_dense_outlines_are_thinned_not_dropped(self):      # setUp patches modelzoo as RoutingTests.setUp does
+        record = dense_record(stacks=60, points=1024)      # engine `reference`, counter on, one outline of 1024 points per stack
+        out = D.attach(record)
+        self.assertEqual(len([s for s in out['display']['shapes'] if 'label' in s]), 60)
+        self.assertLessEqual(sum(len(s['pts']) for s in out['display']['shapes']), 12000)
+        self.assertLessEqual(len(json.dumps(P.validate_result(wire(out)))), P.MAX_JSON)
+    def test_builder_failure_drops_only_the_display(self):
+        lines, record = [], self.registry.infer(MID, self.frame, meta()); D.LOGGED.clear()
+        with patch.dict(D.BUILDERS, reference=lambda record, row=None: 1 / 0):
+            out = D.attach(record, log=lines.append); D.attach(record, log=lines.append)
+        self.assertNotIn('display', out); self.assertEqual([s['shown'] for s in out['stacks']], [5, 8, 1])
+        self.assertEqual(len(lines), 1); self.assertTrue(lines[0].startswith('display dropped (engine_reference_ref_islands): '))
+    def test_camera_side_drops_an_invalid_display_and_keeps_the_record(self):
+        out = wire(dict(self.registry.infer(MID, self.frame, meta()), display=dict(v=2)))     # wire() runs P.validate_result
+        self.assertNotIn('display', out); self.assertEqual([s['shown'] for s in out['stacks']], [5, 8, 1])
+    def test_engine_records_carry_a_display_and_the_legacy_keys_are_unchanged(self):
+        engine = make_engine(self.engine.url); engine.configure(engine_stream(counter=True))
+        record, plain = engine.infer(self.frame, meta()), self.registry.infer(MID, self.frame, meta())
+        self.assertEqual(record['display']['headline'], dict(label='Total', value='14', state='ok'))
+        for key in ('stacks', 'instances', 'count', 'n_inst', 'classes', 'taxonomy', 'counter_heads'):
+            self.assertEqual(record[key], plain[key])
+    def test_counter_off_and_non_engine_records_have_no_display(self):
+        engine = make_engine(self.engine.url); engine.configure(engine_stream(counter=False))
+        self.assertNotIn('display', engine.infer(self.frame, meta()))
+        self.assertIsNone(D.build(dict(mask_model='seg7_432', counter=True, stacks=[], instances=[])))
+

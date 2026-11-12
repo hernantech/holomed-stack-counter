@@ -157,3 +157,16 @@ def build(record, row=None):
         return None
     return BUILDERS.get(record['engine']['name'], engine_display)(record, row=row)
 
+
+def attach(record, row=None, log=None):
+    record.pop('display', None)
+    try:
+        display = build(record, row)
+        if display is not None:
+            record['display'] = P.validate_display(display)
+    except Exception as exc:
+        line = f"display dropped ({record.get('mask_model')}): {exc}"
+        if line not in LOGGED:
+            LOGGED.add(line)
+            (log or logging.getLogger(__name__).warning)(line)
+    return record
