@@ -105,3 +105,17 @@ class ActionTests(Sources):
         apply = body(self.backend_cpp, 'void Backend::applyDisplay()')
         for part in ('Visible', 'Label', 'Enabled'): self.assertIn(f'QStringLiteral("act%1{part}")', apply)
         self.assertIn('closeActionSheet();', apply)
+
+GLOBAL_KEYS = [f'gAct{i}{part}' for i in range(4) for part in ('Visible', 'Label', 'Enabled')] + \
+              ['gHeadlineVisible', 'gHeadlineLabel', 'gHeadlineValue', 'gHeadlineTint', 'gHeadlineNote']
+
+class GlobalTests(Sources):
+    def test_state_display_is_parsed_in_state_scope_and_cleared_offline(self):
+        self.assertIn('m_globalDisplay = disp::parse(st.value(QStringLiteral("display")), true);', body(self.backend_cpp, 'void Backend::applyState'))
+        self.assertIn('m_globalDisplay = {};', body(self.backend_cpp, 'void Backend::onLinkStatus'))
+    def test_global_surfaces_exist_and_reset(self):
+        for i in range(4): self.assertIn(f'objectName: "gActBtn{i}"', self.qml)
+        for key in GLOBAL_KEYS: self.assertIn('backend.ui.' + key, self.qml, key)
+        apply = body(self.backend_cpp, 'void Backend::applyDisplay()')
+        for part in ('Visible', 'Label', 'Enabled'): self.assertIn(f'QStringLiteral("gAct%1{part}")', apply)
+        self.assertIn('setUi(QStringLiteral("gHeadlineVisible"), ', apply)

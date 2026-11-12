@@ -372,6 +372,10 @@ void Backend::bind(QObject *root)
         const QString name = QStringLiteral("actBtn%1").arg(i);
         on(name.toLatin1().constData(), SIGNAL(clicked()), [this, i] { pressAction(false, i); });
     }
+    for (int i = 0; i < 4; ++i) {
+        const QString name = QStringLiteral("gActBtn%1").arg(i);
+        on(name.toLatin1().constData(), SIGNAL(clicked()), [this, i] { pressAction(true, i); });
+    }
     on("actionSend", SIGNAL(clicked()), [this] { submitAction(); });
     on("actionCancel", SIGNAL(clicked()), [this] { closeActionSheet(); });
     on("actionField", SIGNAL(accepted()), [this] { submitAction(); });
@@ -619,6 +623,7 @@ void Backend::onMessage(const QJsonObject &m)
 
 void Backend::applyState(const QJsonObject &st)
 {
+    m_globalDisplay = disp::parse(st.value(QStringLiteral("display")), true);
     const QJsonObject previousMask = m_state.value(QStringLiteral("models")).toObject().value(QStringLiteral("mask")).toObject();
     const bool changedFeed = m_state.value(QStringLiteral("feed_id")) != st.value(QStringLiteral("feed_id"));
     const QString selectedMask = st.value(QStringLiteral("models")).toObject().value(QStringLiteral("mask")).toObject()
@@ -1018,6 +1023,20 @@ void Backend::applyDisplay()
         setUi(QStringLiteral("act%1Visible").arg(i), visible);
         setUi(QStringLiteral("act%1Label").arg(i), visible ? a.label : QString());
         setUi(QStringLiteral("act%1Enabled").arg(i), visible && a.enabled);
+    }
+    const auto &gh = m_globalDisplay.headline;
+    const bool globalHeadline = m_globalDisplay.present && gh.present;
+    setUi(QStringLiteral("gHeadlineVisible"), globalHeadline);
+    setUi(QStringLiteral("gHeadlineLabel"), globalHeadline ? gh.label : QString());
+    setUi(QStringLiteral("gHeadlineValue"), globalHeadline ? gh.value : QString());
+    setUi(QStringLiteral("gHeadlineNote"), globalHeadline ? gh.note : QString());
+    setUi(QStringLiteral("gHeadlineTint"), gh.state == QLatin1String("ok") ? QString::fromLatin1(vm::TEXT) : disp::color(gh.state).name());
+    for (int i = 0; i < 4; ++i) {
+        const bool visible = m_globalDisplay.present && i < m_globalDisplay.actions.size();
+        const disp::Action a = visible ? m_globalDisplay.actions[i] : disp::Action{};
+        setUi(QStringLiteral("gAct%1Visible").arg(i), visible);
+        setUi(QStringLiteral("gAct%1Label").arg(i), visible ? a.label : QString());
+        setUi(QStringLiteral("gAct%1Enabled").arg(i), visible && a.enabled);
     }
     if (!m_actionId.isEmpty()) {
         const auto &actions = m_actionGlobal ? m_globalDisplay.actions : m_display.actions;

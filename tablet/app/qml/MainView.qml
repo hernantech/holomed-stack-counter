@@ -183,6 +183,17 @@ Item {
                             width: countPage.availableWidth
                             spacing: 24
                             Item { Layout.preferredHeight: 4 }
+                            ColumnLayout {
+                                visible: backend.ui.gHeadlineVisible
+                                Layout.fillWidth: true
+                                spacing: 4
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text { text: backend.ui.gHeadlineLabel; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: 16; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                    Text { text: backend.ui.gHeadlineValue; textFormat: Text.PlainText; color: backend.ui.gHeadlineTint; font.pixelSize: 24; font.weight: Font.DemiBold }
+                                }
+                                Text { text: backend.ui.gHeadlineNote; visible: backend.ui.gHeadlineNote; textFormat: Text.PlainText; color: backend.ui.gHeadlineTint; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            }
                             RowLayout {
                                 Layout.fillWidth: true
                                 Layout.maximumWidth: countPage.availableWidth
@@ -260,6 +271,14 @@ Item {
                                 Btn { objectName: "actBtn3"; visible: backend.ui.act3Visible; text: backend.ui.act3Label; enabled: backend.ui.act3Enabled }
                                 Btn { objectName: "actBtn4"; visible: backend.ui.act4Visible; text: backend.ui.act4Label; enabled: backend.ui.act4Enabled }
                                 Btn { objectName: "actBtn5"; visible: backend.ui.act5Visible; text: backend.ui.act5Label; enabled: backend.ui.act5Enabled }
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Btn { objectName: "gActBtn0"; visible: backend.ui.gAct0Visible; text: backend.ui.gAct0Label; enabled: backend.ui.gAct0Enabled }
+                                Btn { objectName: "gActBtn1"; visible: backend.ui.gAct1Visible; text: backend.ui.gAct1Label; enabled: backend.ui.gAct1Enabled }
+                                Btn { objectName: "gActBtn2"; visible: backend.ui.gAct2Visible; text: backend.ui.gAct2Label; enabled: backend.ui.gAct2Enabled }
+                                Btn { objectName: "gActBtn3"; visible: backend.ui.gAct3Visible; text: backend.ui.gAct3Label; enabled: backend.ui.gAct3Enabled }
                             }
                             ColumnLayout {
                                 visible: backend.ui.actionSheetVisible
