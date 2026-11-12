@@ -108,10 +108,10 @@ def engine_display(record, row=None, total_label='Total'):
         if state == 'check':
             note = ('Check, not settled: reads ' if stack.get('check') == 'unresolved' else 'Check: reads ') + reads
         if note:
-            entry['note'] = note
+            entry['note'] = _text(note, 160)
         details = []
         if reads:
-            details.append(dict(label='Reads', text=reads))
+            details.append(dict(label='Reads', text=_text(reads, 120)))
         if stack.get('null_reads'):
             details.append(dict(label='Missing reads', text=str(stack['null_reads'])))
         if details:

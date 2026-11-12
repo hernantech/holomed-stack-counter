@@ -220,6 +220,15 @@ class ReviewRegressionTests(unittest.TestCase):
         final = [r for r in records if r and r.get('count', {}).get('kind') == 'vote'][-1]
         rows = D.build(final)['rows']
         self.assertEqual([(r['value'], r['state']) for r in rows], [('4', 'ok'), ('8', 'ok')])
+    def test_many_reads_fit_the_row_note_and_detail(self):
+        record = dense_record(stacks=1, points=4)
+        record['stacks'][0].update(check='unresolved', reads=[123456] * 30)
+        D.attach(record)
+        self.assertIn('display', record)
+        row = P.validate_display(record['display'])['rows'][0]
+        self.assertEqual((len(row['note']), len(row['details'][0]['text'])), (160, 120))
+        self.assertEqual(record['stacks'][0]['reads'], [123456] * 30)
+
     def test_repeated_alerts_make_one_banner(self):
         same = dict(level='warn', text='Detector and cross-check disagree on 1 cell')
         record = dense_record(stacks=1, points=4)
