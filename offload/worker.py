@@ -182,7 +182,14 @@ class MultiWorkerRuntime:
             engine = context.get('engine') if context else None
             if engine is None or not context['state'].get('ready'):
                 raise ValueError('no model is running on this feed')
-        return engine.action(action_id, value)
+            context['action_epoch'] = context.get('action_epoch', 0) + 1
+            context['actions_inflight'] = context.get('actions_inflight', 0) + 1
+        try:
+            return engine.action(action_id, value)
+        finally:
+            with self.cv:
+                context['actions_inflight'] -= 1
+                self.cv.notify_all()
 
     @staticmethod
     def initial_state(stream):
@@ -268,14 +275,14 @@ class MultiWorkerRuntime:
                         for offset in range(len(items)):
                             index=(self.cursor+offset)%len(items)
                             feed,c=items[index]
-                            if c['configure'] or (c['pending'] is not None and time.monotonic()>=c['next_infer']):
+                            if c['configure'] or (not c.get('actions_inflight') and c['pending'] is not None and time.monotonic()>=c['next_infer']):
                                 eligible.append((index,feed,c))
                         if eligible:
                             index,feed,c=eligible[0];self.cursor=(index+1)%len(items)
                             if c['configure']:c['configure']=False;job=('configure',feed,c)
                             else:
                                 pending,c['pending']=c['pending'],None
-                                job=('infer',feed,c,pending)
+                                job=('infer',feed,c,pending,c.get('action_epoch', 0))
                             break
                         self.cv.wait(.05)
                 if job[0]=='close':
@@ -307,7 +314,7 @@ class MultiWorkerRuntime:
                         record.update({k:meta[k] for k in ('stream_id','session_id','config_epoch','seq','capture_monotonic_us')})
                         P.validate_result(record)
                         with self.cv:
-                            if self._current(feed,c):
+                            if self._current(feed,c) and c.get('action_epoch', 0) == rest[1]:
                                 if getattr(c['engine'], 'campaign_model', None) or getattr(c['engine'], 'engine_model', None):
                                     state=dict(c['engine'].state(), inference_enabled=True)
                                     state.update({k:stream[k] for k in ('stream_id','session_id','config_epoch')})
@@ -316,13 +323,13 @@ class MultiWorkerRuntime:
                                 self.emit(dict(type='result',result=record))
                 except RetryableCampaignError as e:
                     with self.cv:
-                        if self._current(feed,c):
+                        if self._current(feed,c) and (not rest or c.get('action_epoch', 0) == rest[1]):
                             c['next_infer']=time.monotonic()+e.retry_after
                             c['state']=dict(c['state'],ready=True,error=str(e))
                             self.emit(dict(type='state',state=c['state']))
                 except Exception as e:
                     with self.cv:
-                        if self._current(feed,c):
+                        if self._current(feed,c) and (not rest or c.get('action_epoch', 0) == rest[1]):
                             c['state']=dict(c['state'],ready=False,error=f'{type(e).__name__}: {e}'[:500])
                             self.emit(dict(type='state',state=c['state']))
         finally:

@@ -181,3 +181,29 @@ class CaseRaceTests(EngineTestCase):
             self.assertTrue(engine.vote_session.recount_pending)      # the reads so far belong to the old box
         finally:
             self.engine.server.vote = self.engine.server.scene = None
+
+    def test_runtime_drops_a_result_finished_after_an_action(self):
+        import threading
+        from test_engine_bridge import until
+        entered, release = threading.Event(), threading.Event()
+        engine = make_engine(self.engine.url)
+        real = engine.infer
+        def infer(*args):
+            record = real(*args)
+            entered.set()
+            release.wait(2)
+            return record
+        engine.infer = infer
+        emitted = []
+        runtime = MultiWorkerRuntime(lambda feed:engine, emitted.append)
+        self.addCleanup(runtime.close)
+        self.addCleanup(release.set)
+        runtime.set_streams({'cam102':engine_stream(counter=True)})
+        until(self, lambda:runtime.states()['cam102']['ready'])
+        runtime.submit(meta(), self.frame)
+        self.assertTrue(entered.wait(2))
+        runtime.action('cam102', 'case.new')
+        release.set()
+        runtime.submit(meta(2), self.frame)
+        until(self, lambda:any(m['type']=='result' and m['result']['seq']==2 for m in emitted))
+        self.assertEqual([m['result']['seq'] for m in emitted if m['type']=='result'], [2])
