@@ -63,3 +63,20 @@ class PanelTests(Sources):
         self.assertNotRegex(self.qml, r'on[A-Z]\w*\s*:|\bfunction\s+|=>')
     def test_cmake_builds_the_new_sources(self):
         for name in ('app/display.cpp', 'app/displaycore.cpp', 'app/overlay_display.cpp'): self.assertIn(name, self.cmake)
+
+LAYER_KEYS = ['dispLayersVisible'] + [f'dispLayer{i}{part}' for i in range(8) for part in ('Visible', 'Title', 'Note')]
+
+class OverlayTests(Sources):
+    def test_every_shape_field_is_drawn(self):
+        draw = body(self.overlay_display_cpp, 'void Overlay::rebuildDisplay()')
+        for text in ('QLatin1String("polygon")', 'QLatin1String("box")', 'QLatin1String("point")', '.dash', '.labelState', '.label',
+                     'm_hiddenLayers.contains(', 'm_shapes->setRows(', 'm_dots->setRows(', 'm_tags->setRows(', 'm_glance->setRows(',
+                     'm_heat->setRows({})', 'm_glanceOn', 'm_tier', 'm_display.headline'):
+            self.assertIn(text, draw, text)
+    def test_layer_switches_exist_are_bound_and_reset(self):
+        for i in range(8): self.assertIn(f'toggleName: "dispLayer{i}"', self.qml)
+        self.assertIn('QStringLiteral("dispLayer%1")', self.backend_cpp)
+        apply = body(self.backend_cpp, 'void Backend::applyDisplay()')
+        self.assertIn('setUi(QStringLiteral("dispLayersVisible"), ', apply)
+        for part in ('Visible', 'Title', 'Note'): self.assertIn(f'QStringLiteral("dispLayer%1{part}")', apply)
+        for key in LAYER_KEYS: self.assertIn('backend.ui.' + key, self.qml, key)

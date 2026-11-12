@@ -138,6 +138,8 @@ private:
     // the estimates (tablet/UX.md): the latest labels record, when it came, the stacks' names, the freshness tier
     disp::Display m_display, m_globalDisplay;
     QString m_displayFeed;
+    QString m_displayModel;
+    QHash<QString, bool> m_layerOverride;
     RowsModel *m_banners;
     QJsonObject m_labelsRec;
     QDateTime m_labelsAt;

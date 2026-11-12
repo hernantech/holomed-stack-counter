@@ -272,6 +272,19 @@ Item {
                             LayerRow { visible: backend.ui.legacyLayersVisible; toggleName: "tgBoxes"; title: "Rings"; subtitle: "CoLSR boxes: cyan = a ring, grey = weak"; keyA: "#00ffff"; keyB: "#6e6e6e"; keyRadius: 1 }
                             LayerRow { visible: backend.ui.legacyLayersVisible; toggleName: "tgPoints"; title: "Points"; subtitle: "Where each head places an instrument"; keyA: "#ff8c00"; keyB: "#ff00ff" }
                             LayerRow { visible: backend.ui.legacyLayersVisible; toggleName: "tgHeat"; title: "Density"; subtitle: "The counter's density map"; keyA: "#fca50a"; keyB: "#56106e" }
+                            ColumnLayout {
+                                visible: backend.ui.dispLayersVisible
+                                Layout.fillWidth: true
+                                spacing: 18
+                                LayerRow { visible: backend.ui.dispLayer0Visible; toggleName: "dispLayer0"; title: backend.ui.dispLayer0Title; subtitle: backend.ui.dispLayer0Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer1Visible; toggleName: "dispLayer1"; title: backend.ui.dispLayer1Title; subtitle: backend.ui.dispLayer1Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer2Visible; toggleName: "dispLayer2"; title: backend.ui.dispLayer2Title; subtitle: backend.ui.dispLayer2Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer3Visible; toggleName: "dispLayer3"; title: backend.ui.dispLayer3Title; subtitle: backend.ui.dispLayer3Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer4Visible; toggleName: "dispLayer4"; title: backend.ui.dispLayer4Title; subtitle: backend.ui.dispLayer4Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer5Visible; toggleName: "dispLayer5"; title: backend.ui.dispLayer5Title; subtitle: backend.ui.dispLayer5Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer6Visible; toggleName: "dispLayer6"; title: backend.ui.dispLayer6Title; subtitle: backend.ui.dispLayer6Note; keyA: Theme.accent; keyB: "transparent" }
+                                LayerRow { visible: backend.ui.dispLayer7Visible; toggleName: "dispLayer7"; title: backend.ui.dispLayer7Title; subtitle: backend.ui.dispLayer7Note; keyA: Theme.accent; keyB: "transparent" }
+                            }
                             LayerRow { toggleName: "tgAutoGlance"; title: "Glance mode when idle"; subtitle: "After 20 s without a touch: big counts readable from across the room. A tap brings the controls back."; keyA: Theme.accent; keyB: "transparent" }
                             Heading { visible: backend.ui.legacyLayersVisible; text: "Points: minimum confidence" }
                             Flow {

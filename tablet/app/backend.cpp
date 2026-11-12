@@ -354,6 +354,16 @@ void Backend::bind(QObject *root)
             applyPortal(m_state); // Keep switches on applied state until the server confirms.
         });
     }
+    for (int i = 0; i < 8; ++i) {
+        const QString name = QStringLiteral("dispLayer%1").arg(i);
+        on(name.toLatin1().constData(), SIGNAL(toggled()), [this, name, i] {
+            if (i >= m_display.layers.size()) return;
+            QObject *control = m_controls.value(name);
+            if (!control) return;
+            m_layerOverride.insert(m_display.layers[i].id, control->property("checked").toBool());
+            applyDisplay();
+        });
+    }
     on("btnConnect", SIGNAL(clicked()), [this] {
         if (m_wantConnected)
             disconnectServer();
@@ -864,6 +874,11 @@ QString Backend::tierNow() const
 
 void Backend::onLabels(const QJsonObject &m)
 {
+    const QString model = m.value(QStringLiteral("mask_model")).toString();
+    if (model != m_displayModel) {
+        m_layerOverride.clear();
+        m_displayModel = model;
+    }
     m_display = disp::parse(m.value(QStringLiteral("display")), false);
     m_displayFeed = m.value(QStringLiteral("feed_id")).toString();
     m_overlay->setDisplay(m_display);
@@ -968,6 +983,20 @@ void Backend::applyDisplay()
     setUi(QStringLiteral("emptyVisible"), !m_ui->value(QStringLiteral("emptyNote")).toString().isEmpty() && !m_display.present);
     setUi(QStringLiteral("bannerTop"), m_ui->value(QStringLiteral("bannerVisible")).toBool() ? 64 : 8);
     m_banners->setRows(disp::bannerRows(m_globalDisplay, m_display));
+    QSet<QString> hidden;
+    setUi(QStringLiteral("dispLayersVisible"), m_display.present && !m_display.layers.isEmpty());
+    for (int i = 0; i < 8; ++i) {
+        const bool visible = m_display.present && i < m_display.layers.size();
+        const disp::Layer layer = visible ? m_display.layers[i] : disp::Layer{};
+        setUi(QStringLiteral("dispLayer%1Visible").arg(i), visible);
+        setUi(QStringLiteral("dispLayer%1Title").arg(i), layer.title);
+        setUi(QStringLiteral("dispLayer%1Note").arg(i), layer.note);
+        const bool on = visible && m_layerOverride.value(layer.id, layer.on);
+        if (visible && !on) hidden.insert(layer.id);
+        if (QObject *o = m_controls.value(QStringLiteral("dispLayer%1").arg(i)))
+            o->setProperty("checked", on);
+    }
+    m_overlay->setHiddenLayers(hidden);
 }
 
 void Backend::setGlance(bool on)

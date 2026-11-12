@@ -239,6 +239,13 @@ void Overlay::clear()
     rebuild();
 }
 
+void Overlay::setHiddenLayers(const QSet<QString> &ids)
+{
+    if (m_hiddenLayers == ids) return;
+    m_hiddenLayers = ids;
+    rebuild();
+}
+
 void Overlay::setDisplay(const disp::Display &d)
 {
     m_display = d;
