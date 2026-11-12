@@ -542,7 +542,7 @@ def validate_streams(streams):
 
 
 COMMAND_OPS = frozenset(('portal', 'configure_source', 'power', 'toggle', 'counter', 'mask_model', 'sam3_prompt', 'device', 'record',
-                         'record_config', 'snapshot', 'video', 'state'))
+                         'record_config', 'snapshot', 'video', 'state', 'action'))
 
 
 def validate_command(message):
@@ -556,6 +556,58 @@ def validate_command(message):
     if not isinstance(message.get('args'), dict): raise ValueError('invalid command args')
     _json(message, MAX_METADATA)
     checked = copy.deepcopy(message)
+    if checked['op'] == 'action':
+        validate_action_args(checked['args'])
     if checked['op'] == 'sam3_prompt':
         checked['args']['text'] = validate_sam3_prompt(checked['args'].get('text'))
     return checked
+
+
+def validate_action_args(args):
+    if not isinstance(args, dict):
+        raise ValueError('invalid action args')
+    aid = args.get('id')
+    if not isinstance(aid, str) or ACTION_ID.fullmatch(aid) is None:
+        raise ValueError('invalid action id')
+    if 'feed' in args and args['feed'] is not None:
+        if not isinstance(args['feed'], str) or not 1 <= len(args['feed']) <= 256:
+            raise ValueError('invalid action feed')
+    if 'value' in args:
+        value = args['value']
+        if not (_finite_number(value) or (isinstance(value, str) and len(value) <= 240)):
+            raise ValueError('invalid action value')
+    _json(args, MAX_METADATA)
+    return args
+
+
+def validate_action(message):
+    if not isinstance(message, dict) or message.get('type') != 'action':
+        raise ValueError('invalid action message')
+    _text(message, 'id')
+    if len(message['id']) > 128:
+        raise ValueError('invalid action request id')
+    if 'feed_id' not in message:
+        raise ValueError('invalid action feed')
+    args = dict(id=message.get('action'), feed=message['feed_id'])
+    if 'value' in message:
+        args['value'] = message['value']
+    validate_action_args(args)
+    _json(message, MAX_METADATA)
+    return message
+
+
+def validate_action_reply(message):
+    if not isinstance(message, dict) or message.get('type') != 'action_reply':
+        raise ValueError('invalid action reply')
+    _text(message, 'id')
+    if len(message['id']) > 128:
+        raise ValueError('invalid action request id')
+    if type(message.get('ok')) is not bool:
+        raise ValueError('invalid action reply ok')
+    for key in ('message', 'error'):
+        if key in message and (not isinstance(message[key], str) or len(message[key]) > 200):
+            raise ValueError('invalid action reply ' + key)
+    if not message['ok'] and not message.get('error'):
+        raise ValueError('invalid action reply error')
+    _json(message, MAX_METADATA)
+    return message
