@@ -119,3 +119,14 @@ class GlobalTests(Sources):
         apply = body(self.backend_cpp, 'void Backend::applyDisplay()')
         for part in ('Visible', 'Label', 'Enabled'): self.assertIn(f'QStringLiteral("gAct%1{part}")', apply)
         self.assertIn('setUi(QStringLiteral("gHeadlineVisible"), ', apply)
+    def test_one_notification_per_scope_and_id(self):
+        notify = body(self.backend_cpp, 'void Backend::notifyBanners()')
+        self.assertIn('m_notified.first(', notify); self.assertIn('platform::alert(', notify); self.assertIn('"global"', notify)
+        self.assertEqual(self.backend_cpp.count('platform::alert('), 1)
+    def test_every_platform_implements_alert(self):
+        for name in ('platform_android.cpp', 'platform_ios.mm', 'platform_desktop.cpp'):
+            self.assertIn('void alert(const QString &title, const QString &text)', (APP / name).read_text(), name)
+        java = (ROOT / 'tablet/platform/android/src/ai/galoislabs/holomed/tablet/KeepAliveService.java').read_text()
+        self.assertIn('public static void alert(Context ctx, int id, String title, String text)', java)
+        self.assertIn('IMPORTANCE_HIGH', java)
+        self.assertIn('UserNotifications', self.cmake)

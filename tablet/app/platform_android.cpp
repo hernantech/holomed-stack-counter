@@ -103,6 +103,19 @@ void backgroundKeepAlive(bool on, const QString &text)
     });
 }
 
+void alert(const QString &title, const QString &text)
+{
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([title, text] {
+        static jint nextId = 100; // separate from the foreground service's id
+        const QJniObject ctx = QNativeInterface::QAndroidApplication::context();
+        if (!ctx.isValid()) return;
+        const jint id = nextId++;
+        QJniObject::callStaticMethod<void>("ai/galoislabs/holomed/tablet/KeepAliveService", "alert",
+            "(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;)V", ctx.object(), id,
+            QJniObject::fromString(title).object<jstring>(), QJniObject::fromString(text).object<jstring>());
+    });
+}
+
 void keepAliveText(const QString &text)
 {
     QNativeInterface::QAndroidApplication::runOnAndroidMainThread([text] {

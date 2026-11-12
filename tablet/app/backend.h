@@ -103,6 +103,7 @@ private:
     void command(const QString &op, const QVariantMap &args = {});
     void onLabels(const QJsonObject &m);
     void applyDisplay();
+    void notifyBanners();
     void pressAction(bool global, int i);
     void sendAction(const disp::Action &a, bool global, const QVariant &value);
     void closeActionSheet();
@@ -142,6 +143,7 @@ private:
     bool m_inBackground = false;
     QString m_keepText;
     // the estimates (tablet/UX.md): the latest labels record, when it came, the stacks' names, the freshness tier
+    dispcore::NotifyOnce m_notified;
     disp::Display m_display, m_globalDisplay;
     QString m_displayFeed;
     QString m_displayModel;

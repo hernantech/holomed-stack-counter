@@ -74,7 +74,7 @@ endif()
 if(IOS)
     target_sources(HoloTablet PRIVATE app/platform_ios.mm platform/ios/Assets.xcassets)     # AppIcon: the HoloMedX mark
     set_source_files_properties(platform/ios/Assets.xcassets PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
-    target_link_libraries(HoloTablet PRIVATE "-framework UIKit" "-framework AVFoundation")
+    target_link_libraries(HoloTablet PRIVATE "-framework UIKit" "-framework AVFoundation" "-framework UserNotifications")
     set_source_files_properties(app/platform_ios.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
     set_target_properties(HoloTablet PROPERTIES
         MACOSX_BUNDLE TRUE

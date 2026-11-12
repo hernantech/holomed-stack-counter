@@ -589,9 +589,11 @@ void Backend::onMessage(const QJsonObject &m)
             QTimer::singleShot(0, this, [this] { videoOn(false); });
     } else if (t == QLatin1String("state")) {
         applyState(m);
+        notifyBanners();
     } else if (t == QLatin1String("labels")) {
         ++m_labels;
         onLabels(m);
+        notifyBanners();
         emit labelsArrived();
         QStringList counts;
         if (m_display.present && m_display.headline.present)
@@ -1043,6 +1045,18 @@ void Backend::applyDisplay()
         const bool exists = std::any_of(actions.cbegin(), actions.cend(), [this](const disp::Action &a) { return a.id == m_actionId && a.enabled; });
         if (!exists || (!m_actionGlobal && (m_actionFeed != m_labelsRec.value(QStringLiteral("feed_id")) || m_actionModel != m_displayModel)))
             closeActionSheet();
+    }
+}
+
+void Backend::notifyBanners()
+{
+    const QString title = m_ui->value(QStringLiteral("serverName")).toString();
+    for (const bool global : {true, false}) {
+        const auto &display = global ? m_globalDisplay : m_display;
+        const QString scope = global ? QStringLiteral("global") : m_displayFeed;
+        for (const auto &b : display.banners)
+            if (b.notify && m_notified.first(scope.toStdString(), b.id.toStdString()))
+                platform::alert(title, b.text);
     }
 }
 
