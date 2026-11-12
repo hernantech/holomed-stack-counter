@@ -97,3 +97,5 @@ zipp==4.1.2
 ```
 
 Additional resolver changes, if any, are recorded below after the build.
+
+- ONNX Runtime GPU: `1.24.0` → `1.24.1`. The recorded Thor version has no matching x86_64 distribution for Python 3.12 in the package index (confirmed by the H100 resolver); 1.24.1 is the nearest available patch. The live TrayVision flags use PyTorch, not ORT.
