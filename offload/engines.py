@@ -29,6 +29,8 @@ PREFIX = 'engine_'
 NAME = re.compile(r'[a-z][a-z0-9]{0,31}')
 MODEL = re.compile(r'[a-z0-9][a-z0-9_]{0,63}')
 TASKS = ('segmentation', 'classification', 'count')
+ALERT_LEVELS = ('info', 'warn', 'alert')
+MAX_ALERTS = 8
 GRID = (1920, 1080)  # every record's overlay grid (the worker's result frame)
 MAX_ENGINES, MAX_MODELS, MAX_ACCEPTS, MAX_CLASSES = 8, 64, 8, 256
 MAX_RESPONSE = 16 * 1024 * 1024
@@ -262,6 +264,18 @@ def validate_response(raw, model, model_id, identity, width, height):
             if (not isinstance(count, dict) or 'value' not in count or not _count_value(count['value'])
                     or not isinstance(count.get('source', ''), str)):
                 raise bad('instance count must be {"value": int >= 0 or null, "source": str}')
+            for key in ('held', 'provisional'):
+                if key in count and type(count[key]) is not bool:
+                    raise bad(f'count.{key} must be bool')
+    if 'alerts' in raw:
+        alerts = raw['alerts']
+        if not isinstance(alerts, list) or len(alerts) > MAX_ALERTS:
+            raise bad('alerts must be a list of at most 8 entries')
+        for alert in alerts:
+            if (not isinstance(alert, dict) or alert.get('level') not in ALERT_LEVELS
+                    or not isinstance(alert.get('text'), str) or not 1 <= len(alert['text']) <= 240
+                    or ('id' in alert and (not isinstance(alert['id'], str) or not 1 <= len(alert['id']) <= 64))):
+                raise bad('invalid alert')
     count = raw.get('count')
     if counting['image']:
         if (not isinstance(count, dict) or 'value' not in count or not _count_value(count['value'])
@@ -608,6 +622,26 @@ class EngineRegistry:
         show_counts = bool(counter and row['counting']['per_instance'])
         heads = PREFIX + name + (f"_vote{row['vote']['reads']}" if vote is not None and row.get('vote') else '')
         raw, elapsed = read['raw'], read['elapsed_ms']
+        stacks = []
+        for item in inst if show_counts else []:
+            c = item.get('count')
+            if not isinstance(c, dict):
+                continue
+            stack = dict(track=item['track'], shown=c['value'],
+                         pool=None if c['value'] is None else float(c['value']),
+                         polys=item['polys'], roi=item['xyxy'], skipped=False, occluded=False,
+                         name=item['class_name'], count_source=c.get('source'),
+                         centre=item.get('centre'), area=item.get('area'), score=item['score'], attrs=item.get('attrs'))
+            stack.update(item.get('vote', {}))
+            if 'held' in c:
+                stack.update(held=c['held'])
+                if c['held']:
+                    stack.update(occluded=True)
+            if 'provisional' in c:
+                stack.update(provisional=c['provisional'])
+                if c['provisional']:
+                    stack.update(warmup=True)
+            stacks.append(stack)
         record = dict(
             type='update', uid=identity, seq=meta['seq'], wall=time.time(), source=meta['stream_id'],
             mask_model=full_id, counter=show_counts,
@@ -617,17 +651,13 @@ class EngineRegistry:
             n_inst=len(inst), classes=dict(Counter(i['class_name'] for i in inst)),
             instances=[dict(name=i['class_name'], class_id=classes.index(i['class_name']), score=i['score'],
                             xyxy=i['xyxy'], polys=i['polys'], track=i['track'], source_instance_id=i['id']) for i in inst],
-            stacks=[dict(track=i['track'], shown=i['count']['value'],
-                         pool=None if i['count']['value'] is None else float(i['count']['value']),
-                         polys=i['polys'], roi=i['xyxy'], skipped=False, occluded=False,
-                         name=i['class_name'], count_source=i['count'].get('source'),
-                         centre=i.get('centre'), area=i.get('area'), score=i['score'], attrs=i.get('attrs'),
-                         **i.get('vote', {}))
-                    for i in inst if isinstance(i.get('count'), dict)] if show_counts else [],
+            stacks=stacks,
             t_ms=dict(raw.get('timings_ms', {}), bridge_total=elapsed, total=elapsed),
             rate_hz=1000 / max(elapsed, 1e-6),
             engine=dict(name=name, version=row['engine_version'], model_id=read['model_id'], frame_identity=read['identity'],
                         metadata=raw['metadata'], sent_wh=read['sent_wh']))
+        if 'alerts' in raw:
+            record['alerts'] = copy.deepcopy(raw['alerts'])
         if vote is not None:
             record['engine']['vote'] = vote
         if counter and count is not None:

@@ -16,6 +16,14 @@ HOLOMED_ENGINE_TIMEOUT_S=60        # optional, per /infer request
 
 ## Contract summary
 
+Optional additions: each counted instance may send boolean `count.held` and
+`count.provisional`. The worker preserves them and maps true values to the legacy
+`occluded` and `warmup` flags respectively. A response may carry `alerts`, at most
+8 objects with `level` (`info`, `warn`, `alert`), `text` (1–240 characters), and
+optional `id` (1–64 characters). Invalid optional fields are contract violations.
+Vote records retain the alerts from the last read. An engine that sends none of
+them is unaffected.
+
 Every JSON body carries `"schema": "holomed-engine/1"`. Unknown keys are ignored on both sides.
 
 | Call | Purpose |
