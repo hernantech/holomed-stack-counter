@@ -9,7 +9,7 @@ The CoLSR extension is rebuilt from the pinned submodule for sm_90 using deploy/
 
 The following full-freeze entries are not installed by pip. They are host OS/desktop/Jetson components,
 unused auxiliary tools, apt-provided packages, or the extension rebuilt above. This is an engine-only
-image: Jetson TensorRT/GStreamer acceleration and unused CLIP are not required by its live flags.
+image: Jetson TensorRT/GStreamer acceleration are not required by its live flags. CLIP uses the same pinned git revision via a source ZIP URL.
 
 ```text
 appdirs==1.4.4
@@ -19,14 +19,11 @@ bcrypt==3.2.2
 blinker==1.9.0
 Brlapi==0.8.5
 Brotli==1.1.0
-clip @ git+https://github.com/ultralytics/CLIP.git@7ffa84b3bfa40c42ecc1c77147a855e69cb2dd40
 cloud-init==26.1
 configobj==5.0.8
 contourpy==1.0.7
 cpuset==1.6
 cryptography==41.0.7
-cuda-bindings==13.4.4
-cuda-pathfinder==1.8.4
 cuda-toolkit==13.0.3.0
 cupshelpers==1.0
 dbus-python==1.3.2
@@ -58,22 +55,6 @@ Mako==1.3.2.dev0
 markdown-it-py==3.0.0
 mdurl==0.1.2
 monotonic==1.6
-nvidia-cublas==13.1.1.3
-nvidia-cuda-cupti==13.0.85
-nvidia-cuda-nvrtc==13.0.88
-nvidia-cuda-runtime==13.0.96
-nvidia-cudnn-cu13==9.24.0.43
-nvidia-cufft==12.0.0.61
-nvidia-cufile==1.15.1.6
-nvidia-curand==10.4.0.35
-nvidia-cusolver==12.0.4.66
-nvidia-cusparse==12.6.3.3
-nvidia-cusparselt-cu13==0.8.1
-nvidia-ml-py==13.615.71
-nvidia-nccl-cu13==2.30.7
-nvidia-nvjitlink==13.4.92
-nvidia-nvshmem-cu13==3.4.5
-nvidia-nvtx==13.0.85
 oauthlib==3.2.2
 olefile==0.46
 onboard==1.4.1
