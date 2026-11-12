@@ -264,6 +264,7 @@ Item {
                                 }
                             }
                             Flow {
+                                visible: backend.ui.act0Visible
                                 Layout.fillWidth: true
                                 spacing: 8
                                 Btn { objectName: "actBtn0"; plainText: true; visible: backend.ui.act0Visible; text: backend.ui.act0Label; enabled: backend.ui.act0Enabled }
@@ -274,6 +275,7 @@ Item {
                                 Btn { objectName: "actBtn5"; plainText: true; visible: backend.ui.act5Visible; text: backend.ui.act5Label; enabled: backend.ui.act5Enabled }
                             }
                             Flow {
+                                visible: backend.ui.gAct0Visible
                                 Layout.fillWidth: true
                                 spacing: 8
                                 Btn { objectName: "gActBtn0"; plainText: true; visible: backend.ui.gAct0Visible; text: backend.ui.gAct0Label; enabled: backend.ui.gAct0Enabled }

@@ -248,6 +248,7 @@ void Overlay::setHiddenLayers(const QSet<QString> &ids)
 
 void Overlay::setDisplay(const disp::Display &d)
 {
+    if (!d.present && !m_display.present) return;
     m_display = d;
     m_pulses->setRows({});
     rebuild();

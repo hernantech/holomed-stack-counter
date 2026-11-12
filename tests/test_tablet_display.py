@@ -202,3 +202,16 @@ class KeepAliveResetTests(Sources):
         reset = body(self.backend_cpp, 'void Backend::resetDisplayKeepAlive()')
         self.assertIn('m_keepText = m_ui->value(QStringLiteral("serverName")).toString();', reset)
         self.assertIn('platform::keepAliveText(m_keepText);', reset)
+
+class LegacyCompatibilityTests(Sources):
+    def test_absent_to_absent_display_does_not_interrupt_legacy_pulses(self):
+        setter = body(self.overlay_cpp, 'void Overlay::setDisplay(')
+        guard = 'if (!d.present && !m_display.present) return;'
+        self.assertIn(guard, setter)
+        self.assertLess(setter.index(guard), setter.index('m_pulses->setRows({})'))
+
+    def test_empty_action_containers_do_not_take_layout_space(self):
+        for first in ('actBtn0', 'gActBtn0'):
+            prefix = self.qml.split('objectName: "' + first + '"', 1)[0].rsplit('Flow {', 1)[1]
+            key = 'act0Visible' if first == 'actBtn0' else 'gAct0Visible'
+            self.assertIn('visible: backend.ui.' + key, prefix)
