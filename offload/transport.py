@@ -6,8 +6,11 @@ import hmac
 import socket
 import threading
 import time
+import uuid
 
 from . import protocol as P
+
+ACTION_TIMEOUT_S = 2.5
 
 
 class _Connection:
@@ -108,7 +111,38 @@ class WorkerServer:
         self.streams, self.policy, self.portal_state = {}, {}, None
         self.gops, self.gop_sizes, self.last_seqs = {}, {}, {}
         self.multiplex = False
+        self.actions = {}
         self.commands = queue.Queue(maxsize=8)
+
+    def request_action(self, feed_id, action_id, value=None, timeout=ACTION_TIMEOUT_S):
+        message = dict(type='action', id=str(uuid.uuid4()), feed_id=feed_id, action=action_id)
+        if value is not None:
+            message['value'] = value
+        P.validate_action(message)
+        waiter = dict(event=threading.Event(), reply=None)
+        with self.lock:
+            conn = self.conn
+            if conn is None or conn.closed:
+                raise ValueError('no worker is connected')
+            if 'display' not in getattr(conn, 'caps', ()):
+                raise ValueError('this worker does not support actions')
+            if len(self.actions) >= 8:
+                raise ValueError('too many actions in flight')
+            waiter['conn'] = conn
+            self.actions[message['id']] = waiter
+            if not conn.control_message(message):
+                self.actions.pop(message['id'], None)
+                raise ValueError('worker disconnected')
+        try:
+            if not waiter['event'].wait(timeout):
+                raise ValueError('the worker did not answer')
+            reply = waiter['reply']
+            if not reply['ok']:
+                raise ValueError(reply['error'])
+            return {'message': reply['message']} if 'message' in reply else {}
+        finally:
+            with self.lock:
+                self.actions.pop(message['id'], None)
 
     def start(self):
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -247,7 +281,8 @@ class WorkerServer:
                 if self.conn is not None or self.stop_event.is_set(): raise ValueError('worker already connected')
                 result_ack = hello.get('result_ack') is True
                 conn = _Connection(sock, worker_id)
-                conn.control.append(dict(type='welcome', v=1))
+                conn.caps = hello.get('caps', []) if isinstance(hello.get('caps', []), list) else []
+                conn.control.append(dict(type='welcome', v=1, caps=['display']))
                 if self.multiplex:
                     replay = [(m, au) for gop in self.gops.values() for m, au in gop]
                     conn.streams(self.streams, self.policy, set(self.streams), replay)
@@ -280,6 +315,13 @@ class WorkerServer:
                     state = P.validate_state(message.get('state'))
                     with self.lock: current = self.conn is conn and not conn.closed
                     if current: self.on_state(state)
+                elif typ == 'action_reply':
+                    P.validate_action_reply(message)
+                    with self.lock:
+                        waiter = self.actions.get(message['id'])
+                        if waiter and waiter['conn'] is conn:
+                            waiter['reply'] = message
+                            waiter['event'].set()
                 elif typ == 'command':
                     command = P.validate_command(message)
                     try: self.commands.put_nowait((conn, command))
@@ -300,5 +342,10 @@ class WorkerServer:
             with self.lock:
                 self.pending.discard(raw)
                 lost = conn is not None and self.conn is conn
-                if lost: self.conn = None
+                if lost:
+                    self.conn = None
+                    for waiter in self.actions.values():
+                        if waiter['conn'] is conn:
+                            waiter['reply'] = dict(ok=False, error='worker disconnected')
+                            waiter['event'].set()
             if lost: self.on_state(dict(connected=False))
