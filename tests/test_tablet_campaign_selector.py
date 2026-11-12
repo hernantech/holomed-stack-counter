@@ -52,5 +52,21 @@ class TabletCampaignSelectorTests(unittest.TestCase):
         self.assertIn('!canCount ? counterUnavailableNote(st) : heads.isEmpty()',self.vm)
         self.assertIn('if (!canCount)\n        dnote = counterUnavailableNote(st)',self.vm)
 
+    def test_long_drop_down_is_capped_to_the_window_and_scrolls(self):
+        # A ListView as tall as its rows has nothing to flick and runs off the window: 22 mask models were unreachable on the iPad.
+        popup=self.qml.split('popup: Popup {',1)[1]
+        self.assertIn('implicitHeight: contentHeight',popup)  # short lists still take their rows' height
+        self.assertIn('height: Math.min(contentItem.implicitHeight + topPadding + bottomPadding, openUp ? roomAbove : roomBelow)',popup)
+        self.assertIn('cb.mapToItem(null, 0, 0)',popup)       # the room is measured from where the control is in the window
+        self.assertIn('cb.Window.height',popup)
+        self.assertIn('onAboutToShow: fit()',popup)
+        self.assertIn('y: openUp ? -height - gapY : cb.height + gapY',popup)
+        self.assertIn('bottomMargin:',popup)
+        self.assertIn('interactive: true',popup)
+        self.assertIn('boundsBehavior: Flickable.StopAtBounds',popup)
+        self.assertIn('ScrollIndicator.vertical: ScrollIndicator',popup)
+        self.assertIn('currentIndex: cb.highlightedIndex',popup)  # on opening the list scrolls the picked row into view itself
+        self.assertIn('openUp = cb.count * rowMin + topPadding + bottomPadding > roomBelow && roomAbove > roomBelow',popup)
+
 
 if __name__=='__main__':unittest.main()
