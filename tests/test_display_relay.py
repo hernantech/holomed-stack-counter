@@ -29,7 +29,6 @@ import test_offload_viewer_portal as viewer_fixtures
 
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / 'tests/fixtures/display'
-SCRATCH = ROOT / '.tmx/2026-11-12T102945_deployment-display-server_codex-45-deployment_by-deployment-bd/scratch'
 
 
 class Context:
@@ -121,7 +120,7 @@ class ActionRelayTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('openssl'),'requires openssl')
     def test_real_link_round_trip(self):
-        with tempfile.TemporaryDirectory(dir=SCRATCH) as folder:
+        with tempfile.TemporaryDirectory() as folder:
             cert,key=folder+'/cert.pem',folder+'/key.pem'
             subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,'-out',cert,
                             '-days','1','-subj','/CN=localhost'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
@@ -232,7 +231,7 @@ class GlobalDisplayTests(unittest.TestCase):
         publisher.tick();self.assertEqual(sent[-1],dict(type='display',display=None))
 
     def test_file_source(self):
-        with tempfile.TemporaryDirectory(dir=SCRATCH) as directory:
+        with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/'global.json'
             source=self.Source(path);self.assertIsNone(source.get())
             path.write_text(json.dumps(GLOBAL));self.assertEqual(source.get(),GLOBAL)
