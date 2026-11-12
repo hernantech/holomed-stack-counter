@@ -64,5 +64,55 @@ TVBOX_IMAGE=holomed-tvbox-amd64:<commit> sudo -E docker compose -f engines/trayv
 
 This uses host networking with the API bound only to `127.0.0.1:8781`, read-only
 root and model mounts, dropped capabilities, and no-new-privileges. It does not
-start or modify the cloud worker. Acceptance results will be recorded after the
-H100 build, both replay suites, and the protocol probe finish.
+start or modify the cloud worker.
+
+### Acceptance on the H100 (measured 2026-11-12, image `holomed-tvbox-amd64:8e312f43e0a7`)
+
+Container hardened as above (read-only root, `cap_drop: [ALL]`, no-new-privileges, user 1000).
+Startup logs `CoLSR CUDA kernel required and verified` (sm_90, CUDA test passed); `/health`
+ready (warm-up frame 21.7 s) with `colsr_kernel.loaded: true`.
+
+Replay: Sean's recorded frames and count JSONs, copied byte-identical from the Thor, sent to the
+H100 engine with `replay.py` (run inside the container, `TV_REPLAY_RUNS=/replay`). The Thor engine
+reproduces both sets fully (per the task handover); the H100 engine does **not**, but it is deterministic: a second
+`replay.py 12` gave exactly the same numbers. Alex accepted the difference as close enough on
+2026-11-12; nothing was tuned and no cause was isolated.
+
+| Set | Frames identical | Islands identical (count) | Namer classes identical |
+|---|---|---|---|
+| `replay.py 12` | 7 / 12 | 67 / 72 | 12 / 12 |
+| `replay.py gated` | 11 / 14 | 191 / 194 | 13 / 14 |
+
+Every differing island (island = 0-based position in the frame's orientation list; counts are
+hinge boxes per island; each frame's `final` is the sum):
+
+| Frame | Island | Sean | H100 | Frame final (Sean / H100) |
+|---|---|---|---|---|
+| `chk_1794242345030_cam102` | 2 | 23 | 24 | 45 / 46 |
+| `chk_1794242352810_cam102` | 0 | 14 | 13 | 46 / 45 |
+| `chk_1794242376215_cam102` | 2 | 23 | 22 | 44 / 43 |
+| `chk_1794242384232_cam102` | 2 | 21 | 20 | 42 / 41 |
+| `chk_1794242602600_cam102` | 1 | 4 | 5 | 45 / 46 |
+| `live_1794251695481_cam102` (gated) | 4 | 25 | 26 | 36 / 37 |
+| `chk_1794251729843_cam102` (gated) | 4 | 26 | 27 | 37 / 38 |
+| `chk_1794251741857_cam102` (gated) | 4 | 26 | 25 | 37 / 36 |
+
+One namer difference, also in `chk_1794251729843_cam102` island 8 (count 1 on both sides): Sean's
+log has `suction` (p 0.3244, `scalpel_handle` 0.323, a near tie), the H100 engine returns
+`scalpel_handle`. All other frames and islands match exactly, including every namer class.
+
+`tools/engine_probe.py --frame` on a replay frame (45 on both sides) exits 0: catalog row enabled,
+`/health` ready, record passes `P.validate_result`, per-island shown counts equal the engine's
+count values.
+
+Time and memory (H100 80 GB, shared with the cloud worker and comfyui): per frame HTTP round trip
+from `replay.py` (engine wall time included) is median 1.9 s (1.9 to 2.1 s, 24 frames in two runs)
+for the `replay 12` set and median 2.3 s (2.2 to 2.6 s) for the gated set, which has more islands.
+Engine-side breakdown for one frame (ms): sam3 436, counter 208, namer 231, landmarks+hinge+crops
+829, engine wall 1782. GPU memory used by the engine: live_loop 18716 MiB + hinge server
+3448 MiB + startup/CUDA 612 MiB = 22776 MiB (card total 28172 MiB used, of which 5379 MiB was
+other tenants before the engine started). The engine uses under 1% CPU when idle and 7.4 GiB RAM.
+
+Environment differences from the Thor (aarch64) are listed in `requirements/README.md`
+(ONNX Runtime 1.24.1 instead of 1.24.0, Ubuntu patch releases of three apt packages, CoLSR
+compiled for sm_90); none of them was tested as the cause of the replay differences.
