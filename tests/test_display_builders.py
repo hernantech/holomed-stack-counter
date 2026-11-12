@@ -191,3 +191,18 @@ class ReviewRegressionTests(unittest.TestCase):
         records = [session.step(SessionTests.still, frame_meta(k)) for k in range(40)]
         final = [r for r in records if r and r.get('count', {}).get('kind') == 'vote'][-1]
         self.assertEqual(D.build(final)['rows'][2]['state'], 'held')
+    def test_recount_drops_alerts_from_the_previous_read(self):
+        engine = FakeEngine([[4, 8]] * 3)
+        real = engine.read
+        def read(frame, meta):
+            result = real(frame, meta)
+            result['raw']['alerts'] = [dict(level='alert', text='Old box alert')]
+            return result
+        engine.read = read
+        session = engine.session()
+        for k in range(24):
+            session.step(SessionTests.still, frame_meta(k))
+        session.request_recount()
+        empty = session.step(SessionTests.still, frame_meta(24))
+        self.assertEqual(empty['stacks'], [])
+        self.assertNotIn('alerts', empty)

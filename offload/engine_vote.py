@@ -298,6 +298,8 @@ class VoteSession:
             self._void('requested')
             self.stats['restarts'] += 1
             self.last_emit_t = None
+            if self.last_read is not None:  # the empty records until the next read must not repeat the old read's alerts
+                self.last_read = dict(self.last_read, raw={k: v for k, v in self.last_read['raw'].items() if k != 'alerts'})
         return pending
 
     # --- emission -------------------------------------------------------------------------------------------------
