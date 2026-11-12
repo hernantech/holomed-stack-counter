@@ -250,3 +250,39 @@ class GlobalDisplayTests(unittest.TestCase):
         self.assertNotIn('display',self.link._state(self.clients[0]))
         self.link.controller=viewer_fixtures.Controller()
         self.assertNotIn('display',self.link._state(self.clients[0]))
+
+class ReviewRelayRegressionTests(unittest.TestCase):
+    def test_action_clears_cloud_candidates_and_queued_results(self):
+        from test_offload_protocol import meta
+        from test_engine_bridge import wire
+        portal = CloudPortal(lambda *a:{})
+        outbox = _Outbox();outbox.connected = True
+        descriptor = stream()
+        portal.set_streams({'cam102':descriptor},{})
+        outbox.set_streams({'cam102':descriptor})
+        portal.on_reset = outbox.invalidate_feed
+        record = wire(dict(uid=1,counter=False,mask_model='fixture',counter_heads='none',
+                           n_inst=0,classes={},t_ms={},instances=[],stacks=[]))
+        portal.publish_video(meta(), b'video')
+        self.assertTrue(portal.on_message(dict(type='result',result=record)))
+        outbox.emit(dict(type='result',result=record))
+        view = next(iter(portal.feeds.values()))
+        view.labels = record
+        portal.clear_results('cam102')
+        self.assertIsNone(view.labels)
+        self.assertEqual(view.pending_results,{})
+        self.assertNotIn(('result','cam102'),outbox.items)
+
+    def test_clearing_results_resets_viewer_labels_but_not_the_video(self):
+        class Link:
+            def __init__(self): self.calls = []
+            def publish_labels(self, feed, record): self.calls.append(('labels', feed, record))
+            def reset_feed(self, feed): self.calls.append(('reset', feed))
+        portal = CloudPortal(lambda *a:{})
+        portal.link = Link()
+        portal.set_streams({'cam102':stream()},{})
+        portal.link.calls.clear()
+        portal.clear_results('cam102')
+        self.assertEqual([c[:2] for c in portal.link.calls], [('labels', 'ptz5x')])
+        empty = portal.link.calls[0][2]
+        self.assertEqual((empty['stacks'], empty['instances']), ([], []))

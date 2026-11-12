@@ -311,6 +311,23 @@ class CloudPortal:
         return True
 
     @_serialized
+    def clear_results(self, feed):
+        """Drop what the feed showed before an action: cached labels, ACK candidates, queued results.
+        Viewers get empty labels at once; the video is not touched (reset_feed is for decoder resets)."""
+        with self.lock:
+            view = self.feeds.get(canonical(feed))
+        if view is None:
+            return
+        with view.lock:
+            view.labels = None
+            view.labels_deadline = 0.
+            view.pending_results.clear()
+            view.pending_bytes = 0
+        self.on_reset(feed)
+        if self.link:
+            self.link.publish_labels(canonical(feed), dict(uid='reset-' + str(uuid.uuid4()), seq=0, stacks=[], instances=[]))
+
+    @_serialized
     def reset_feed(self, meta):
         fid=meta['stream_id']
         with self.lock:

@@ -171,6 +171,7 @@ class MultiWorkerRuntime:
         self.cv = threading.Condition()
         self.contexts, self.retired = {}, []
         self.counter, self.cursor, self.stopped = 0, 0, False
+        self.on_action = lambda feed: None   # called with no lock held, after an action finished on a feed
         self.thread = threading.Thread(target=self._run, daemon=True, name='multi-cloud-inference')
         self.thread.start()
 
@@ -185,7 +186,12 @@ class MultiWorkerRuntime:
             context['action_epoch'] = context.get('action_epoch', 0) + 1
             context['actions_inflight'] = context.get('actions_inflight', 0) + 1
         try:
-            return engine.action(action_id, value)
+            result = engine.action(action_id, value)
+            try:
+                self.on_action(feed)
+            except Exception as exc:   # the action itself worked; do not report it as failed
+                print(f'worker action cleanup failed: {type(exc).__name__}', flush=True)
+            return result
         finally:
             with self.cv:
                 context['actions_inflight'] -= 1
@@ -539,6 +545,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
         with portal.dispatch_lock:
             if portal.on_message(message):outbox.emit(message)
     runtime = MultiWorkerRuntime(factory, emit)
+    runtime.on_action = portal.clear_results
     from .display import GlobalDisplay
     publisher = GlobalPublisher(GlobalDisplay(os.environ.get('HOLOMED_GLOBAL_DISPLAY_FILE')).get, outbox.emit)
     def health():

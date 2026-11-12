@@ -207,3 +207,38 @@ class CaseRaceTests(EngineTestCase):
         runtime.submit(meta(2), self.frame)
         until(self, lambda:any(m['type']=='result' and m['result']['seq']==2 for m in emitted))
         self.assertEqual([m['result']['seq'] for m in emitted if m['type']=='result'], [2])
+
+
+class ActionHookTests(EngineTestCase):
+    def setUp(self):
+        super().setUp()
+        p = patch.dict('sys.modules', modelzoo=FAKE_MODELZOO)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def runtime(self):
+        from test_engine_bridge import until
+        runtime = MultiWorkerRuntime(lambda feed: make_engine(self.engine.url), lambda message: None)
+        self.addCleanup(runtime.close)
+        runtime.set_streams({'cam102': engine_stream(counter=True)})
+        until(self, lambda: runtime.states()['cam102']['ready'])
+        return runtime
+
+    def test_on_action_runs_after_the_action_with_no_lock_held(self):
+        import threading
+        runtime, seen = self.runtime(), []
+        def hook(feed):
+            def probe():
+                got = runtime.cv.acquire(timeout=1)
+                if got: runtime.cv.release()
+                seen.append((feed, got))
+            thread = threading.Thread(target=probe)
+            thread.start(); thread.join(2)
+        runtime.on_action = hook
+        self.assertEqual(runtime.action('cam102', 'case.new'), {'message': 'New box started'})
+        self.assertEqual(seen, [('cam102', True)])
+
+    def test_a_failing_cleanup_does_not_fail_the_action(self):
+        runtime = self.runtime()
+        runtime.on_action = lambda feed: 1 / 0
+        self.assertEqual(runtime.action('cam102', 'case.new'), {'message': 'New box started'})
