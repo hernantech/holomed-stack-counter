@@ -155,3 +155,17 @@ class ReplayTests(Sources):
         for name in sorted(p.name for p in FIX.glob('*.json')): self.assertIn(name, readme, name)
         self.assertIn('--replay', readme); self.assertIn('docs/display.md', readme); self.assertIn('`action`', design)
         for check in ('notification', 'Glance', 'worker', 'keyboard', 'old server'): self.assertIn(check, readme, check)
+
+class ActionRevisionTests(Sources):
+    def test_sheet_retains_and_checks_the_presented_definition(self):
+        press = body(self.backend_cpp, 'void Backend::pressAction(')
+        self.assertIn('m_presentedAction = a;', press)
+        for signature in ('void Backend::applyDisplay()', 'void Backend::submitAction()'):
+            method = body(self.backend_cpp, signature)
+            self.assertIn('disp::sameAction(', method)
+            self.assertIn('m_presentedAction', method)
+            self.assertIn('closeActionSheet();', method)
+        compare = body(self.display_cpp, 'bool sameAction(')
+        for field in ('id', 'label', 'confirm', 'enabled', 'kind', 'number', 'hasMin', 'hasMax', 'integer',
+                      'min', 'max', 'hasValue', 'value', 'maxLen', 'choiceValues', 'choiceLabels'):
+            self.assertIn('.' + field, compare)

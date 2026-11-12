@@ -188,6 +188,15 @@ QList<QVariantMap> workerRows(const QList<Worker> &w)
     }
     return out;
 }
+bool sameAction(const Action &a, const Action &b)
+{
+    const auto &x = a.input, &y = b.input;
+    const auto &n = x.number, &m = y.number;
+    return a.id == b.id && a.label == b.label && a.confirm == b.confirm && a.enabled == b.enabled
+        && x.kind == y.kind && x.label == y.label && x.hasValue == y.hasValue && x.value == y.value
+        && x.maxLen == y.maxLen && x.choiceValues == y.choiceValues && x.choiceLabels == y.choiceLabels
+        && n.hasMin == m.hasMin && n.hasMax == m.hasMax && n.integer == m.integer && n.min == m.min && n.max == m.max;
+}
 QVariantMap actionArgs(const Action &a, const QJsonValue &feed, const QVariant &value)
 {
     QVariantMap args{{QStringLiteral("id"), a.id}};

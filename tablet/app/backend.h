@@ -156,6 +156,7 @@ private:
     RowsModel *m_actionChoices;
     RowsModel *m_workerOpts;
     QString m_actionId, m_actionModel;
+    disp::Action m_presentedAction;
     QJsonValue m_actionFeed;
     bool m_actionGlobal = false;
     int m_actionChoice = -1;

@@ -1064,7 +1064,7 @@ void Backend::applyDisplay()
     }
     if (!m_actionId.isEmpty()) {
         const auto &actions = m_actionGlobal ? m_globalDisplay.actions : m_display.actions;
-        const bool exists = std::any_of(actions.cbegin(), actions.cend(), [this](const disp::Action &a) { return a.id == m_actionId && a.enabled; });
+        const bool exists = std::any_of(actions.cbegin(), actions.cend(), [this](const disp::Action &a) { return a.id == m_actionId && a.enabled && disp::sameAction(a, m_presentedAction); });
         if (!exists || (!m_actionGlobal && (m_actionFeed != m_labelsRec.value(QStringLiteral("feed_id")) || m_actionModel != m_displayModel)))
             closeActionSheet();
     }
@@ -1102,6 +1102,7 @@ void Backend::pressAction(bool global, int i)
         sendAction(a, global, {});
         return;
     }
+    m_presentedAction = a;
     m_actionId = a.id;
     m_actionGlobal = global;
     m_actionFeed = m_labelsRec.value(QStringLiteral("feed_id"));
@@ -1132,7 +1133,7 @@ void Backend::submitAction()
 {
     if (m_actionId.isEmpty()) return;
     const auto &actions = m_actionGlobal ? m_globalDisplay.actions : m_display.actions;
-    const auto found = std::find_if(actions.cbegin(), actions.cend(), [this](const disp::Action &a) { return a.id == m_actionId && a.enabled; });
+    const auto found = std::find_if(actions.cbegin(), actions.cend(), [this](const disp::Action &a) { return a.id == m_actionId && a.enabled && disp::sameAction(a, m_presentedAction); });
     if (found == actions.cend()) { closeActionSheet(); return; }
     const auto a = *found;
     QVariant value;

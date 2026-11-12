@@ -22,6 +22,7 @@ struct Worker { QString id, label, state, note; };
 QList<Worker> workers(const QJsonObject &portal);
 QList<QVariantMap> workerRows(const QList<Worker> &w);
 Display parse(const QJsonValue &display, bool stateScope);
+bool sameAction(const Action &a, const Action &b);
 QVariantMap actionArgs(const Action &a, const QJsonValue &feed, const QVariant &value);
 QColor color(const QString &name);
 QList<QVariantMap> panelRows(const Display &d, const QString &tier);
