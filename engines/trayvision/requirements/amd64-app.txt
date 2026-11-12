@@ -90,3 +90,8 @@ nvidia-nvjitlink==13.4.92
 nvidia-nvshmem-cu13==3.4.5
 nvidia-nvtx==13.0.85
 clip @ https://github.com/ultralytics/CLIP/archive/7ffa84b3bfa40c42ecc1c77147a855e69cb2dd40.zip
+cuda-toolkit==13.0.3.0
+importlib_metadata==10.2.0
+zipp==4.1.2
+lazy-importer==0.1.0
+charset-normalizer==3.5.2

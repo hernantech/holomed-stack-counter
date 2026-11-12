@@ -10,7 +10,7 @@ ENV VIRTUAL_ENV=/home/holomedx/holomed/venv_app \
 ENV PATH=${VIRTUAL_ENV}/bin:${PATH}
 RUN python3 -m venv --system-site-packages "$VIRTUAL_ENV" \
     && python -m pip install --no-cache-dir pip==25.2 setuptools==80.9.0 wheel==0.45.1
-COPY engines/trayvision/requirements /requirements
+COPY engines/trayvision/requirements/amd64-app.txt engines/trayvision/requirements/amd64-hf.txt /requirements/
 RUN python -m pip install --no-cache-dir -r /requirements/amd64-app.txt
 WORKDIR /opt/holomed/app
 COPY colsr/CoLSR/models/GroundingDINO/ops/src colsr/CoLSR/models/GroundingDINO/ops/src

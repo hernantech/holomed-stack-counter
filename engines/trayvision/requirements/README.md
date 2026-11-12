@@ -24,7 +24,6 @@ configobj==5.0.8
 contourpy==1.0.7
 cpuset==1.6
 cryptography==41.0.7
-cuda-toolkit==13.0.3.0
 cupshelpers==1.0
 dbus-python==1.3.2
 decorator==5.1.1
@@ -36,7 +35,6 @@ fasteners==0.18
 Flask==3.1.3
 fs==2.4.16
 httplib2==0.20.4
-importlib_metadata==10.2.0
 iniconfig==1.1.1
 itsdangerous==2.2.0
 Jetson.GPIO==2.1.13
@@ -47,7 +45,6 @@ language-selector==0.1
 launchpadlib==1.11.0
 lazr.restfulclient==0.14.6
 lazr.uri==1.0.6
-lazy-importer==0.1.0
 louis==3.29.0
 lxml==5.2.1
 lz4==4.0.2+dfsg
@@ -93,9 +90,11 @@ wadllib==1.3.6
 Werkzeug==3.1.9
 xdg==5
 xkit==0.0.0
-zipp==4.1.2
 ```
 
 Additional resolver changes, if any, are recorded below after the build.
 
 - ONNX Runtime GPU: `1.24.0` → `1.24.1`. The recorded Thor version has no matching x86_64 distribution for Python 3.12 in the package index (confirmed by the H100 resolver); 1.24.1 is the nearest available patch. The live TrayVision flags use PyTorch, not ORT.
+
+- Added `charset-normalizer==3.5.2`: PyPI requests 2.31.0 requires it, while the Thor uses Ubuntu’s requests package (absent from its freeze). All other discovered transitive versions match the Thor freeze and are explicitly pinned.
+- `pycocotools==2.0.7` is built from source on x86 CPython 3.12; its version is unchanged.
