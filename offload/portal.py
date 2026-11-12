@@ -8,6 +8,7 @@ import signal
 import threading
 import time
 
+from . import protocol as P
 from .edge import ALIASES, DEFAULT_FEEDS, EdgeGateway, SyntheticSource, tablet_module
 from .policy import FEED_IDS, forwarded_feeds, normalize_policy, profile_for, profile_settings
 from .uplink import UplinkRendition
@@ -589,6 +590,19 @@ class PortalController:
 
     def command(self, feed_id, op, args):
         if not isinstance(args, dict): raise ValueError('command args must be an object')
+        if op == 'action':
+            P.validate_action_args(args)
+            target = args.get('feed', feed_id)
+            if target is not None:
+                fid = ALIASES.get(target, target)
+                if fid not in self.gateways:
+                    raise ValueError('unknown feed')
+                with self.lock:
+                    descriptor = self.active_descriptors.get(fid)
+                    if descriptor is None:
+                        raise ValueError('feed is not currently forwarded/active')
+                    target = descriptor['stream_id']
+            return self.worker.request_action(target, args['id'], args.get('value'))
         if op == 'portal': return self.request_policy(args)
         if op == 'configure_source': return self.configure_source(args)
         fid = ALIASES.get(feed_id, feed_id)

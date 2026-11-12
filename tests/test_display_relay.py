@@ -146,3 +146,37 @@ class ActionRelayTests(unittest.TestCase):
                 self.assertFalse(worker.is_alive())
 
 
+class PortalActionTests(unittest.TestCase):
+    wait_policy=portal_fixtures.PortalTests.wait_policy
+
+    def setUp(self):
+        portal_fixtures.PortalTests.setUp(self)
+        self.worker.actions=[]
+        def request(feed,action,value):
+            self.worker.actions.append((feed,action,value))
+            return {'message':'ok'}
+        self.worker.request_action=request
+
+    def test_portal_routes_without_reading_the_action_id(self):
+        self.portal.command('ptz20x','action',{'id':'anything.at-all','feed':'ptz5x','value':3})
+        self.portal.command('ptz5x','action',{'id':'rule.x','feed':None})
+        self.portal.command('ptz5x','action',{'id':'y'})
+        self.assertEqual(self.worker.actions,[('ptz5x','anything.at-all',3),(None,'rule.x',None),('ptz5x','y',None)])
+        for args,why in (({'id':'x','feed':'nope'},'unknown feed'),({'id':'x','feed':'realsense'},'not currently forwarded'),
+                         ({'id':'Bad Id'},'action id'),({'id':'x','value':[1]},'value'),({'id':'x','value':True},'value')):
+            with self.assertRaisesRegex(ValueError,why):self.portal.command('ptz5x','action',args)
+        self.assertEqual(len(self.worker.actions),3)
+
+    def test_camera_side_files_name_no_model_or_action(self):
+        for name in ('portal.py','edge.py','viewer_portal.py','transport.py'):
+            text=(ROOT/'offload'/name).read_text().lower()
+            for word in ('trayvision','needle','vote.recount','case.new','tray total'):self.assertNotIn(word,text)
+
+    def test_viewer_link_and_cloud_proxy_carry_it(self):
+        P.validate_command(dict(type='command',id='c',feed_id='ptz5x',op='action',args={'id':'case.new','feed':'ptz5x'}))
+        viewer_fixtures.RouterTests.setUp(self)
+        self.controller.command=self.portal.command
+        self.assertEqual(self.link.command(self.clients[0],{'id':5,'op':'action','args':{'id':'x'}}),
+                         {'t':'reply','id':5,'ok':True,'message':'ok'})
+        cloud=CloudPortal(self.portal.command);cloud.set_connected(True)
+        self.assertEqual(cloud.command('ptz5x','action',{'id':'x'}),{'message':'ok'})
