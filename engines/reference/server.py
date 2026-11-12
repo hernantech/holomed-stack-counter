@@ -34,13 +34,15 @@ ISLANDS = [('forceps_stack', .95, (300, 300, 600, 700), 5),
            ('other', .6, (1400, 400, 1600, 600), 1)]
 
 
-def catalog(name, vote=None, scene=None, version='ref_1'):
+def catalog(name, vote=None, scene=None, version='ref_1', actions=None):
     counting = dict(per_instance=True, image=True)
     if vote is not None:
         counting['vote'] = vote
     model = dict(id=MODEL_ID, label='Reference islands (fixed 5/8/1)', task='count',
                  input=dict(accepts=ACCEPTS, color='bgr8'), output=dict(grid_wh=[1920, 1080]),
                  classes=CLASSES, counting=counting, enabled=True, reason='', qualification='test fixture; not a model')
+    if actions is not None:
+        model['actions'] = actions
     if scene is not None:
         model['scene'] = scene
     return dict(schema=SCHEMA, engine=dict(name=name, version=version, source='engines/reference'), models=[model])
@@ -86,7 +88,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         server = self.server
         if self.path == '/models':
-            return self._send(200, catalog(server.engine_name, server.vote, server.scene, server.version))
+            return self._send(200, catalog(server.engine_name, server.vote, server.scene, server.version, server.actions))
         if self.path == '/health':
             ready = server.behaviour.get('ready', True)
             return self._send(200, dict(schema=SCHEMA, ready=ready, error=None if ready else 'warming up',
@@ -97,6 +99,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         server, b = self.server, self.server.behaviour
+        if self.path == '/action' and server.actions is not None:
+            try:
+                size = int(self.headers.get('Content-Length', '-1'))
+                if not 0 <= size <= 16384:
+                    raise ValueError('action size')
+                body = json.loads(self.rfile.read(size))
+            except (ValueError, TypeError):
+                self.close_connection = True
+                return self._error(400, 'bad_request')
+            server.actions_received.append(dict(body=body, headers=dict(self.headers)))
+            return self._send(200, b.get('action_reply') or dict(schema=SCHEMA, ok=True, message='done'))
         if self.path != '/infer':
             return self._error(404, 'not_found')
         try:
@@ -143,13 +156,14 @@ class Handler(BaseHTTPRequestHandler):
             server.busy.release()
 
 
-def make_server(port=0, name='reference', behaviour=None, host='127.0.0.1', vote=None, scene=None, version='ref_1'):
+def make_server(port=0, name='reference', behaviour=None, host='127.0.0.1', vote=None, scene=None, version='ref_1', actions=None):
     server = ThreadingHTTPServer((host, port), Handler)
     server.daemon_threads = True
     server.engine_name, server.vote, server.scene, server.version = name, vote, scene, version
     server.behaviour = behaviour if behaviour is not None else {}
     server.busy = threading.Lock()
     server.frames = 0
+    server.actions, server.actions_received = actions, []
     server.received = []  # the last two accepted /infer requests: headers + raw body
     return server
 

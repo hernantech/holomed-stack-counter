@@ -1,0 +1,242 @@
+{
+  "t": "labels",
+  "feed_id": "ptz5x",
+  "stream_id": "ptz5x",
+  "session_id": "11111111-2222-4333-8444-555555555555",
+  "config_epoch": 0,
+  "seq": 3,
+  "capture_monotonic_us": 3000000,
+  "v": 1,
+  "frame": {
+    "width": 1920,
+    "height": 1080
+  },
+  "uid": 3,
+  "counter": true,
+  "mask_model": "engine_needlebox_needle_count",
+  "counter_heads": "engine_fixture",
+  "n_inst": 4,
+  "classes": {
+    "needle_box": 1,
+    "needle": 1,
+    "needle_removed": 1,
+    "check": 1
+  },
+  "t_ms": {
+    "total": 20
+  },
+  "instances": [
+    {
+      "track": 1,
+      "class_id": 0,
+      "name": "needle_box",
+      "score": 0.9,
+      "polys": [],
+      "xyxy": [
+        600,
+        300,
+        1300,
+        800
+      ],
+      "source_instance_id": "box"
+    },
+    {
+      "track": 2,
+      "class_id": 1,
+      "name": "needle",
+      "score": 0.95,
+      "polys": [],
+      "xyxy": [
+        690,
+        490,
+        710,
+        510
+      ],
+      "source_instance_id": "3"
+    },
+    {
+      "track": 3,
+      "class_id": 2,
+      "name": "needle_removed",
+      "score": 0.95,
+      "polys": [],
+      "xyxy": [
+        890,
+        490,
+        910,
+        510
+      ],
+      "source_instance_id": "7"
+    },
+    {
+      "track": 4,
+      "class_id": 3,
+      "name": "check",
+      "score": 0.95,
+      "polys": [],
+      "xyxy": [
+        1090,
+        490,
+        1110,
+        510
+      ],
+      "source_instance_id": "12"
+    }
+  ],
+  "stacks": [
+    {
+      "track": 1,
+      "shown": 34,
+      "name": "needle_box",
+      "occluded": true,
+      "held": true,
+      "skipped": false,
+      "polys": [],
+      "roi": [
+        600,
+        300,
+        1300,
+        800
+      ]
+    }
+  ],
+  "engine": {
+    "name": "needlebox",
+    "model_id": "needle_count",
+    "case_id": "fixture-case-1"
+  },
+  "alerts": [
+    {
+      "id": "fixture-case-1-removed-7",
+      "level": "alert",
+      "text": "Needle removed from cell 7"
+    },
+    {
+      "id": "fixture-case-1-check-12",
+      "level": "warn",
+      "text": "Detector and cross-check disagree on 1 cell"
+    }
+  ],
+  "display": {
+    "v": 1,
+    "headline": {
+      "label": "Needles",
+      "value": "34",
+      "state": "held",
+      "note": "Held: box not seen, last count shown"
+    },
+    "shapes": [
+      {
+        "kind": "box",
+        "pts": [
+          [
+            600,
+            300
+          ],
+          [
+            1300,
+            800
+          ]
+        ],
+        "color": "held",
+        "dash": true,
+        "label": "34",
+        "label_state": "held",
+        "layer": "box"
+      },
+      {
+        "kind": "point",
+        "pts": [
+          [
+            700,
+            500
+          ]
+        ],
+        "color": "ok",
+        "layer": "cells"
+      },
+      {
+        "kind": "point",
+        "pts": [
+          [
+            900,
+            500
+          ]
+        ],
+        "color": "alert",
+        "label": "7",
+        "layer": "flags"
+      },
+      {
+        "kind": "point",
+        "pts": [
+          [
+            1100,
+            500
+          ]
+        ],
+        "color": "check",
+        "label": "12",
+        "layer": "flags"
+      }
+    ],
+    "rows": [
+      {
+        "id": "needles",
+        "title": "Needles",
+        "value": "34",
+        "state": "held",
+        "note": "Held: box not seen, last count shown"
+      },
+      {
+        "id": "removed",
+        "title": "Removed",
+        "value": "1",
+        "state": "alert"
+      },
+      {
+        "id": "check",
+        "title": "To check",
+        "value": "1",
+        "state": "check"
+      }
+    ],
+    "banners": [
+      {
+        "id": "fixture-case-1-removed-7",
+        "level": "alert",
+        "text": "Needle removed from cell 7",
+        "notify": true
+      },
+      {
+        "id": "fixture-case-1-check-12",
+        "level": "warn",
+        "text": "Detector and cross-check disagree on 1 cell"
+      }
+    ],
+    "layers": [
+      {
+        "id": "box",
+        "title": "Box outline",
+        "on": true
+      },
+      {
+        "id": "cells",
+        "title": "Counted needles",
+        "on": true
+      },
+      {
+        "id": "flags",
+        "title": "Removed and to check",
+        "on": true
+      }
+    ],
+    "actions": [
+      {
+        "id": "case.new",
+        "label": "New box",
+        "confirm": "Start a new box and clear the previous count?"
+      }
+    ]
+  }
+}
