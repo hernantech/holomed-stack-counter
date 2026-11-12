@@ -89,3 +89,13 @@ It returns `{"schema":"holomed-engine/1","ok":true,"message":"done"}`;
 `message` is optional, at most 200 characters, and explains refusals with
 `ok:false`. This endpoint is optional (404 means unsupported). It may arrive
 while `/infer` is in flight and must answer within 2 seconds, like `/health`.
+
+### Feed-independent display source
+
+`HOLOMED_GLOBAL_DISPLAY_FILE` optionally names a worker-local JSON file containing
+a state-scope display from `docs/display.md`. It is re-read by the worker's health
+hook, published when changed and replayed after reconnect; a missing, unreadable
+or invalid file clears it (invalid content is logged). With the variable unset
+there is no global display. Both camera-side and worker-local viewers see it on
+every feed. This is an interim source until the rule layer exists: its buttons
+currently answer "no handler for this action".

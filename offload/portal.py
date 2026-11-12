@@ -303,12 +303,21 @@ class PortalController:
         self.policy = normalize_policy({})
         self.pending, self.error, self.applied_once = True, None, False
         self.active_descriptors = {}
+        self._global_display = None
         self.gateways = {f: PortalFeed(self, f, self.config.get(f, {'configured': False, 'label': f})) for f in FEED_IDS}
         self.feeds = {f: FeedView(g) for f, g in self.gateways.items()}
         self.thread = threading.Thread(target=self._run, daemon=True, name='portal-orchestrator')
         self.request_started = time.monotonic()
         self.last_telemetry = 0
         self.preparing_target = None
+
+    def on_display(self, display):
+        with self.lock:
+            self._global_display = copy.deepcopy(display)
+
+    def global_display(self):
+        with self.lock:
+            return copy.deepcopy(self._global_display)
 
     def start(self):
         self.thread.start(); self.wake.set(); return self
@@ -688,7 +697,7 @@ def main(argv=None):
     viewer = MultiViewerLink(controller.feeds, controller, host=args.viewer_host, port=args.viewer_port,
                               folder=str(Path(args.folder) / 'viewers'), max_clients=args.max_viewers)
     worker = WorkerServer(args.worker_host, args.worker_port, viewer.trust.context(),
-        load_token(args.worker_token_file), controller.on_result, controller.on_state, on_command=controller.command)
+        load_token(args.worker_token_file), controller.on_result, controller.on_state, on_command=controller.command, on_display=controller.on_display)
     controller.worker, controller.viewer = worker, viewer
     stopped = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM): signal.signal(sig, lambda *_: stopped.set())

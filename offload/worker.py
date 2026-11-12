@@ -336,6 +336,24 @@ class MultiWorkerRuntime:
         self.thread.join(timeout=1.)
 
 
+class GlobalPublisher:
+    def __init__(self, source, emit):
+        self.source, self.emit = source, emit
+        self.connected(())
+
+    def connected(self, caps):
+        self.supported = 'display' in caps
+        self.last = object()
+
+    def tick(self):
+        import copy
+        display = self.source()
+        if self.supported and display != self.last:
+            self.emit(dict(type='display', display=copy.deepcopy(display)))
+            self.last = copy.deepcopy(display)
+        return display
+
+
 class ActionHandler:
     """A bounded set of actions that never blocks the link reader."""
     def __init__(self, act, emit, limit=4):
@@ -514,7 +532,10 @@ def run(args, engine=None, stop=None, engine_factory=None):
         with portal.dispatch_lock:
             if portal.on_message(message):outbox.emit(message)
     runtime = MultiWorkerRuntime(factory, emit)
+    from .display import GlobalDisplay
+    publisher = GlobalPublisher(GlobalDisplay(os.environ.get('HOLOMED_GLOBAL_DISPLAY_FILE')).get, outbox.emit)
     def health():
+        portal.set_global_display(publisher.tick())
         portal.tick()
         return portal.health(runtime.health(outbox.connected))
     outbox.health=health
@@ -542,6 +563,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
                 action_handler = ActionHandler(runtime.action,
                     lambda reply, ended=session_stop: outbox.emit(reply) if not ended.is_set() else None)
                 outbox.connected = True;portal.set_connected(True)
+                publisher.connected(welcome.get('caps', []))
                 write_status(True,health())
                 writer = threading.Thread(target=outbox.write, args=(sock, session_stop), daemon=True, name='cloud-writer'); writer.start()
                 def cancel_socket(watched_sock=sock, watched_stop=session_stop):
@@ -610,6 +632,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
                 print(f'worker link read failed: {type(exc).__name__}', flush=True)
             finally:
                 outbox.connected = False
+                publisher.connected(())
                 runtime.set_streams({});outbox.invalidate();portal.set_connected(False)
                 session_stop.set()
                 with outbox.cv: outbox.cv.notify_all()

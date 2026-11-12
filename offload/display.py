@@ -1,6 +1,8 @@
 """Worker-owned display lists. The shared wire contract lives in docs/display.md."""
 import functools
 import hashlib
+import json
+from pathlib import Path
 import logging
 import math
 
@@ -179,3 +181,28 @@ def attach(record, row=None, log=None):
             LOGGED.add(line)
             (log or logging.getLogger(__name__).warning)(line)
     return record
+
+
+class GlobalDisplay:
+    """Optional worker-local source until the rule layer supplies global displays."""
+    def __init__(self, path=None):
+        self.path = Path(path) if path else None
+        self.last_error = None
+
+    def get(self):
+        if self.path is None:
+            return None
+        try:
+            display = json.loads(self.path.read_text())
+            P.validate_display(display, scope='state')
+        except FileNotFoundError:
+            self.last_error = None
+            return None
+        except (OSError, ValueError, RecursionError) as exc:
+            reason = str(exc)
+            if reason != self.last_error:
+                logging.getLogger(__name__).warning('global display dropped: %s', reason)
+                self.last_error = reason
+            return None
+        self.last_error = None
+        return display

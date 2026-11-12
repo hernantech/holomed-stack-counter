@@ -179,10 +179,19 @@ class CloudPortal:
         self.streams={}
         self.policy={}
         self.full_state={}
+        self._global_display=None
         self.connected=False
         self.link=None
         self.command_proxy=command_proxy
         self.on_reset=lambda feed:None
+
+    def set_global_display(self, display):
+        with self.lock:
+            self._global_display = copy.deepcopy(display)
+
+    def global_display(self):
+        with self.lock:
+            return copy.deepcopy(self._global_display)
 
     def portal_state(self):
         with self.lock:

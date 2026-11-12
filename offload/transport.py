@@ -97,7 +97,7 @@ class _Connection:
 
 
 class WorkerServer:
-    def __init__(self, host, port, ssl_context, token, on_result, on_state=None, log=None, on_command=None):
+    def __init__(self, host, port, ssl_context, token, on_result, on_state=None, log=None, on_command=None, on_display=None):
         self.host, self.port, self.context = host, port, ssl_context
         self.token = P.validate_token(token)
         self.on_result, self.on_state, self.log = on_result, on_state or (lambda s: None), log or (lambda s: None)
@@ -108,6 +108,7 @@ class WorkerServer:
         self.threads, self.pending = [], set()
         self.listener = None
         self.on_command = on_command
+        self.on_display = on_display or (lambda display: None)
         self.streams, self.policy, self.portal_state = {}, {}, None
         self.gops, self.gop_sizes, self.last_seqs = {}, {}, {}
         self.multiplex = False
@@ -315,6 +316,17 @@ class WorkerServer:
                     state = P.validate_state(message.get('state'))
                     with self.lock: current = self.conn is conn and not conn.closed
                     if current: self.on_state(state)
+                elif typ == 'display':
+                    display = message.get('display')
+                    try:
+                        if display is not None:
+                            P.validate_display(display, scope='state')
+                    except ValueError as exc:
+                        self.log(f'display dropped: {exc}')
+                        display = None
+                    with self.lock:
+                        if self.conn is conn and not conn.closed:
+                            self.on_display(display)
                 elif typ == 'action_reply':
                     P.validate_action_reply(message)
                     with self.lock:
@@ -344,6 +356,7 @@ class WorkerServer:
                 lost = conn is not None and self.conn is conn
                 if lost:
                     self.conn = None
+                    self.on_display(None)
                     for waiter in self.actions.values():
                         if waiter['conn'] is conn:
                             waiter['reply'] = dict(ok=False, error='worker disconnected')

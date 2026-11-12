@@ -180,3 +180,74 @@ class PortalActionTests(unittest.TestCase):
                          {'t':'reply','id':5,'ok':True,'message':'ok'})
         cloud=CloudPortal(self.portal.command);cloud.set_connected(True)
         self.assertEqual(cloud.command('ptz5x','action',{'id':'x'}),{'message':'ok'})
+
+GLOBAL=json.loads((FIX/'global.state.json').read_text())['display']
+
+
+class GlobalDisplayTests(unittest.TestCase):
+    wait_policy=portal_fixtures.PortalTests.wait_policy
+    connect=ActionRelayTests.connect
+
+    def setUp(self):
+        from offload.display import GlobalDisplay
+        from offload.worker import GlobalPublisher
+        self.Source, self.Publisher = GlobalDisplay, GlobalPublisher
+        portal_fixtures.PortalTests.setUp(self)
+        viewer_fixtures.RouterTests.setUp(self)
+        self.link.controller=self.portal
+        self.link.command(self.clients[1],{'op':'source','args':{'kind':'ptz20x'}})
+        self.server=WorkerServer('127.0.0.1',0,Context(),'a'*64,lambda _:None,on_display=self.portal.on_display).start()
+        self.server.set_stream(stream())
+        self.addCleanup(self.server.stop)
+
+    def test_worker_display_reaches_viewers_on_every_feed(self):
+        sock=self.connect()
+        P.send_message(sock,dict(type='display',display=GLOBAL))
+        until(self,lambda:self.portal.global_display()==GLOBAL)
+        self.assertEqual([self.link._state(c)['display'] for c in self.clients],[GLOBAL,GLOBAL])
+
+    def test_invalid_display_is_dropped_and_the_link_stays_up(self):
+        sock=self.connect()
+        P.send_message(sock,dict(type='display',display=dict(GLOBAL,shapes=[])))
+        P.send_message(sock,dict(type='ping'))
+        self.assertEqual(P.recv_message(sock)[1]['type'],'pong')
+        self.assertIsNone(self.portal.global_display())
+        self.assertNotIn('display',self.link._state(self.clients[0]))
+
+    def test_disconnect_clears_it(self):
+        sock=self.connect()
+        P.send_message(sock,dict(type='display',display=GLOBAL))
+        until(self,lambda:self.portal.global_display()==GLOBAL)
+        sock.close()
+        until(self,lambda:self.portal.global_display() is None)
+        self.assertNotIn('display',self.link._state(self.clients[0]))
+
+    def test_old_camera_side_is_never_sent_the_message(self):
+        sent=[];publisher=self.Publisher(lambda:GLOBAL,sent.append)
+        publisher.connected(());publisher.tick();self.assertEqual(sent,[])
+        publisher.connected(('display',));publisher.tick();publisher.tick()
+        self.assertEqual(sent,[dict(type='display',display=GLOBAL)])
+        publisher.connected(('display',));publisher.tick();self.assertEqual(len(sent),2)
+        publisher.source=lambda:None
+        publisher.tick();self.assertEqual(sent[-1],dict(type='display',display=None))
+
+    def test_file_source(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as directory:
+            path=Path(directory)/'global.json'
+            source=self.Source(path);self.assertIsNone(source.get())
+            path.write_text(json.dumps(GLOBAL));self.assertEqual(source.get(),GLOBAL)
+            path.write_text(json.dumps(dict(GLOBAL,rows=[])));self.assertIsNone(source.get())
+            path.write_text('{');self.assertIsNone(source.get())
+            self.assertIsNone(self.Source(None).get())
+
+    def test_cloud_viewers_get_it_too(self):
+        portal=CloudPortal(lambda *a:{})
+        portal.set_global_display(GLOBAL)
+        self.assertEqual(portal.global_display(),GLOBAL)
+        self.link.controller=portal
+        self.assertEqual(self.link._state(self.clients[0])['display'],GLOBAL)
+
+    def test_state_without_a_global_display_is_unchanged(self):
+        self.assertNotIn('display',self.link._state(self.clients[0]))
+        self.link.controller=viewer_fixtures.Controller()
+        self.assertNotIn('display',self.link._state(self.clients[0]))
