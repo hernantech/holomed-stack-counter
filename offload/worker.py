@@ -336,6 +336,35 @@ class MultiWorkerRuntime:
         self.thread.join(timeout=1.)
 
 
+class ActionHandler:
+    """A bounded set of actions that never blocks the link reader."""
+    def __init__(self, act, emit, limit=4):
+        self.act, self.emit = act, emit
+        self.slots = threading.BoundedSemaphore(limit)
+
+    def handle(self, message):
+        P.validate_action(message)
+        if not self.slots.acquire(blocking=False):
+            self.emit(dict(type='action_reply', id=message['id'], ok=False, error='the worker is busy'))
+            return
+
+        def work():
+            try:
+                try:
+                    result = self.act(message['feed_id'], message['action'], message.get('value'))
+                    reply = dict(type='action_reply', id=message['id'], ok=True)
+                    if 'message' in result:
+                        reply['message'] = result['message']
+                    P.validate_action_reply(reply)
+                except Exception as exc:
+                    reply = dict(type='action_reply', id=message['id'], ok=False,
+                                 error=(str(exc) or type(exc).__name__)[:200])
+                self.emit(reply)
+            finally:
+                self.slots.release()
+        threading.Thread(target=work, daemon=True, name='worker-action').start()
+
+
 class _Outbox:
     def __init__(self):
         self.cv = threading.Condition()
@@ -364,7 +393,7 @@ class _Outbox:
         with self.cv:
             if not self.connected or not self._current(message): return
             value=message.get('state') or message.get('result') or {}
-            key=(message['type'],value.get('stream_id'))
+            key=(message['type'],message['id'] if message['type']=='action_reply' else value.get('stream_id'))
             self.items[key] = message
             if message['type'] == 'state': self.latest_state = message['state']
             self.cv.notify_all()
@@ -506,10 +535,12 @@ def run(args, engine=None, stop=None, engine_factory=None):
             try:
                 write_status(False,health())
                 sock = pinned_connect(host, port, fingerprint)
-                P.send_message(sock, dict(type='hello', v=1, token=token, worker_id=args.worker_id, result_ack=True))
+                P.send_message(sock, dict(type='hello', v=1, token=token, worker_id=args.worker_id, result_ack=True, caps=['display']))
                 kind, welcome = P.recv_message(sock)
                 if kind != 'json' or welcome.get('type') != 'welcome' or welcome.get('v') != 1:
                     raise ValueError('edge rejected worker authentication')
+                action_handler = ActionHandler(runtime.action,
+                    lambda reply, ended=session_stop: outbox.emit(reply) if not ended.is_set() else None)
                 outbox.connected = True;portal.set_connected(True)
                 write_status(True,health())
                 writer = threading.Thread(target=outbox.write, args=(sock, session_stop), daemon=True, name='cloud-writer'); writer.start()
@@ -544,6 +575,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
                         elif typ=='portal':portal.set_portal_state(payload.get('state'))
                         elif typ=='result_ack':portal.on_result_ack(payload)
                         elif typ=='reply':outbox.reply(payload)
+                        elif typ=='action' and 'display' in welcome.get('caps', []):action_handler.handle(payload)
                         elif typ == 'ping': outbox.emit(dict(type='pong'))
                         elif typ != 'pong': raise ValueError('unexpected edge message')
                     else:

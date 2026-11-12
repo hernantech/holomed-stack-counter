@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 from offload import protocol as P
 from offload.transport import WorkerServer
-from offload.worker import _Outbox, run
+from offload.worker import ActionHandler, _Outbox, run
 from offload.inference import InferenceEngine
 from offload.cloud_portal import CloudPortal
 from offload.viewer_portal import MultiViewerLink
@@ -102,4 +102,47 @@ class ActionRelayTests(unittest.TestCase):
         sock=self.connect(); pending=self.ask('ptz5x','x'); P.recv_message(sock)
         sock.close()
         with self.assertRaisesRegex(ValueError,'disconnected'):pending.result(1)
+
+    def test_worker_runs_actions_off_the_reader_thread(self):
+        gate,sent=threading.Event(),[]
+        self.addCleanup(gate.set)
+        handler=ActionHandler(lambda feed,action,value:gate.wait(2) and {'message':'ok'},sent.append)
+        started=time.monotonic()
+        for n in range(5):handler.handle(dict(type='action',id=f'a{n}',feed_id='cam102',action='x'))
+        self.assertLess(time.monotonic()-started,.2)
+        self.assertEqual(sent,[dict(type='action_reply',id='a4',ok=False,error='the worker is busy')])
+        gate.set();until(self,lambda:len(sent)==5)
+        self.assertEqual({m['id'] for m in sent if m['ok']},{'a0','a1','a2','a3'})
+
+    def test_outbox_keeps_two_replies(self):
+        outbox=_Outbox();outbox.connected=True
+        for n in (1,2):outbox.emit(dict(type='action_reply',id=f'a{n}',ok=True))
+        self.assertEqual(len(outbox.items),2)
+
+    @unittest.skipUnless(shutil.which('openssl'),'requires openssl')
+    def test_real_link_round_trip(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as folder:
+            cert,key=folder+'/cert.pem',folder+'/key.pem'
+            subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,'-out',cert,
+                            '-days','1','-subj','/CN=localhost'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
+            context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(cert,key)
+            pin=hashlib.sha256(ssl.PEM_cert_to_DER_cert(Path(cert).read_text())).hexdigest()
+            token=folder+'/token';Path(token).write_text('a'*64);os.chmod(token,0o600)
+            states=[]
+            server=WorkerServer('127.0.0.1',0,context,'a'*64,lambda _:None,states.append).start()
+            server.set_stream(stream())
+            args=argparse.Namespace(edge=f'127.0.0.1:{server.port}',fingerprint=pin,token_file=token,
+                                    worker_id='test',synthetic=True,threads=1,duration=None)
+            class Engine(InferenceEngine):
+                def action(self,*args):return {'message':'ok'}
+            stop=threading.Event()
+            worker=threading.Thread(target=run,args=(args,),kwargs=dict(stop=stop,engine_factory=lambda f:Engine(synthetic=True)),daemon=True)
+            worker.start()
+            try:
+                until(self,lambda:any(s.get('ready') for s in states))
+                self.assertEqual(server.request_action('cam102','case.new'),{'message':'ok'})
+            finally:
+                stop.set();worker.join(3);server.stop()
+                self.assertFalse(worker.is_alive())
+
 
