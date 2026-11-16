@@ -46,7 +46,7 @@ def main(paths):
         if name == 'blank':
             assert record['count'] == dict(value=None, kind='unknown', source='engine') and not record['instances'], record['count']
         report['results'].append(dict(frame=name, size=[frame.shape[1], frame.shape[0]], count=record['count'], headline=shown['headline'],
-                                      grid_seen=needle['grid_seen'], cells_not_visible=needle['cells_not_visible'],
+                                      grid_seen=needle['grid_seen'], cells_not_detected=needle['cells_not_detected'],
                                       numbering_ok=needle['numbering_ok'], n_inst=record['n_inst'], ms=round(record['t_ms']['total'], 1)))
     report['ok'] = True
     print(json.dumps(report, indent=1, ensure_ascii=False))

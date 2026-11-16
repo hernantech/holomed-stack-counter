@@ -71,7 +71,8 @@ another model is picked.
 |---|---|---|
 | Menu id, label | `engine_needlebox_needle_count`, "Needle box count (needlebox v1.4)" | `engine_needlebox_needle_count_v135`, "Needlebox v1.35 · visible count" |
 | The count | The permanent record of a case: a cell once confirmed stays counted, the count never goes down | The occupied cells visible in this frame; each one counts 1 |
-| A cell hidden by a hand | Still counted (remembered) | Not counted; `metadata.needlebox.cells_not_visible` says how many cells were not seen |
+| A needle covered by a hand | Still counted (remembered) | Not counted. The detector's class 0 (`empty` in `metadata.needlebox.cells`) means "no visible needle": an empty cell and a covered cell both get it, and the answer does not tell them apart |
+| Lattice slots with no detection | Not reported | State `not_visible` in `metadata.needlebox.cells`, counted in `metadata.needlebox.cells_not_detected`. This is not a measure of occlusion: a covered cell is normally read as class 0 and does not add to it |
 | Box not found | The last count for 10 s (`count.kind: carried`, instance `count.held: true`), then null | `count.value: null`, `count.kind: unknown`, no instances. `metadata.needlebox.raw_count` (0) is a diagnostic, not a count |
 | `count.kind` | `fresh`, `carried`, `none` | `visible`, `unknown` |
 | An empty box that is found | 0 | 0 (`visible`) |
@@ -80,7 +81,7 @@ another model is picked.
 | `alerts` | Removed needle (`alert`), detector and cross-check disagree (`warn`) | None |
 | State kept between frames | Per case (`X-Case-ID`) or stream; "New box" starts a new record | None. `X-Case-ID` is ignored and no action is offered |
 | Kernel cross-check | Background, every Nth look | None |
-| Cell instance ids | Printed cell numbers once the kernel anchored them | Lattice positions 1..40; they are the printed numbers only when `metadata.needlebox.numbering_ok` is true. The display draws cells without numbers |
+| Cell instance ids | Printed cell numbers once the kernel anchored them | Lattice slots 1..40 of the fitted grid, not the printed cell numbers: the half-turn of the grid is not resolved. `metadata.needlebox.numbering_ok` only says the fit spans 4 columns and 10 rows. The display draws cells without numbers |
 | Looks | At most two per second; other calls get the last answer again | Every call is its own look |
 | 4K input | Resized to 1080p (Lanczos) by the engine | Read natively |
 
@@ -88,7 +89,7 @@ How a client or a harness can tell: the menu row's id, `engine_version` (`v1.35`
 (`framewise_visible`) and `artifacts.count_memory` (`none`), and its `qualification.reason`, which the model picker
 shows; in a record, `mask_model`, `engine.version`, `engine.model_id`, `count.kind` and
 `engine.metadata.needlebox.count_mode`. On screens the worker's display (`offload/display.py`) reads "Visible needles",
-notes hidden cells and a box that is not found, offers no "New box", and carries the model notice
+notes lattice slots with no detection and a box that is not found, offers no "New box", and carries the model notice
 `needlebox-v135-visible-count` (`docs/display.md`, "Model notices"). A harness that needs a count that survives a hand
 over the box has to keep it itself; this engine will not.
 

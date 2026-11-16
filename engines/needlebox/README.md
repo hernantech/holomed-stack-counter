@@ -4,10 +4,15 @@ The v1.35 needle counter box detector behind `server.py` (`holomed-engine/1` on 
 `POST /infer` raw BGR). Engine name `needlebox`, model `needle_count_v135`, menu id
 `engine_needlebox_needle_count_v135`, label "Needlebox v1.35 · visible count", port 8785.
 
-**What the count means.** The occupied cells visible in the frame it was sent. A cell hidden by a hand is not counted,
-a box that is not found gives no count (null, never zero), and nothing is remembered between frames: no case record, no
-carried count, no removal alerts, no "New box". This differs from the older `needle_count` model; the comparison is in
-`docs/engines.md`, "Needle models". Screens show the model notice `needlebox-v135-visible-count` (`docs/display.md`).
+**What the count means.** The cells in which a needle is visible in the frame it was sent. A needle covered by a hand
+is not counted: the detector's class 0 means "no visible needle", so a covered cell reads like an empty one and the
+answer does not tell them apart. A box that is not found gives no count (null, never zero), and nothing is remembered
+between frames: no case record, no carried count, no removal alerts, no "New box". Cell ids are lattice slots, not
+the printed cell numbers (the half-turn of the grid is not resolved), and `cells_not_detected` in the metadata counts
+slots with no detection, which is not a measure of what a hand covers.
+
+This differs from the older `needle_count` model; the comparison is in `docs/engines.md`, "Needle models". Screens
+show the model notice `needlebox-v135-visible-count` (`docs/display.md`).
 
 **Files.** `vendor/` holds the four inference files from `needlebox_model`, with their hashes in `vendor/SOURCE.json`.
 `model.json` pins the release archive and every product file. The weights are not in git or in the image.

@@ -13,19 +13,20 @@ from offload import display, protocol
 from offload.engines import EngineRegistry, validate_catalog
 
 
-def output(n=2, fit=True, hidden=0):
-    """n needle cells, then empty ones; the last `hidden` cells are not visible (no detection, as under a hand)."""
+def output(n=2, fit=True, undetected=0):
+    """n needle cells, then class 0 ("empty": no visible needle) ones; the last `undetected` lattice slots got no
+    detection (the postprocessor calls that state not_visible)."""
     if not fit:                 # no lattice: the postprocessor assigns no cell and its raw count is 0
-        n, hidden = 0, 40
+        n, undetected = 0, 40
     cells = []
     for i in range(40):
         x, y = 300 + (i // 10) * 70, 100 + (i % 10) * 70
-        if i >= 40 - hidden:
+        if i >= 40 - undetected:
             cells.append(dict(number=i + 1, state='not_visible', conf=None, box=None))
             continue
         cells.append(dict(number=i + 1, state='needle' if i < n else 'empty', conf=.9,
                           box=[[x, y], [x + 50, y], [x + 50, y + 50], [x, y + 50]]))
-    return dict(count=n, cells=cells, fit={'inliers': 40 - hidden} if fit else None,
+    return dict(count=n, cells=cells, fit={'inliers': 40 - undetected} if fit else None,
                 numbering_ok=fit, seen=fit, src='zoom', ms=5.)
 
 
@@ -174,7 +175,7 @@ def test_every_record_carries_the_same_notice_so_clients_notify_once(running):
     # Frames, a no-box frame, a new edge session and a reconfiguration: the banner and its id never change,
     # so a tablet (one notification per feed and banner id) tells the user once and not per frame.
     metas = [meta(0), meta(1), meta(2), meta(0, session='99999999-2222-4333-8444-555555555555'), meta(1, epoch=7)]
-    records = served(url, detector, [output(2), output(fit=False), output(0), output(5), output(5, hidden=3)], metas)
+    records = served(url, detector, [output(2), output(fit=False), output(0), output(5), output(5, undetected=3)], metas)
     for record in records:
         assert record['display']['banners'] == [NOTICE]
         assert record['engine']['version'] == 'v1.35' and record['engine']['model_id'] == 'needle_count_v135'
@@ -183,19 +184,42 @@ def test_every_record_carries_the_same_notice_so_clients_notify_once(running):
         assert 'alerts' not in record                       # no removal alerts or cross-check flags from this model
 
 
-def test_hidden_cells_are_not_counted_and_the_display_says_so(running):
+def test_a_covered_cell_read_as_class_0_is_not_counted_and_cannot_be_told_from_an_empty_one(running):
     detector, _, url = running
-    full, covered = served(url, detector, [output(6), output(4, hidden=12)])
+    # v1.35's class 0 means "no visible needle": an empty cell and a cell under a hand both get it. Two of six
+    # needle cells are covered and come back as class 0: the count drops to 4, and nothing in the answer or on
+    # the screen claims to know that cells were hidden.
+    full, covered = served(url, detector, [output(6), output(4)])
     assert full['count'] == dict(value=6, kind='visible', source='engine')
-    assert 'note' not in full['display']['headline']
-    assert full['engine']['metadata']['needlebox']['cells_not_visible'] == 0
-    # A hand over twelve cells: the count is what can be seen now, never the earlier 6.
-    assert covered['count']['value'] == 4 and covered['stacks'][0]['shown'] == 4
-    assert covered['engine']['metadata']['needlebox']['cells_not_visible'] == 12
-    headline = covered['display']['headline']
-    assert (headline['label'], headline['value'], headline['state']) == ('Visible needles', '4', 'ok')
-    assert headline['note'] == covered['display']['rows'][0]['note'] == '12 of 40 cells hidden, not counted'
+    assert covered['count']['value'] == 4 and covered['stacks'][0]['shown'] == 4          # never the earlier 6
+    for record in (full, covered):
+        assert record['engine']['metadata']['needlebox']['cells_not_detected'] == 0
+        assert 'note' not in record['display']['headline'] and 'note' not in record['display']['rows'][0]
+        assert 'hidden' not in json.dumps(record['display']['headline']).lower()
     assert not covered['stacks'][0].get('held') and not covered['stacks'][0].get('provisional')
+
+
+def test_lattice_slots_without_a_detection_are_reported_as_not_detected(running):
+    detector, _, url = running
+    # Twelve slots of the fitted lattice got no detection at all. That is all the number says: it is not a
+    # measurement of what a hand covers.
+    record, = served(url, detector, [output(4, undetected=12)])
+    needlebox = record['engine']['metadata']['needlebox']
+    assert needlebox['cells_not_detected'] == 12 and 'cells_not_visible' not in needlebox
+    assert sum(c['state'] == 'not_visible' for c in needlebox['cells']) == 12             # the postprocessor's own state name
+    headline = record['display']['headline']
+    assert (headline['label'], headline['value'], headline['state']) == ('Visible needles', '4', 'ok')
+    assert headline['note'] == record['display']['rows'][0]['note'] == '12 of 40 cells not detected'
+
+
+def test_cell_ids_are_lattice_slots_and_the_screen_shows_no_cell_numbers(running):
+    detector, _, url = running
+    # numbering_ok only says the fit spans the grid; the half-turn is unresolved, so ids are not printed numbers.
+    record, = served(url, detector, [output(3)])
+    assert record['engine']['metadata']['needlebox']['numbering_ok'] is True
+    assert sorted(i['source_instance_id'] for i in record['instances'] if i['name'] == 'needle') == [1, 2, 3]
+    points = [s for s in record['display']['shapes'] if s['kind'] == 'point']
+    assert len(points) == 3 and not any('label' in s for s in points)
 
 
 def test_no_box_is_unknown_never_zero_and_nothing_is_carried(running):

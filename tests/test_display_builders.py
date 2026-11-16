@@ -84,11 +84,11 @@ class NeedleTests(unittest.TestCase):
         self.assertEqual(ids[0], ids[1]); self.assertNotEqual(ids[0], ids[2])
 
 
-def visible_record(hidden=0, **kw):
+def visible_record(undetected=0, **kw):
     """A v1.35 record: the same shape as needle_record, served by model needle_count_v135."""
     record = needle_record(**kw)
     record['engine'].update(model_id='needle_count_v135', version='v1.35',
-                            metadata=dict(needlebox=dict(count_mode='framewise_visible', cells_not_visible=hidden)))
+                            metadata=dict(needlebox=dict(count_mode='framewise_visible', cells_not_detected=undetected)))
     return record
 
 class VisibleNeedleTests(unittest.TestCase):
@@ -108,15 +108,16 @@ class VisibleNeedleTests(unittest.TestCase):
         banners = P.validate_display(D.build(visible_record(alerts=alerts)))['banners']
         self.assertEqual(banners[0], self.NOTICE)
         self.assertEqual([b['text'] for b in banners[1:]], ['alert 0', 'alert 1', 'alert 2'])
-    def test_hidden_cells_and_a_lost_box_are_noted(self):
-        self.assertEqual(D.build(visible_record(shown=4, hidden=12))['headline']['note'], '12 of 40 cells hidden, not counted')
+    def test_undetected_lattice_slots_and_a_lost_box_are_noted(self):
+        self.assertEqual(D.build(visible_record(shown=4, undetected=12))['headline']['note'], '12 of 40 cells not detected')
+        self.assertNotIn('hidden', json.dumps(D.build(visible_record(shown=4, undetected=12))['headline']))   # no occlusion claim
         lost = visible_record()
         lost.update(stacks=[], instances=[])
         d = P.validate_display(D.build(lost))
         self.assertEqual(d['headline'], dict(label='Visible needles', value='–', state='unknown', note='Box not found in this frame'))
         self.assertEqual(d['rows'][0]['note'], 'Box not found in this frame')
     def test_odd_or_missing_engine_metadata_never_costs_the_notice(self):
-        for metadata in ({}, dict(needlebox=None), dict(needlebox='x'), dict(needlebox=dict(cells_not_visible='3'))):
+        for metadata in ({}, dict(needlebox=None), dict(needlebox='x'), dict(needlebox=dict(cells_not_detected='3')), dict(needlebox=dict(cells_not_visible=3))):
             record = visible_record(shown=5); record['engine']['metadata'] = metadata
             d = P.validate_display(D.build(record))
             self.assertEqual((d['banners'], d['headline']), ([self.NOTICE], dict(label='Visible needles', value='5', state='ok')))

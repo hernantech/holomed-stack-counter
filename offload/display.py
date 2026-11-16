@@ -175,12 +175,14 @@ def needle_visible_display(record, row=None):
     out = needle_display(record, row)
     out.pop('actions', None)
     needlebox = record['engine'].get('metadata', {}).get('needlebox')
-    hidden = needlebox.get('cells_not_visible') if isinstance(needlebox, dict) else None
+    undetected = needlebox.get('cells_not_detected') if isinstance(needlebox, dict) else None
     note = None
     if out['headline']['state'] == 'unknown':
         note = 'Box not found in this frame'           # an unknown, never a zero
-    elif type(hidden) is int and hidden > 0:
-        note = f'{hidden} of 40 cells hidden, not counted'
+    elif type(undetected) is int and undetected > 0:
+        # Lattice slots the detector returned nothing for. It does not say why, and a covered cell usually is not
+        # one of them (it reads as class 0), so this is never worded as "hidden".
+        note = f'{undetected} of 40 cells not detected'
     for entry, key in ((out['headline'], 'label'), (out['rows'][0], 'title')):
         entry[key] = 'Visible needles'
         entry.pop('note', None)

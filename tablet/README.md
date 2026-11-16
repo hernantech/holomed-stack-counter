@@ -216,7 +216,7 @@ only for `--after`, not for video; bad input or failure to save exits nonzero. F
 | `tv_final.labels.json` | Values 4, 8, 9, –; third row Check with reads in Details, fourth unreadable; unknown total; four pills. |
 | `tv_provisional.labels.json` | Total 12, settling; Read 1 of 3; two settling rows. |
 | `needle.labels.json` | Held 34, dashed box, cell dots and labels, two alert/warning banners, three layer switches, New box confirmation. |
-| `needle_v135.labels.json` | Visible needles 2 with the note about 6 hidden cells, solid box outline labelled 2, two cell dots, one teal notice banner (and one notification for it), two layer switches, no action button. |
+| `needle_v135.labels.json` | Visible needles 2 with the note "6 of 40 cells not detected", solid box outline labelled 2, two cell dots, one teal notice banner (and one notification for it), two layer switches, no action button. |
 | `legacy.labels.json` | Existing stack estimate 8, legacy layer controls, no display headline/banners/actions. |
 | `global.state.json` | Global expected-count headline, alert, number/text/disabled-choice actions, above feed content. |
 | `workers.state.json` | System Worker selector with active Thor box and idle H100; no global display. |

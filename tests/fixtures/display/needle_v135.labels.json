@@ -190,7 +190,7 @@
         "grid_seen": true,
         "raw_count": 2,
         "numbering_ok": true,
-        "cells_not_visible": 6
+        "cells_not_detected": 6
       }
     }
   },
@@ -200,7 +200,7 @@
       "label": "Visible needles",
       "value": "2",
       "state": "ok",
-      "note": "6 of 40 cells hidden, not counted"
+      "note": "6 of 40 cells not detected"
     },
     "rows": [
       {
@@ -208,7 +208,7 @@
         "title": "Visible needles",
         "value": "2",
         "state": "ok",
-        "note": "6 of 40 cells hidden, not counted"
+        "note": "6 of 40 cells not detected"
       }
     ],
     "shapes": [

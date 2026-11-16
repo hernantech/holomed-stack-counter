@@ -104,7 +104,7 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual((v['mask_model'], v['engine']['model_id'], v['engine']['version'], v['count']['kind']),
                          ('engine_needlebox_needle_count_v135', 'needle_count_v135', 'v1.35', 'visible'))
         d = v['display']
-        self.assertEqual(d['headline'], dict(label='Visible needles', value='2', state='ok', note='6 of 40 cells hidden, not counted'))
+        self.assertEqual(d['headline'], dict(label='Visible needles', value='2', state='ok', note='6 of 40 cells not detected'))
         self.assertEqual([(b['id'], b['level'], b['notify']) for b in d['banners']], [('needlebox-v135-visible-count', 'info', True)])
         self.assertNotIn('actions', d)
         self.assertFalse(v['stacks'][0]['held'] or v['stacks'][0]['occluded'] or v['stacks'][0]['provisional'])

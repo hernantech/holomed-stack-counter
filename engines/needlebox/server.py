@@ -94,7 +94,9 @@ def response(out, identity, w, h, elapsed):
                 metadata=dict(coordinate_space='input_pixels', input_wh=[w, h],
                               needlebox=dict(count_mode='framewise_visible', grid_seen=seen,
                                              raw_count=int(out['count']), numbering_ok=bool(out.get('numbering_ok')),
-                                             cells_not_visible=sum(c.get('state') == 'not_visible' for c in cells),
+                                             # Lattice slots with no detection. Not an occlusion measure: a covered
+                                             # cell is normally read as class 0, like an empty one.
+                                             cells_not_detected=sum(c.get('state') == 'not_visible' for c in cells),
                                              crop_source=out.get('src'), fit=out.get('fit'), cells=cells)),
                 instances=instances, count=dict(value=count, kind='visible' if seen else 'unknown'),
                 timings_ms=dict(engine_wall=elapsed), engine=dict(name='needlebox', version=VERSION))
