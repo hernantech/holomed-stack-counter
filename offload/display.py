@@ -163,12 +163,23 @@ def needle_display(record, row=None):
     return out
 
 
+def needle_visible_display(record, row=None):
+    """v1.35 reads visible cells independently; there is no permanent case record to reset."""
+    out = needle_display(record, row)
+    out['headline']['label'] = 'Visible needles'
+    out['rows'][0]['title'] = 'Visible needles'
+    out.pop('actions', None)
+    return out
+
+
 BUILDERS = {'trayvision': functools.partial(engine_display, total_label='Tray total'), 'needlebox': needle_display}
 
 
 def build(record, row=None):
     if not record.get('engine') or not record.get('counter'):
         return None
+    if record['engine'].get('name') == 'needlebox' and record['engine'].get('model_id') == 'needle_count_v135':
+        return needle_visible_display(record, row=row)
     return BUILDERS.get(record['engine']['name'], engine_display)(record, row=row)
 
 
