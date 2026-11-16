@@ -1,0 +1,6 @@
+# Torch/torchvision are installed separately for the target GPU architecture.
+# Numerics pinned to the environment used for the v1.35 deployment smoke test.
+numpy==2.5.5
+opencv-python==5.0.0.93
+scipy==1.18.1
+ultralytics==8.4.183

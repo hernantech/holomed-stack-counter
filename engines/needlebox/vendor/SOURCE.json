@@ -1,0 +1,27 @@
+{
+  "repository": "needlebox_model",
+  "commit": "5150988f0a9a1bb79d81cff545927c8e106ec4b8",
+  "changes": "Two imports in detector/counter.py made package-relative. All inference mathematics unchanged. No session, kernel, or auxiliary training head is loaded.",
+  "files": [
+    {
+      "path": "detector/counter.py",
+      "source_sha256": "dfee0ab13a2c55b88db790f9a2c291f042f2744ba72c711b789fef07407826de",
+      "vendored_sha256": "a13b0b7e39a0ed2a8229abc71d29f15a3b5363dcdd6249d31ff711d916266664"
+    },
+    {
+      "path": "detector/crop.py",
+      "source_sha256": "4adb416c0a8fdd72079fdbbcd20997241c22ffdc4ee8f0dc1612c33e29802dfe",
+      "vendored_sha256": "4adb416c0a8fdd72079fdbbcd20997241c22ffdc4ee8f0dc1612c33e29802dfe"
+    },
+    {
+      "path": "model/postprocess.py",
+      "source_sha256": "0b485e138b23aa9e63764d5b3ee509eaada69e1c2d34e04a64741724fe87fb31",
+      "vendored_sha256": "0b485e138b23aa9e63764d5b3ee509eaada69e1c2d34e04a64741724fe87fb31"
+    },
+    {
+      "path": "common/pad_layout.py",
+      "source_sha256": "f5ce7c95cf179ee4f569763255526417ad7e90c3082f13f30f211e2335d7c149",
+      "vendored_sha256": "f5ce7c95cf179ee4f569763255526417ad7e90c3082f13f30f211e2335d7c149"
+    }
+  ]
+}

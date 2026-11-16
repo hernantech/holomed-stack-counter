@@ -1,0 +1,42 @@
+services:
+  needlebox:
+    image: ${NB_IMAGE:-holomed-needlebox:v1.35}
+    build:
+      context: ../..
+      dockerfile: engines/needlebox/Dockerfile
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=256m,mode=1777
+    environment:
+      NB_DEVICE: cuda:0
+      NB_ENGINE_PORT: ${NB_ENGINE_PORT:-8785}
+    volumes:
+      - type: bind
+        source: ${NB_PRODUCT_DIR:?Set absolute path to verified v1.35 product}
+        target: /models/needlebox-v1.35
+        read_only: true
+        bind:
+          create_host_path: false
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${NB_GPU:-0}"]
+              capabilities: [gpu]
+    healthcheck:
+      test: [CMD, python, -c, "import json,os,urllib.request as u; assert json.load(u.urlopen('http://127.0.0.1:'+os.environ['NB_ENGINE_PORT']+'/health',timeout=2))['ready']"]
+      interval: 15s
+      timeout: 3s
+      start_period: 120s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
