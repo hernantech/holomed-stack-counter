@@ -1,6 +1,10 @@
+# Needlebox v1.35 engine beside the worker on an x86 NVIDIA host. Both use host networking; the engine listens on
+# loopback only. From the repo root:  NB_PRODUCT_DIR=/abs/product docker compose -f engines/needlebox/compose.yaml up -d
+name: needlebox-v135
 services:
   needlebox:
     image: ${NB_IMAGE:-holomed-needlebox:v1.35}
+    container_name: ${NB_CONTAINER:-needlebox-v135}   # not "needlebox": an older engine may keep that name for rollback
     build:
       context: ../..
       dockerfile: engines/needlebox/Dockerfile
@@ -10,11 +14,15 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    cpus: "4"            # the engine uses four threads; the worker and other engines share the host
+    mem_limit: 8g
+    pids_limit: 512
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=256m,mode=1777
     environment:
       NB_DEVICE: cuda:0
       NB_ENGINE_PORT: ${NB_ENGINE_PORT:-8785}
+      MPLCONFIGDIR: /tmp/matplotlib      # read-only root: keep library caches under /tmp
     volumes:
       - type: bind
         source: ${NB_PRODUCT_DIR:?Set absolute path to verified v1.35 product}
