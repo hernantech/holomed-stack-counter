@@ -174,7 +174,8 @@ def needle_visible_display(record, row=None):
     """v1.35 counts the cells visible in this frame: no permanent record, no carried count, so no "New box"."""
     out = needle_display(record, row)
     out.pop('actions', None)
-    hidden = record['engine'].get('metadata', {}).get('needlebox', {}).get('cells_not_visible')
+    needlebox = record['engine'].get('metadata', {}).get('needlebox')
+    hidden = needlebox.get('cells_not_visible') if isinstance(needlebox, dict) else None
     note = None
     if out['headline']['state'] == 'unknown':
         note = 'Box not found in this frame'           # an unknown, never a zero

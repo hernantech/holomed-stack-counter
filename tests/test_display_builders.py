@@ -115,6 +115,11 @@ class VisibleNeedleTests(unittest.TestCase):
         d = P.validate_display(D.build(lost))
         self.assertEqual(d['headline'], dict(label='Visible needles', value='–', state='unknown', note='Box not found in this frame'))
         self.assertEqual(d['rows'][0]['note'], 'Box not found in this frame')
+    def test_odd_or_missing_engine_metadata_never_costs_the_notice(self):
+        for metadata in ({}, dict(needlebox=None), dict(needlebox='x'), dict(needlebox=dict(cells_not_visible='3'))):
+            record = visible_record(shown=5); record['engine']['metadata'] = metadata
+            d = P.validate_display(D.build(record))
+            self.assertEqual((d['banners'], d['headline']), ([self.NOTICE], dict(label='Visible needles', value='5', state='ok')))
     def test_a_held_flag_from_another_engine_build_is_never_shown_as_a_carried_count(self):
         d = D.build(visible_record(shown=9, held=True))     # v1.35 never holds; the old "last count shown" note must not appear
         self.assertNotIn('last count', json.dumps(d))
