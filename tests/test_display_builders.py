@@ -83,6 +83,49 @@ class NeedleTests(unittest.TestCase):
         ids = [D.build(needle_record(alerts=alert, case_id=c))['banners'][0]['id'] for c in ('c1', 'c1', 'c2')]
         self.assertEqual(ids[0], ids[1]); self.assertNotEqual(ids[0], ids[2])
 
+
+def visible_record(hidden=0, **kw):
+    """A v1.35 record: the same shape as needle_record, served by model needle_count_v135."""
+    record = needle_record(**kw)
+    record['engine'].update(model_id='needle_count_v135', version='v1.35',
+                            metadata=dict(needlebox=dict(count_mode='framewise_visible', cells_not_visible=hidden)))
+    return record
+
+class VisibleNeedleTests(unittest.TestCase):
+    NOTICE = dict(id='needlebox-v135-visible-count', level='info', notify=True,
+                  text='Needlebox v1.35 counts the needles visible in this frame. Hidden cells are not counted and no count is carried over.')
+    def test_v135_says_visible_and_offers_no_new_box(self):
+        d = P.validate_display(D.build(visible_record(shown=11, cells=[('needle', 3)])))
+        self.assertEqual(d['headline'], dict(label='Visible needles', value='11', state='ok'))
+        self.assertEqual([(r['id'], r['title'], r['value']) for r in d['rows']], [('needles', 'Visible needles', '11')])
+        self.assertNotIn('actions', d)
+        self.assertEqual(d['banners'], [self.NOTICE])
+    def test_notice_id_is_the_same_for_every_case_and_frame(self):      # unlike alert banners, whose ids follow the case
+        ids = {D.build(visible_record(shown=n, case_id=c))['banners'][0]['id'] for n, c in ((1, 'c1'), (2, 'c1'), (3, 'c2'), (None, 'c3'))}
+        self.assertEqual(ids, {'needlebox-v135-visible-count'})
+    def test_notice_comes_first_and_engine_alerts_keep_their_place_within_four(self):
+        alerts = [dict(level='warn', text=f'alert {k}') for k in range(4)] + [dict(level='info', text='dup', id='needlebox-v135-visible-count')]
+        banners = P.validate_display(D.build(visible_record(alerts=alerts)))['banners']
+        self.assertEqual(banners[0], self.NOTICE)
+        self.assertEqual([b['text'] for b in banners[1:]], ['alert 0', 'alert 1', 'alert 2'])
+    def test_hidden_cells_and_a_lost_box_are_noted(self):
+        self.assertEqual(D.build(visible_record(shown=4, hidden=12))['headline']['note'], '12 of 40 cells hidden, not counted')
+        lost = visible_record()
+        lost.update(stacks=[], instances=[])
+        d = P.validate_display(D.build(lost))
+        self.assertEqual(d['headline'], dict(label='Visible needles', value='–', state='unknown', note='Box not found in this frame'))
+        self.assertEqual(d['rows'][0]['note'], 'Box not found in this frame')
+    def test_a_held_flag_from_another_engine_build_is_never_shown_as_a_carried_count(self):
+        d = D.build(visible_record(shown=9, held=True))     # v1.35 never holds; the old "last count shown" note must not appear
+        self.assertNotIn('last count', json.dumps(d))
+    def test_older_needle_models_keep_their_record_display_and_get_no_notice(self):
+        for engine in (dict(name='needlebox', case_id='c1'), dict(name='needlebox', case_id='c1', model_id='needle_count', version='v1.4')):
+            record = needle_record(); record['engine'] = engine
+            d = D.build(record)
+            self.assertEqual(d['headline']['label'], 'Needles')
+            self.assertEqual([a['id'] for a in d['actions']], ['case.new'])
+            self.assertNotIn('banners', d)
+
 class AttachTests(EngineTestCase):          # EngineTestCase, wire, make_engine, engine_stream, MID from test_engine_bridge;
     def setUp(self):
         super().setUp()

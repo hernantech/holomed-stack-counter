@@ -163,12 +163,30 @@ def needle_display(record, row=None):
     return out
 
 
+# Shown with every v1.35 record. The id never changes, so a tablet notifies once per feed (docs/display.md) and
+# not once per frame; a change of meaning in a later model needs a new id.
+VISIBLE_COUNT_NOTICE = dict(id='needlebox-v135-visible-count', level='info', notify=True,
+                            text='Needlebox v1.35 counts the needles visible in this frame. Hidden cells are not counted '
+                                 'and no count is carried over.')
+
+
 def needle_visible_display(record, row=None):
-    """v1.35 reads visible cells independently; there is no permanent case record to reset."""
+    """v1.35 counts the cells visible in this frame: no permanent record, no carried count, so no "New box"."""
     out = needle_display(record, row)
-    out['headline']['label'] = 'Visible needles'
-    out['rows'][0]['title'] = 'Visible needles'
     out.pop('actions', None)
+    hidden = record['engine'].get('metadata', {}).get('needlebox', {}).get('cells_not_visible')
+    note = None
+    if out['headline']['state'] == 'unknown':
+        note = 'Box not found in this frame'           # an unknown, never a zero
+    elif type(hidden) is int and hidden > 0:
+        note = f'{hidden} of 40 cells hidden, not counted'
+    for entry, key in ((out['headline'], 'label'), (out['rows'][0], 'title')):
+        entry[key] = 'Visible needles'
+        entry.pop('note', None)
+        if note:
+            entry['note'] = note
+    others = [b for b in out.get('banners', []) if b['id'] != VISIBLE_COUNT_NOTICE['id']]
+    out['banners'] = ([dict(VISIBLE_COUNT_NOTICE)] + others)[:4]
     return out
 
 

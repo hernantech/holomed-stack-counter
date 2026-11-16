@@ -1,0 +1,284 @@
+{
+  "t": "labels",
+  "feed_id": "ptz5x",
+  "stream_id": "ptz5x",
+  "session_id": "11111111-2222-4333-8444-555555555555",
+  "config_epoch": 0,
+  "seq": 5,
+  "capture_monotonic_us": 5000000,
+  "v": 1,
+  "frame": {
+    "width": 1920,
+    "height": 1080
+  },
+  "uid": 5,
+  "counter": true,
+  "mask_model": "engine_needlebox_needle_count_v135",
+  "counter_heads": "engine_needlebox",
+  "counter_supported": true,
+  "taxonomy": "engine/needlebox/needle_count_v135",
+  "n_inst": 3,
+  "classes": {
+    "needle_box": 1,
+    "needle": 2
+  },
+  "t_ms": {
+    "engine_wall": 62.4,
+    "total": 70.1
+  },
+  "instances": [
+    {
+      "track": 1,
+      "class_id": 0,
+      "name": "needle_box",
+      "score": 0.93,
+      "polys": [
+        [
+          [
+            640,
+            300
+          ],
+          [
+            1280,
+            300
+          ],
+          [
+            1280,
+            760
+          ],
+          [
+            640,
+            760
+          ]
+        ]
+      ],
+      "xyxy": [
+        640,
+        300,
+        1280,
+        760
+      ],
+      "source_instance_id": 0
+    },
+    {
+      "track": 2,
+      "class_id": 1,
+      "name": "needle",
+      "score": 0.93,
+      "polys": [
+        [
+          [
+            660,
+            320
+          ],
+          [
+            684,
+            320
+          ],
+          [
+            684,
+            344
+          ],
+          [
+            660,
+            344
+          ]
+        ]
+      ],
+      "xyxy": [
+        660,
+        320,
+        684,
+        344
+      ],
+      "source_instance_id": 1
+    },
+    {
+      "track": 3,
+      "class_id": 1,
+      "name": "needle",
+      "score": 0.91,
+      "polys": [
+        [
+          [
+            700,
+            320
+          ],
+          [
+            724,
+            320
+          ],
+          [
+            724,
+            344
+          ],
+          [
+            700,
+            344
+          ]
+        ]
+      ],
+      "xyxy": [
+        700,
+        320,
+        724,
+        344
+      ],
+      "source_instance_id": 2
+    }
+  ],
+  "stacks": [
+    {
+      "track": 1,
+      "shown": 2,
+      "pool": 2.0,
+      "name": "needle_box",
+      "count_source": "framewise_visible",
+      "occluded": false,
+      "held": false,
+      "provisional": false,
+      "skipped": false,
+      "polys": [
+        [
+          [
+            640,
+            300
+          ],
+          [
+            1280,
+            300
+          ],
+          [
+            1280,
+            760
+          ],
+          [
+            640,
+            760
+          ]
+        ]
+      ],
+      "roi": [
+        640,
+        300,
+        1280,
+        760
+      ]
+    }
+  ],
+  "count": {
+    "value": 2,
+    "kind": "visible",
+    "source": "engine"
+  },
+  "engine": {
+    "name": "needlebox",
+    "version": "v1.35",
+    "model_id": "needle_count_v135",
+    "sent_wh": [
+      1920,
+      1080
+    ],
+    "metadata": {
+      "coordinate_space": "input_pixels",
+      "input_wh": [
+        1920,
+        1080
+      ],
+      "needlebox": {
+        "count_mode": "framewise_visible",
+        "grid_seen": true,
+        "raw_count": 2,
+        "numbering_ok": true,
+        "cells_not_visible": 6
+      }
+    }
+  },
+  "display": {
+    "v": 1,
+    "headline": {
+      "label": "Visible needles",
+      "value": "2",
+      "state": "ok",
+      "note": "6 of 40 cells hidden, not counted"
+    },
+    "rows": [
+      {
+        "id": "needles",
+        "title": "Visible needles",
+        "value": "2",
+        "state": "ok",
+        "note": "6 of 40 cells hidden, not counted"
+      }
+    ],
+    "shapes": [
+      {
+        "kind": "polygon",
+        "pts": [
+          [
+            640,
+            300
+          ],
+          [
+            1280,
+            300
+          ],
+          [
+            1280,
+            760
+          ],
+          [
+            640,
+            760
+          ]
+        ],
+        "color": "ok",
+        "layer": "box",
+        "label": "2",
+        "label_state": "ok"
+      },
+      {
+        "kind": "point",
+        "pts": [
+          [
+            672.0,
+            332.0
+          ]
+        ],
+        "color": "ok",
+        "layer": "cells"
+      },
+      {
+        "kind": "point",
+        "pts": [
+          [
+            712.0,
+            332.0
+          ]
+        ],
+        "color": "ok",
+        "layer": "cells"
+      }
+    ],
+    "layers": [
+      {
+        "id": "box",
+        "title": "Box outline",
+        "on": true
+      },
+      {
+        "id": "cells",
+        "title": "Counted needles",
+        "on": true
+      }
+    ],
+    "banners": [
+      {
+        "id": "needlebox-v135-visible-count",
+        "level": "info",
+        "notify": true,
+        "text": "Needlebox v1.35 counts the needles visible in this frame. Hidden cells are not counted and no count is carried over."
+      }
+    ]
+  }
+}

@@ -60,6 +60,40 @@ A model opts in with `counting.vote` in `/models` (and optionally `scene.polygon
 
 With the counter on, the worker (`offload/engine_vote.py`) then runs Sean's count procedure: a stillness gate inside the polygon starts one count per still period (1 s still); the newest frame is read `reads` times at least `interval_s` apart; islands are matched across reads and voted (mode, else round-half-up median, at least `floor`; `fixed_sources` are labels, not measurements); islands whose reads disagreed are re-read until the last `equal` values agree or `cap` extra reads; then no engine calls until the scene moves. Records use flags deployed clients already render: `warmup: true` while reading (amber "settling"), `confirmed: false` + `check: open|unresolved` for CHECK islands, `check: resolved` once settled; `count.kind` is `provisional` or `vote`; heartbeats (`engine.vote.heartbeat`) repeat the last record once a second so nothing goes stale. An island read with `count.value: null` is a missing read for that island, never a value or the floor: the stack carries `null_reads`, an island with no counted read shows "–" (`shown: null`), and `count.value` stays null (with `unknown_islands`) rather than summing an unknown as 1. A bad `vote` or `scene` block disables that row with the reason. `HOLOMED_ENGINE_VOTE=off` forces single reads; `HOLOMED_VOTE_STILL_ENERGY` (2.0) and `HOLOMED_VOTE_STILL_S` (1.0) tune the gate. Optional `/infer` field `engine: {name, version}`: a new version mid-count restarts the count and refreshes the catalog.
 
+## Needle models
+
+Two needle models have been served under the engine name `needlebox`. They use the same contract fields and mean
+different things, so they have different ids; neither is ever served under the other's id. A feed that still asks for
+an id its engine no longer serves gets an error that names the ids it does serve, and stays on that error until
+another model is picked.
+
+| | `needle_count` (needlebox v1.3 product, v1.4 door) | `needle_count_v135` (needlebox v1.35, `engines/needlebox`) |
+|---|---|---|
+| Menu id, label | `engine_needlebox_needle_count`, "Needle box count (needlebox v1.4)" | `engine_needlebox_needle_count_v135`, "Needlebox v1.35 · visible count" |
+| The count | The permanent record of a case: a cell once confirmed stays counted, the count never goes down | The occupied cells visible in this frame; each one counts 1 |
+| A cell hidden by a hand | Still counted (remembered) | Not counted; `metadata.needlebox.cells_not_visible` says how many cells were not seen |
+| Box not found | The last count for 10 s (`count.kind: carried`, instance `count.held: true`), then null | `count.value: null`, `count.kind: unknown`, no instances. `metadata.needlebox.raw_count` (0) is a diagnostic, not a count |
+| `count.kind` | `fresh`, `carried`, `none` | `visible`, `unknown` |
+| An empty box that is found | 0 | 0 (`visible`) |
+| `count.held`, `count.provisional` | Used (carried count; first three looks) | Always false |
+| Classes | `needle_box`, `needle`, `needle_removed`, `check` | `needle_box`, `needle` |
+| `alerts` | Removed needle (`alert`), detector and cross-check disagree (`warn`) | None |
+| State kept between frames | Per case (`X-Case-ID`) or stream; "New box" starts a new record | None. `X-Case-ID` is ignored and no action is offered |
+| Kernel cross-check | Background, every Nth look | None |
+| Cell instance ids | Printed cell numbers once the kernel anchored them | Lattice positions 1..40; they are the printed numbers only when `metadata.needlebox.numbering_ok` is true. The display draws cells without numbers |
+| Looks | At most two per second; other calls get the last answer again | Every call is its own look |
+| 4K input | Resized to 1080p (Lanczos) by the engine | Read natively |
+
+How a client or a harness can tell: the menu row's id, `engine_version` (`v1.35`), `artifacts.count_mode`
+(`framewise_visible`) and `artifacts.count_memory` (`none`), and its `qualification.reason`, which the model picker
+shows; in a record, `mask_model`, `engine.version`, `engine.model_id`, `count.kind` and
+`engine.metadata.needlebox.count_mode`. On screens the worker's display (`offload/display.py`) reads "Visible needles",
+notes hidden cells and a box that is not found, offers no "New box", and carries the model notice
+`needlebox-v135-visible-count` (`docs/display.md`, "Model notices"). A harness that needs a count that survives a hand
+over the box has to keep it itself; this engine will not.
+
+Running it: `engines/needlebox/README.md`.
+
 ## Adding an engine
 
 1. Run it as its own process on the worker host, listening on `127.0.0.1:<port>`, implementing the three calls above. `engines/reference/server.py` (stdlib only) is a complete minimal example: `python -m engines.reference.server --port 8799`.

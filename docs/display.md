@@ -49,6 +49,7 @@ How the tablet draws it: present only when `display` is an object with `v == 1`,
 | `tv_final.labels.json` | `mask_model` `engine_trayvision_tv_h229a`; four stacks shown 4, 8, 9, null (third: `confirmed: false`, `check: "open"`, `reads: [9, 10, 9]`; fourth: `null_reads: 3`). Display: headline `Tray total` / `–` / `unknown`; rows `t1`..`t4` with values `4`, `8`, `9`, `–` and states `ok`, `ok`, `check`, `unknown`; third row note `Check: reads 9, 10, 9`, fourth `Could not be read`, both with `details`; one polygon per stack on layer `counted` with `label` = the row value and `label_state` = the row state; action `vote.recount` "Count again". |
 | `tv_provisional.labels.json` | the same model; two stacks 4 and 8 with `warmup: true`; headline `Tray total` / `12` / `settling`, note `Read 1 of 3`; rows `settling`. |
 | `needle.labels.json` | `mask_model` `engine_needlebox_needle_count`; one stack shown 34 with `occluded: true`, `held: true`, `polys: []`; record `alerts`. Display: headline `Needles` / `34` / `held` with a note; a dashed `box` with label `34`, `label_state: held`, layer `box`; `point` shapes: `ok` on layer `cells`, `alert` labelled `7` and `check` labelled `12` on layer `flags`; rows `needles` (34, held), `removed` (1, alert), `check` (1, check); banners `alert` "Needle removed from cell 7" with `notify: true` and `warn` "Detector and cross-check disagree on 1 cell"; three layers; action `case.new` "New box" with `confirm`. |
+| `needle_v135.labels.json` | `mask_model` `engine_needlebox_needle_count_v135` (engine version `v1.35`); one stack shown 2, never `held`, `occluded` or `provisional`; `count.kind` `visible`; no record `alerts`. Display: headline and row `Visible needles` / `2` / `ok` with note `6 of 40 cells hidden, not counted`; a polygon labelled `2` on layer `box` and two `point` shapes on layer `cells`; one banner, the model notice `needlebox-v135-visible-count` (`info`, `notify: true`); no actions. The display equals what `offload/display.py` builds from the record. |
 | `legacy.labels.json` | `mask_model` `seg7_432`, one stack shown 8, no `display`. |
 | `global.state.json` | a `state` message with `display`: headline; banner `rule-1`, `alert`, `notify: true`; actions `rule.set_expected` (number input: label, `min: 0`, `max: 200`, `integer: true`, `value: 40`), `rule.note` (text, `max_len: 80`), `rule.mode` (choice of two, `enabled: false`). |
 | `workers.state.json` | a `state` message whose `portal.workers` is `thor-box` (`active`, with `note`) and `h100` (`idle`, with `note`); no `display`. |
@@ -117,6 +118,16 @@ How the tablet draws it: present only when `display` is an object with `v == 1`,
   and state messages only. Action commands/replies and worker-link envelopes
   below are illustrative messages referencing ids and values in those fixtures;
   they are not additional fixture files.
+
+## Model notices
+
+A model whose numbers mean something different from the model it replaces says so with a banner that every one of its
+records carries, with `notify: true` and an id that names the model version and the change. The id is the same on every
+frame, feed session and case, so each tablet notifies once per feed (the rule of (b) above) and then only shows the
+banner; a later change of meaning uses a new id. No new key or message is involved, so a client that draws version 1
+displays needs no update. The first one is `needlebox-v135-visible-count` (`info`): "Needlebox v1.35 counts the needles
+visible in this frame. Hidden cells are not counted and no count is carried over." What that model reports is in
+`docs/engines.md`, "Needle models".
 
 ## Rendering defaults and compatibility
 

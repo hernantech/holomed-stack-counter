@@ -18,6 +18,9 @@ FULL_MODEL_ID = 'engine_needlebox_' + MODEL_ID
 ACCEPTS = [[1920, 1080], [3840, 2160]]
 MAX_FRAME = 3840 * 2160 * 3
 WEIGHTS = 'models/nbf_v1_35/weights/best.pt'
+# Unlike needle_count (v1.3/v1.4), nothing is remembered: no permanent record, no carried count, no removal alerts.
+SEMANTICS = 'Counts the needles visible in each frame: hidden cells are not counted and nothing is carried between frames.'
+VALIDATION = 'Checked on 230 held-out frames of one capture; an independent capture is pending.'
 
 
 def verify_product(product):
@@ -43,10 +46,11 @@ def catalog():
                 models=[dict(id=MODEL_ID, label='Needlebox v1.35 · visible count', task='count',
                              input=dict(accepts=ACCEPTS, color='bgr8'), classes=['needle_box', 'needle'],
                              counting=dict(per_instance=True, image=True), enabled=True, reason='',
-                             qualification=dict(status='development validation', deployable=False,
-                                                reason='230 held-out frames within one capture; independent capture validation pending'),
+                             # Clients show this reason beside the model; it states what the count means (docs/engines.md).
+                             qualification=dict(status='development validation', deployable=False, reason=SEMANTICS + ' ' + VALIDATION),
                              artifacts=dict(weights_sha256=MANIFEST['files'][WEIGHTS]['sha256'],
-                                            epoch_index=str(MANIFEST['epoch_index']), count_mode='framewise_visible'))])
+                                            epoch_index=str(MANIFEST['epoch_index']), count_mode='framewise_visible',
+                                            count_memory='none'))])
 
 
 def _polygon(points, w, h):
@@ -90,6 +94,7 @@ def response(out, identity, w, h, elapsed):
                 metadata=dict(coordinate_space='input_pixels', input_wh=[w, h],
                               needlebox=dict(count_mode='framewise_visible', grid_seen=seen,
                                              raw_count=int(out['count']), numbering_ok=bool(out.get('numbering_ok')),
+                                             cells_not_visible=sum(c.get('state') == 'not_visible' for c in cells),
                                              crop_source=out.get('src'), fit=out.get('fit'), cells=cells)),
                 instances=instances, count=dict(value=count, kind='visible' if seen else 'unknown'),
                 timings_ms=dict(engine_wall=elapsed), engine=dict(name='needlebox', version=VERSION))
