@@ -32,7 +32,7 @@ import time
 from . import protocol as P
 
 TICK_S = .25                    # 4 Hz
-TTL_MS = 500
+TTL_MS = 1200                   # the camera stops itself this long after the last command; a motor call on the camera takes ~0.4 s
 RING_S = 3.5
 SMALL_W = 480
 MAX_FRAME_HZ = 15

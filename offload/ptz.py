@@ -12,9 +12,15 @@ The H100's servo (offload.ptz_servo) closes the loop from the video and sends `p
   the timer; the next Stop starts it again. While ptz.lock exists it waits (that is a move too).
 * Kill switch: while `<state dir>/ptz.lock` exists every move is refused (stop is always allowed).
 * Limits: speed capped at 0.3, at most 10 commands a second, a move session of at most 30 s and then a forced Stop.
-* Every move is a ContinuousMove with Timeout = ttl_ms (at most 1 s), so the camera stops itself if anything dies, and a
-  watchdog sends a Stop shortly after the last command's time runs out in case the camera ignores Timeout. When the
-  worker link drops, a Stop is sent at once.
+* Every move is a ContinuousMove with Timeout = ttl_ms (at most 2 s; the H100 servo asks for 1.2 s), so the camera stops itself
+  if anything dies. The sender keeps the newest velocity and sends it to the camera when it changed meaningfully or half the
+  ttl has passed (and at most twice a second: a motor call on this camera takes about 0.4 s); the H100 may send 4 a second.
+  A watchdog sends a Stop in case the camera ignores Timeout, but only once the servo has gone silent AND the camera's own
+  timeout has certainly run out, counted from when the last ContinuousMove was finished on the camera (not from when it
+  arrived here, which a slow call or a busy link would make too early: a Stop in mid-move holds the camera for another 0.4 s).
+  When the worker link drops, a Stop is sent at once.
+* The camera connection is kept alive (one http.client connection, reopened on error) and every SOAP call is logged with its
+  velocities and how long it took.
 * `invert=pan+tilt+zoom` on the flag flips those axes on the wire, for a camera mounted or wired the other way round: the
   servo always speaks ONVIF signs (+pan right, +tilt up, +zoom in) and never needs to know.
 
@@ -23,15 +29,14 @@ frames cropped from a large still, moved by the same commands: always dry-run fo
 Standard library only, except the simulator (OpenCV, NumPy), imported when it is used.
 """
 import collections
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 import xml.etree.ElementTree as ET
 
 from . import protocol as P
@@ -40,7 +45,10 @@ MAX_SPEED = .3
 MAX_RATE_HZ = 10
 MAX_SESSION_S = 30.
 SOAP_TIMEOUT_S = 1.5
-WATCHDOG_MARGIN_S = .2
+WATCHDOG_MARGIN_S = .3          # after the camera's own timeout (ttl) has run out, counted from the end of the last ContinuousMove
+MIN_MOVE_INTERVAL_S = .5        # at most 2 ContinuousMoves a second to the camera: each is a motor call of about 0.4 s
+RESEND_FRACTION = .5            # an unchanged velocity is sent again when this fraction of its ttl has passed
+CHANGED_BY = .02                # a velocity differs "meaningfully" when an axis moved by this much (or went to or from zero)
 HOME_RETRY_S = 10.
 HOME_AGE_REPORT_S = 60.
 DEFAULT_HOME_PRESET = 1
@@ -54,7 +62,8 @@ NS = ('xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tptz="http://www.
 
 
 def log(message):
-    print(time.strftime('%H:%M:%S') + ' ptz ' + message, flush=True)
+    now = time.time()
+    print(time.strftime('%H:%M:%S', time.localtime(now)) + ('%.3f' % (now % 1))[1:] + ' ptz ' + message, flush=True)
 
 
 def parse_spec(text):
@@ -102,38 +111,74 @@ def _fault(body):
 
 
 class OnvifBackend:
-    """The three ONVIF PTZ calls this feature needs, as plain SOAP 1.2 over urllib (no dependency, no proxy)."""
+    """The three ONVIF PTZ calls this feature needs, as plain SOAP 1.2 over one kept-alive http.client connection (no dependency, no proxy)."""
     dry_run = False
 
     def __init__(self, url, profile, dry_run=False):
         self.url, self.profile, self.dry_run = url, profile, bool(dry_run)
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        parsed = urllib.parse.urlsplit(url)
+        self.host, self.port = parsed.hostname, parsed.port or 80
+        self.path = (parsed.path or '/') + ('?' + parsed.query if parsed.query else '')
+        self.conn = None                              # the open connection; only the controller's io_lock user touches it
 
-    def _post(self, operation, inner):
+    def _drop(self):
+        conn, self.conn = self.conn, None
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _roundtrip(self, xml, operation):
+        """POST on the open connection, opening one when there is none. A kept-alive connection the camera closed meanwhile is
+        reopened and the call made once more (every call here is safe to repeat); any other failure drops the connection."""
+        headers = {'Content-Type': 'application/soap+xml; charset=utf-8; action="http://www.onvif.org/ver20/ptz/wsdl/' + operation + '"',
+                   'Connection': 'keep-alive'}
+        for attempt in (0, 1):
+            reused = self.conn is not None
+            if self.conn is None:
+                self.conn = http.client.HTTPConnection(self.host, self.port, timeout=SOAP_TIMEOUT_S)
+            try:
+                self.conn.request('POST', self.path, body=xml.encode(), headers=headers)
+                response = self.conn.getresponse()
+                body = response.read(65536)
+                if response.will_close or not response.isclosed():
+                    self._drop()
+                return response.status, body
+            except (http.client.HTTPException, OSError) as exc:
+                self._drop()
+                if reused and attempt == 0 and not isinstance(exc, TimeoutError) and (
+                        isinstance(exc, (http.client.CannotSendRequest, http.client.BadStatusLine)) or isinstance(exc, OSError)):
+                    continue                # a dead kept-alive connection (reset, broken pipe, closed): not a slow camera
+                raise
+
+    def _delay(self):
+        """Hook: the simulator makes its calls slow here."""
+
+    def _post(self, operation, inner, note=''):
         xml = ('<?xml version="1.0" encoding="utf-8"?><s:Envelope ' + NS + '><s:Body><tptz:' + operation + '>' + inner +
                '</tptz:' + operation + '></s:Body></s:Envelope>')
+        started = time.monotonic()
         if self.dry_run:
-            log('DRY-RUN (not sent) ' + operation + ' ' + xml)
+            self._delay()
+            log('DRY-RUN (not sent) ' + operation + ' ' + xml + (' [' + note + ']' if note else '') +
+                ' (%.3f s)' % (time.monotonic() - started))
             return
-        request = urllib.request.Request(self.url, xml.encode(), headers={
-            'Content-Type': 'application/soap+xml; charset=utf-8; action="http://www.onvif.org/ver20/ptz/wsdl/' + operation + '"'})
         try:
-            with self.opener.open(request, timeout=SOAP_TIMEOUT_S) as response:
-                status, body = response.status, response.read(65536)
-        except urllib.error.HTTPError as exc:
-            status, body = exc.code, exc.read(65536)
-        except (urllib.error.URLError, OSError) as exc:
-            log('SOAP ' + operation + ' failed: ' + type(exc).__name__)
+            status, body = self._roundtrip(xml, operation)
+        except (http.client.HTTPException, OSError) as exc:
+            log('SOAP ' + operation + (' ' + note if note else '') + ' failed: ' + type(exc).__name__ + ' (%.3f s)' % (time.monotonic() - started))
             raise ValueError('the camera did not answer') from None
         fault = _fault(body)
-        log('SOAP ' + operation + ' ' + re.sub(r'<[^>]*>', ' ', inner).strip() + ' -> HTTP ' + str(status) + (' fault: ' + fault if fault else ''))
+        log('SOAP ' + operation + (' ' + note if note else '') + ' -> HTTP ' + str(status) + (' fault: ' + fault if fault else '') +
+            ' (%.3f s)' % (time.monotonic() - started))
         if status != 200 or fault:
             raise ValueError('the camera refused ' + operation + (': ' + fault if fault else ' (HTTP ' + str(status) + ')'))
 
     def continuous_move(self, pan, tilt, zoom, timeout_s):
         self._post('ContinuousMove', '<tptz:ProfileToken>' + self.profile + '</tptz:ProfileToken><tptz:Velocity>'
                    '<tt:PanTilt x="%.4f" y="%.4f"/><tt:Zoom x="%.4f"/></tptz:Velocity><tptz:Timeout>PT%.3fS</tptz:Timeout>'
-                   % (pan, tilt, zoom, timeout_s))
+                   % (pan, tilt, zoom, timeout_s), 'pan=%.3f tilt=%.3f zoom=%.3f timeout=%.2fs' % (pan, tilt, zoom, timeout_s))
 
     def stop(self):
         self._post('Stop', '<tptz:ProfileToken>' + self.profile + '</tptz:ProfileToken>'
@@ -141,10 +186,10 @@ class OnvifBackend:
 
     def goto_preset(self, token):
         self._post('GotoPreset', '<tptz:ProfileToken>' + self.profile + '</tptz:ProfileToken><tptz:PresetToken>' + token +
-                   '</tptz:PresetToken>')
+                   '</tptz:PresetToken>', 'preset=' + token)
 
     def close(self):
-        pass
+        self._drop()
 
 
 class PtzController:
@@ -159,8 +204,10 @@ class PtzController:
         self.lock = threading.RLock()
         self.io_lock = threading.Lock()               # one SOAP call at a time; stop waits for the one in flight
         self.cv = threading.Condition(self.lock)
-        self.mailbox, self.epoch = None, 0            # latest velocity, dropped by a stop
-        self.deadline = None                          # when the last ContinuousMove's time runs out (None: not moving)
+        self.want, self.epoch = None, 0               # the servo's newest velocity (epoch, pan, tilt, zoom, ttl_s, received), dropped by a stop
+        self.cam = None                               # the last ContinuousMove that reached the camera (pan, tilt, zoom, started)
+        self.last_move = 0.                           # when the last ContinuousMove was started
+        self.deadline = None                          # when that move's own timeout has certainly run out, plus the margin (None: not moving)
         self.session_start = None
         self.away = self._load_away()                 # the camera is (or may be) off its home view because of us
         self.return_at = time.monotonic() + self.hold_s if self.away else None    # a restart while away: home after hold_s
@@ -203,7 +250,7 @@ class PtzController:
     def status(self):
         now = time.monotonic()
         with self.lock:
-            status = dict(enabled=True, away=self.away, moving=self.deadline is not None, locked=self.locked(),
+            status = dict(enabled=True, away=self.away, moving=self.want is not None or self.deadline is not None, locked=self.locked(),
                           error=self.error, mode=self.mode, home_preset=int(self.home), hold_s=self.hold_s)
             if self.away and self.return_at is not None and self.deadline is None:
                 status['return_in_s'] = max(0, int(self.return_at - now + .999))
@@ -249,7 +296,7 @@ class PtzController:
         """GotoPreset home: the one way back (the tablet's Back and the auto return). Ends the away state."""
         with self.lock:
             self.epoch += 1
-            self.mailbox, self.deadline, self.session_start = None, None, None
+            self.want = self.cam = self.deadline = self.session_start = None
         log('going home, preset %s (%s)' % (self.home, why))
         self._call(self.backend.goto_preset, self.home)
         with self.lock:
@@ -278,8 +325,7 @@ class PtzController:
         with self.cv:
             first = not self.away
             self.away, self.return_at = True, None    # a move: the camera leaves home, and no return is due until it ends
-            self.mailbox = (self.epoch, pan, tilt, zoom, args['ttl_ms'] / 1000.)
-            self.deadline = now + args['ttl_ms'] / 1000. + WATCHDOG_MARGIN_S
+            self.want = (self.epoch, pan, tilt, zoom, args['ttl_ms'] / 1000., now)
             self.cv.notify_all()
         if first:
             self._store_away(True)
@@ -291,7 +337,7 @@ class PtzController:
         from home the return timer starts: hold_s from now."""
         with self.cv:
             self.epoch += 1
-            self.mailbox, self.deadline = None, None
+            self.want = self.cam = self.deadline = None
             if not keep_session:
                 self.session_start = None
             arm = self.away and not self.stopped
@@ -306,38 +352,62 @@ class PtzController:
             self.notify()
 
     # ---- sender, watchdog and the return timer
+    @staticmethod
+    def _changed(want, cam):
+        return any(abs(a - b) >= CHANGED_BY or (a == 0) != (b == 0) for a, b in zip(want[1:4], cam))
+
+    def _due(self, now):
+        """What the sender thread does next (called with the lock held): a ContinuousMove, a Stop, the way home, or nothing."""
+        want = self.want
+        if want is not None and now > want[5] + want[4]:
+            self.want = want = None                    # the servo has gone silent: its last command ran out
+        if want is not None:
+            # Refresh the camera when the velocity changed or half the ttl has passed, but never faster than the camera can take.
+            if now - self.last_move >= MIN_MOVE_INTERVAL_S and (self.cam is None or self._changed(want, self.cam)
+                                                                 or now - self.last_move >= want[4] * RESEND_FRACTION):
+                return 'move', want
+            return None
+        if self.deadline is not None and now > self.deadline:
+            return 'stop', 'no new command: the last one ran out'
+        if self.session_start is not None and self.deadline is not None and now - self.session_start > MAX_SESSION_S:
+            return 'stop', 'session limit of %d s' % MAX_SESSION_S
+        if self.return_at is not None and self.deadline is None and now >= self.return_at:
+            return 'home', None
+        return None
+
     def _run(self):
         while True:
             with self.cv:
                 if self.stopped:
                     return
-                self.cv.wait_for(lambda: self.stopped or self.mailbox is not None, .1)
+                self.cv.wait(.05)
                 if self.stopped:
                     return
-                item, self.mailbox = self.mailbox, None
-                now = time.monotonic()
-                overdue = self.deadline is not None and item is None and now > self.deadline
-                over = (self.session_start is not None and self.deadline is not None
-                        and now - self.session_start > MAX_SESSION_S)
-                due = (self.return_at is not None and self.deadline is None and item is None and now >= self.return_at)
-            if item is not None:
-                epoch, pan, tilt, zoom, ttl = item
+                todo = self._due(time.monotonic())
+            if todo is None:
+                continue
+            if todo[0] == 'move':
+                epoch, pan, tilt, zoom, ttl, _ = todo[1]
                 try:
                     with self.io_lock:
                         with self.lock:
-                            current = epoch == self.epoch
+                            current = epoch == self.epoch and self.want is not None
+                            if current:
+                                self.last_move = time.monotonic()
                         if current:
                             self.backend.continuous_move(pan, tilt, zoom, ttl)
+                            with self.lock:
+                                if epoch == self.epoch:    # a Stop that arrived during the call has cleared everything: it follows at once
+                                    self.cam = (pan, tilt, zoom)
+                                    self.deadline = time.monotonic() + ttl + WATCHDOG_MARGIN_S
                     with self.lock:
                         self.error = None
                 except ValueError as exc:
                     with self.lock:
                         self.error = str(exc)[:200]
-            elif overdue:
-                self.stop('no new command: the last one ran out', keep_session=True)
-            elif over:
-                self.stop('session limit of %d s' % MAX_SESSION_S, keep_session=True)
-            elif due and not self.locked():
+            elif todo[0] == 'stop':
+                self.stop(todo[1], keep_session=True)
+            elif not self.locked():
                 try:
                     self._go_home('auto return after %d s' % self.hold_s)
                 except ValueError:
@@ -359,12 +429,13 @@ class SimCamera:
     """A virtual PTZ camera over a large still: a crop (centre cx, cy and width fw, in still units) moved by ContinuousMove.
 
     ONVIF signs: +pan looks right, +tilt looks up, +zoom zooms in. Speed is an angular rate: pan kp still-widths per second
-    per unit velocity at any zoom, zoom kz in ln(1/fw) per second per unit; a velocity is applied `latency` after it was
-    sent, runs for its Timeout, and the real velocity follows the commanded one through a first-order lag. GotoPreset slews
+    per unit velocity at any zoom, zoom kz in ln(1/fw) per second per unit; a velocity is applied `latency` after its SOAP call
+    finished, runs for its Timeout, and the real velocity follows the commanded one through a first-order lag. Every motor call
+    (ContinuousMove, Stop, GotoPreset) takes `call` seconds, like the real 20x (about 0.4 s), and calls are serialized by the controller. GotoPreset slews
     to the home pose. Truth for every frame is appended to `truth_path` (index, time, cx, cy, fw).
     """
 
-    def __init__(self, image, out=(1280, 720), kp=.25, kz=1., latency=.3, lag=.15, start=(.5, .5, .8), truth_path=None):
+    def __init__(self, image, out=(1280, 720), kp=.25, kz=1.1, latency=.3, lag=.15, call=.4, start=(.5, .5, .8), truth_path=None):
         import cv2
         self.cv2 = cv2
         self.img = cv2.imread(str(image))
@@ -372,7 +443,7 @@ class SimCamera:
             raise ValueError('--ptz-sim: cannot read the image')
         self.H, self.W = self.img.shape[:2]
         self.out = out
-        self.kp, self.kz, self.latency, self.lag = kp, kz, latency, lag
+        self.kp, self.kz, self.latency, self.lag, self.call_s = kp, kz, latency, lag, call
         self.fw_max = min(1., self.H * out[0] / (self.W * out[1]))
         self.fw_min = self.fw_max / 20
         self.lock = threading.Lock()
@@ -476,6 +547,9 @@ class SimBackend(OnvifBackend):
     def __init__(self, url, profile, camera):
         super().__init__(url, profile, dry_run=True)
         self.camera = camera
+
+    def _delay(self):
+        time.sleep(self.camera.call_s)
 
     def continuous_move(self, pan, tilt, zoom, timeout_s):
         super().continuous_move(pan, tilt, zoom, timeout_s)

@@ -673,7 +673,7 @@ def parser():
     ap.add_argument('--ptz', action='append', default=[], metavar='ptz20x=URL[,profile=0001][,home_preset=1][,hold_s=90][,invert=pan+tilt+zoom]',
                     help='circle mode: let the cloud move this ONVIF PTZ camera (only ptz20x; off unless given; see offload/ptz.py)')
     ap.add_argument('--ptz-dry-run', action='store_true', help='log the exact PTZ SOAP and send nothing')
-    ap.add_argument('--ptz-sim', metavar='IMAGE[,kp=.25][,kz=1][,latency=.3][,lag=.15]', help='development: the ptz20x source is frames cropped from this large still, '
+    ap.add_argument('--ptz-sim', metavar='IMAGE[,kp=.25][,kz=1.1][,latency=.3][,lag=.15][,call=.4]', help='development: the ptz20x source is frames cropped from this large still, '
                     'moved by the PTZ commands (never contacts a camera)')
     return ap
 
@@ -714,7 +714,7 @@ def main(argv=None):
     if args.ptz_sim:
         if not ptz_specs: ptz_specs = [ptz.parse_spec('ptz20x=http://192.0.2.129/onvif/PTZ,hold_s=10')]   # TEST-NET: logged, never sent
         Path(args.folder).mkdir(parents=True, exist_ok=True)
-        image, *options = args.ptz_sim.split(',')                  # IMAGE[,kp=..][,kz=..][,latency=..][,lag=..]: sim dynamics
+        image, *options = args.ptz_sim.split(',')                  # IMAGE[,kp=..][,kz=..][,latency=..][,lag=..][,call=..]: sim dynamics
         sim_camera = ptz.SimCamera(image, truth_path=Path(args.folder) / 'ptz_sim_truth.jsonl',
                                    **{k: float(v) for k, _, v in (o.partition('=') for o in options)})
         config['ptz20x'].update(adapter='sim', configured=True)

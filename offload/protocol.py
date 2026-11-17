@@ -582,7 +582,7 @@ PTZ_FEED_ALIASES = {'cam129': 'ptz20x'}
 PTZ_DURATIONS = (4, 8, 15)
 PTZ_DURATION_RANGE = (3, 30)
 PTZ_MIN_BOX_WIDTH = .03
-PTZ_MAX_TTL_MS = 1000
+PTZ_MAX_TTL_MS = 2000
 
 
 def validate_command(message):
@@ -691,7 +691,7 @@ def _unit(args, key):
 def validate_ptz_command(feed_id, args):
     """The worker-link PTZ command: {do: velocity|stop|back, pan, tilt, zoom, ttl_ms}.
 
-    Only the 20x feed is a PTZ feed. velocity needs ttl_ms (1..1000: the camera stops itself when it runs out) and
+    Only the 20x feed is a PTZ feed. velocity needs ttl_ms (1..2000: the camera stops itself when it runs out) and
     takes pan, tilt, zoom in [-1, 1] (default 0); stop and back (go to the configured home preset) take nothing else.
     Unknown keys are refused. No command writes a preset on the camera.
     """
