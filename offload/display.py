@@ -163,12 +163,44 @@ def needle_display(record, row=None):
     return out
 
 
+# Shown with every v1.35 record. The id never changes, so a tablet notifies once per feed (docs/display.md) and
+# not once per frame; a change of meaning in a later model needs a new id.
+VISIBLE_COUNT_NOTICE = dict(id='needlebox-v135-visible-count', level='info', notify=True,
+                            text='Needlebox v1.35 counts the needles visible in this frame. Hidden cells are not counted '
+                                 'and no count is carried over.')
+
+
+def needle_visible_display(record, row=None):
+    """v1.35 counts the cells visible in this frame: no permanent record, no carried count, so no "New box"."""
+    out = needle_display(record, row)
+    out.pop('actions', None)
+    needlebox = record['engine'].get('metadata', {}).get('needlebox')
+    undetected = needlebox.get('cells_not_detected') if isinstance(needlebox, dict) else None
+    note = None
+    if out['headline']['state'] == 'unknown':
+        note = 'Box not found in this frame'           # an unknown, never a zero
+    elif type(undetected) is int and undetected > 0:
+        # Lattice slots the detector returned nothing for. It does not say why, and a covered cell usually is not
+        # one of them (it reads as class 0), so this is never worded as "hidden".
+        note = f'{undetected} of 40 cells not detected'
+    for entry, key in ((out['headline'], 'label'), (out['rows'][0], 'title')):
+        entry[key] = 'Visible needles'
+        entry.pop('note', None)
+        if note:
+            entry['note'] = note
+    others = [b for b in out.get('banners', []) if b['id'] != VISIBLE_COUNT_NOTICE['id']]
+    out['banners'] = ([dict(VISIBLE_COUNT_NOTICE)] + others)[:4]
+    return out
+
+
 BUILDERS = {'trayvision': functools.partial(engine_display, total_label='Tray total'), 'needlebox': needle_display}
 
 
 def build(record, row=None):
     if not record.get('engine') or not record.get('counter'):
         return None
+    if record['engine'].get('name') == 'needlebox' and record['engine'].get('model_id') == 'needle_count_v135':
+        return needle_visible_display(record, row=row)
     return BUILDERS.get(record['engine']['name'], engine_display)(record, row=row)
 
 

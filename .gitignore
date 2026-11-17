@@ -70,6 +70,7 @@ dist/
 # Secrets: camera login lives in $HOLOMED_CAM_AUTH or ~/.config/holomed/cam_auth, never here
 .env
 .env.*
+/engines/needlebox/product/
 cam_auth
 .cam_auth
 *.pem

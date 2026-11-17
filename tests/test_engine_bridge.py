@@ -576,6 +576,12 @@ class RoutingTests(EngineTestCase):
                 self.assertEqual(state['error'], engine.error)
                 self.assertIsNone(engine.infer(self.frame, meta()))
 
+    def test_a_missing_model_error_names_the_models_the_engine_serves(self):
+        engine = make_engine(self.engine.url)
+        engine.configure(engine_stream(mask_model='engine_reference_nope'))
+        served = [r['model_id'] for r in engine.engines.catalog()]
+        self.assertEqual(engine.error, f"RuntimeError: engine reference does not advertise model 'nope' (it serves {', '.join(served)})")
+
     def test_engine_down_at_configure_keeps_feed_alive_until_it_starts(self):
         url = dead_url()
         engine = make_engine(url)

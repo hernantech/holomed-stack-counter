@@ -19,6 +19,11 @@ def collect_keys(value, keys):
             collect_keys(child, keys)
 
 
+def collect_all(value):
+    keys = set(); collect_keys(value, keys)
+    return keys
+
+
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / 'tests' / 'fixtures' / 'display'
 def load(name): return json.loads((FIX / name).read_text())
@@ -73,7 +78,7 @@ class ValidatorTests(unittest.TestCase):
 
 class FixtureTests(unittest.TestCase):
     def test_label_fixtures_are_valid_records_with_valid_displays(self):
-        for name in ('tv_final', 'tv_provisional', 'needle'):
+        for name in ('tv_final', 'tv_provisional', 'needle', 'needle_v135'):
             r = record(name + '.labels.json'); P.validate_result(r); P.validate_display(r['display'])
         self.assertNotIn('display', P.validate_result(record('legacy.labels.json')))
     def test_fixtures_pin_the_spec_cases(self):
@@ -93,6 +98,18 @@ class FixtureTests(unittest.TestCase):
         g = load('global.state.json')['display']
         self.assertEqual([a.get('input', {}).get('kind') for a in g['actions']], ['number', 'text', 'choice'])
         self.assertTrue(g['banners'][0]['notify'])
+    def test_v135_needle_fixture_is_the_visible_count_with_its_notice(self):
+        from offload import display as D
+        v = record('needle_v135.labels.json')
+        self.assertEqual((v['mask_model'], v['engine']['model_id'], v['engine']['version'], v['count']['kind']),
+                         ('engine_needlebox_needle_count_v135', 'needle_count_v135', 'v1.35', 'visible'))
+        d = v['display']
+        self.assertEqual(d['headline'], dict(label='Visible needles', value='2', state='ok', note='6 of 40 cells not detected'))
+        self.assertEqual([(b['id'], b['level'], b['notify']) for b in d['banners']], [('needlebox-v135-visible-count', 'info', True)])
+        self.assertNotIn('actions', d)
+        self.assertFalse(v['stacks'][0]['held'] or v['stacks'][0]['occluded'] or v['stacks'][0]['provisional'])
+        self.assertEqual(d, D.build({k: x for k, x in v.items() if k != 'display'}))      # the fixture is what the worker builds
+        self.assertLessEqual(set(collect_all(d)), KEYS)                                    # no key outside the version 1 contract
     def test_fixtures_use_every_contract_key(self):
         used = set()                       # collect_keys adds the keys of every dict nested in a display
         for name in ('tv_final.labels.json', 'tv_provisional.labels.json', 'needle.labels.json', 'global.state.json'):

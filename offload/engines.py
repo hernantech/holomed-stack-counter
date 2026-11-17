@@ -628,7 +628,11 @@ class EngineRegistry:
         status = self.status.get(name, {})
         if not status.get('reachable'):
             return status.get('reason') or f'engine {name} unreachable'
-        return status.get('reason') or f'engine {name} does not advertise model {mid!r}'
+        if status.get('reason'):
+            return status['reason']
+        served = ', '.join(r['model_id'] for r in self.known.get(name, []) if r.get('model_id'))
+        # Names what the engine does serve: a saved selection of a replaced model shows what to pick instead.
+        return f'engine {name} does not advertise model {mid!r}' + (f' (it serves {served})' if served else '')
 
     def unreachable(self, full_id):
         """The transport failure reason when this model's engine is down right now, else None."""

@@ -1,0 +1,26 @@
+{
+  "version": "v1.35",
+  "model_id": "needle_count_v135",
+  "archive_url": "https://models.example:18633/datasets/needlebox-v1.35.tar.gz",
+  "archive_sha256": "0a4a8be13cfbcd961a3560fd3d58157b194db9549d7a4331ed7f690d58fe5963",
+  "epoch_index": 12,
+  "completed_epoch": 13,
+  "files": {
+    "models/nbf_v1_35/fusion_meta.json": {
+      "sha256": "88becfd768218cfb52e2b1951f062b95a67cf0e9c6fdcd30046541133bc3ebee",
+      "size": 428
+    },
+    "models/nbf_v1_35/weights/best.pt": {
+      "sha256": "676272129e1203d140cb5bb4bc9ae11199d65cd244da3e187e9e598af2fd5cb0",
+      "size": 40704253
+    },
+    "params/detector/params.json": {
+      "sha256": "4a88040d35515a2ecfbe5c441d4839a4a485a0a14547ed31611b5c3ccde6a5b1",
+      "size": 879
+    },
+    "params/replica_slots_standing.json": {
+      "sha256": "bdcacf370d343fa4a109951a3bfffa1b91b9e514dd7b7de4b7a97365a2bdcd9c",
+      "size": 73096
+    }
+  }
+}

@@ -216,6 +216,7 @@ only for `--after`, not for video; bad input or failure to save exits nonzero. F
 | `tv_final.labels.json` | Values 4, 8, 9, –; third row Check with reads in Details, fourth unreadable; unknown total; four pills. |
 | `tv_provisional.labels.json` | Total 12, settling; Read 1 of 3; two settling rows. |
 | `needle.labels.json` | Held 34, dashed box, cell dots and labels, two alert/warning banners, three layer switches, New box confirmation. |
+| `needle_v135.labels.json` | Visible needles 2 with the note "6 of 40 cells not detected", solid box outline labelled 2, two cell dots, one teal notice banner (and one notification for it), two layer switches, no action button. |
 | `legacy.labels.json` | Existing stack estimate 8, legacy layer controls, no display headline/banners/actions. |
 | `global.state.json` | Global expected-count headline, alert, number/text/disabled-choice actions, above feed content. |
 | `workers.state.json` | System Worker selector with active Thor box and idle H100; no global display. |
@@ -224,6 +225,7 @@ only for `--after`, not for video; bad input or failure to save exits nonzero. F
 build/tablet-mac/HoloTablet.app/Contents/MacOS/HoloTablet --snapshot final.png --replay tests/fixtures/display/tv_final.labels.json --after 2 --tab 0
 build/tablet-mac/HoloTablet.app/Contents/MacOS/HoloTablet --snapshot provisional.png --replay tests/fixtures/display/tv_provisional.labels.json --after 2 --tab 0
 build/tablet-mac/HoloTablet.app/Contents/MacOS/HoloTablet --snapshot layers.png --replay tests/fixtures/display/needle.labels.json --after 2 --tab 1
+build/tablet-mac/HoloTablet.app/Contents/MacOS/HoloTablet --snapshot needle_v135.png --replay tests/fixtures/display/needle_v135.labels.json --after 2 --tab 0
 build/tablet-mac/HoloTablet.app/Contents/MacOS/HoloTablet --snapshot legacy.png --replay tests/fixtures/display/legacy.labels.json --after 2 --tab 0
 build/tablet-mac/HoloTablet.app/Contents/MacOS/HoloTablet --snapshot global.png --replay tests/fixtures/display/global.state.json --replay tests/fixtures/display/needle.labels.json --after 2 --tab 0
 build/tablet-mac/HoloTablet.app/Contents/MacOS/HoloTablet --snapshot workers.png --replay tests/fixtures/display/workers.state.json --after 2 --tab 3

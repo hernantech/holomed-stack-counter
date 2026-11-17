@@ -55,6 +55,11 @@ the exact locally built images and bounded GPU checks that have actually passed.
 For the separately installed SAM3.1 backend, see [the optional SAM3.1 image and checkpoint recipe](SAM31.md).
 It derives from the existing image, verifies all added wheel hashes, and preserves the validated base dependencies.
 
+The needle counter model runs as its own engine container beside this worker (`HOLOMED_ENGINES` entry
+`needlebox=http://127.0.0.1:8785`). Its image, weights and checks are in
+[engines/needlebox/README.md](../../engines/needlebox/README.md); `engines/needlebox/rollout_cloud.sh` builds it on this
+host, swaps it in for the engine on port 8785, moves the worker to matching code and can roll both back.
+
 ## Host prerequisites
 
 Provision Docker Engine with Compose v2, an NVIDIA driver qualified for the selected GPU and CUDA 12.8 (R580 is the
