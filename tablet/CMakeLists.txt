@@ -16,7 +16,7 @@ set(HOLO_BUNDLE_ID "ai.galoislabs.holomed.tablet" CACHE STRING "iOS bundle id / 
 set(HOLO_TEAM_ID "" CACHE STRING "Apple development team id (Xcode > Settings > Accounts)")
 
 qt_add_executable(HoloTablet
-    app/display.h app/display.cpp app/overlay_display.cpp
+    app/display.h app/display.cpp app/overlay_display.cpp app/overlay_ink.cpp
     app/displaycore.h app/displaycore.cpp
     app/main.cpp
     app/backend.cpp app/backend.h
@@ -63,6 +63,7 @@ qt_add_qml_module(HoloTablet
         app/qml/Circle.qml
         app/qml/NumPad.qml
         app/qml/PadKey.qml
+        app/qml/VideoConfirm.qml
 )
 
 qt_add_shaders(HoloTablet "holotablet_shaders"

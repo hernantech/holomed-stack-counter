@@ -6,6 +6,7 @@
 
 #include "estimates.h"
 #include "display.h"
+#include "ink.h"
 #include "rowsmodel.h"
 
 #include <QHash>
@@ -54,6 +55,7 @@ public:
     RowsModel *tags() const { return m_tags; }       // x, y, w, h, text, big, color, textColor, bg, fontSize, padX, radius, bw, weight, struck
     RowsModel *glance() const { return m_glance; }   // x, y, w, h, digits, line, color, struck, digitPx, linePx (Glance mode)
     RowsModel *pulses() const { return m_pulses; }   // color, x, y, w, h, radius (one count-tag fade when a count changes)
+    RowsModel *inkLayer() const { return m_ink; }         // paths (list of QPolygonF), color, width: the operators' freehand ink
     HeatProvider *provider() const { return m_provider; }   // owned by the QML engine once added
 
     void setHiddenLayers(const QSet<QString> &ids);
@@ -66,6 +68,9 @@ public:
     void setEstimates(const QList<StackEst> &e, const QString &tier);
     void setGlance(bool on);
     void pulse(const QList<int> &tracks);
+    // The ink drawn over the picture, in every mode (strokes are fractions of the source frame, so they follow the picture's
+    // zoom and pan like the labels). Independent of the labels: it shows with the overlay off and with no labels.
+    void setInk(const QList<ink::Stroke> &strokes);
     void clear();
     quint32 labelsSeq() const { return m_seq; }
 
@@ -80,6 +85,7 @@ public:
 private:
     void rebuild();
     void rebuildDisplay();
+    void rebuildInk();
     struct RowTarget {                                   // one row-linked shape as drawn, for rowAt()
         QString row;
         QPolygonF poly;                                  // a polygon or a box (closed); a single point for a point shape
@@ -90,7 +96,8 @@ private:
     disp::Display m_display;
     QSet<QString> m_hiddenLayers;
 
-    RowsModel *m_shapes, *m_dots, *m_heat, *m_tags, *m_glance, *m_pulses;
+    RowsModel *m_shapes, *m_dots, *m_heat, *m_tags, *m_glance, *m_pulses, *m_ink;
+    QList<ink::Stroke> m_strokes;
     QList<StackEst> m_est;
     QString m_tier = QStringLiteral("fresh");
     bool m_glanceOn = false;

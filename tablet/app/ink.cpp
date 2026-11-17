@@ -1,5 +1,8 @@
 #include "ink.h"
 
+#include "displaycore.h"
+#include "viewmodel.h"
+
 #include <QJsonArray>
 #include <QStringList>
 #include <algorithm>
@@ -93,6 +96,15 @@ State parse(const QJsonObject &state)
     return s;
 }
 
+QColor color(const QString &name)
+{
+    const QColor accent(QString::fromLatin1(vm::ACCENT));
+    if (name.isEmpty() || name == QLatin1String("accent"))
+        return accent;
+    const dispcore::Rgb c = dispcore::colorOf(name.toStdString());
+    return c.ok ? QColor(c.r, c.g, c.b) : accent;
+}
+
 QString hint(const State &s)
 {
     if (s.strokes.isEmpty())
@@ -102,9 +114,9 @@ QString hint(const State &s)
         if (!st.by.isEmpty() && !names.contains(st.by))
             names.append(st.by);
     QString out = s.strokes.size() == 1 ? QStringLiteral("1 mark") : QStringLiteral("%1 marks").arg(s.strokes.size());
-    if (names.size() == 1 || names.size() == 2)
-        out += QStringLiteral(" · by ") + names.join(QStringLiteral(", "));
-    else if (names.size() > 2)
+    if (names.size() == 1)
+        out += QStringLiteral(" · by ") + names.first();
+    else if (names.size() > 1)
         out += QStringLiteral(" · by %1 tablets").arg(names.size());
     return out;
 }
@@ -139,7 +151,7 @@ QVariantMap addArgs(const QString &feed, const QList<QList<QPointF>> &strokes, q
     for (const auto &stroke : strokes) {
         QVariantList pts;
         for (const QPointF &p : stroke)
-            pts.append(QVariantList{p.x(), p.y()});
+            pts.append(QVariant(QVariantList{p.x(), p.y()}));        // QVariant(): append(QList) would splice the pair in
         out.append(QVariant(pts));
     }
     QVariantMap args{{QStringLiteral("feed"), feed}, {QStringLiteral("do"), QStringLiteral("add")}, {QStringLiteral("strokes"), out},

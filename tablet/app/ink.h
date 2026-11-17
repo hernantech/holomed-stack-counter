@@ -3,6 +3,7 @@
 // send one), the hint shown while drawing, and the shape of the `ink` command's args. Points are fractions of the SOURCE frame.
 #pragma once
 
+#include <QColor>
 #include <QJsonObject>
 #include <QList>
 #include <QPointF>
@@ -35,8 +36,11 @@ struct State {
 // contract (fewer than 2 points, a point outside 0..1) is left out; the rest are kept.
 State parse(const QJsonObject &state);
 
-// "3 marks · by Surgical Tab 3": how many strokes and who drew them ("by 3 tablets" past two names). Empty for no strokes.
+// "3 marks · by Surgical Tab 3": how many strokes and who drew them ("by 3 tablets" when more than one name). Empty for no strokes.
 QString hint(const State &s);
+
+// The colour a stroke is drawn in: accent (the default), a state name, c0..c7 or #rrggbb; anything else is the accent.
+QColor color(const QString &name);
 
 // The points of a captured stroke (any number, in 0..1 of the source frame) thinned to at most kStrokePoints and rounded to
 // 4 decimals, as the command takes them; a stroke of fewer than 2 distinct points gives an empty list.

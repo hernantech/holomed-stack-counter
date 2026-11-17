@@ -10,12 +10,12 @@ CircleCapture {
     visible: backend.ui.strokeLayerOn
 
     Shape {                                             // the stroke as it is drawn
-        visible: backend.ui.circleOn
+        visible: backend.ui.circleOn || backend.ui.drawModeOn
         anchors.fill: parent
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
             strokeColor: Theme.accent
-            strokeWidth: 4
+            strokeWidth: backend.ui.drawModeOn ? 3 : 4
             fillColor: "transparent"
             joinStyle: ShapePath.RoundJoin
             capStyle: ShapePath.RoundCap

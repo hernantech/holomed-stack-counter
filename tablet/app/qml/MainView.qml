@@ -137,6 +137,7 @@ Item {
                 }
                 Circle { objectName: "circle"; anchors.fill: parent }       // circle and note modes: the stroke layer, under the chips
                 NumPad {}                                       // note mode: the number pad, on the side away from the island
+                VideoConfirm {}                                 // draw mode: Clear marks asks here
                 Flow {                                          // chips, 56 px for a Pencil tip or a finger; not in Glance. Right to left,
                     visible: backend.ui.notGlance               // so a narrow tablet wraps the row instead of running off the video
                     layoutDirection: Qt.RightToLeft
@@ -149,6 +150,19 @@ Item {
                     Chip { objectName: "btnZoomIn"; text: "+"; implicitWidth: 56; implicitHeight: 56; fontPx: 28; fill: "#99000000" }
                     Chip { objectName: "btnZoomReset"; visible: backend.ui.zoomed; text: backend.ui.zoomText; implicitHeight: 56; fontPx: 16; fill: "#99000000" }
                     Chip { objectName: "btnZoomOut"; visible: backend.ui.zoomed; text: "−"; implicitWidth: 56; implicitHeight: 56; fontPx: 28; fill: "#99000000" }
+                    Chip { objectName: "btnInkClear"; visible: backend.ui.drawModeOn; text: "Clear"; implicitHeight: 56; fontPx: 16; fill: "#99000000" }
+                    Chip { objectName: "btnInkUndo"; visible: backend.ui.drawModeOn; text: "Undo"; implicitHeight: 56; fontPx: 16; fill: "#99000000" }
+                    Chip {
+                        objectName: "btnDraw"                  // freehand ink: draw on the picture, shared with every tablet
+                        visible: backend.ui.inkVisible
+                        active: backend.ui.drawModeOn
+                        activeBorder: Theme.accent
+                        activeText: Theme.accent
+                        text: "Draw"
+                        implicitHeight: 56
+                        fontPx: 16
+                        fill: "#99000000"
+                    }
                     Chip {
                         objectName: "btnNote"                  // island notes: tap an island, type a number
                         visible: backend.ui.noteVisible
@@ -344,7 +358,7 @@ Item {
                                 Btn { objectName: "gActBtn3"; plainText: true; visible: backend.ui.gAct3Visible; text: backend.ui.gAct3Label; enabled: backend.ui.gAct3Enabled }
                             }
                             ColumnLayout {
-                                visible: backend.ui.actionSheetVisible
+                                visible: backend.ui.actionSheetVisible && !backend.ui.actionSheetOnVideo
                                 Layout.fillWidth: true
                                 spacing: 10
                                 Heading { text: backend.ui.actionSheetTitle; textFormat: Text.PlainText }
@@ -353,7 +367,7 @@ Item {
                                 Select { objectName: "actionChoice"; plainText: true; visible: backend.ui.actionChoiceVisible; model: backend.actionChoices; Layout.fillWidth: true }
                                 RowLayout {
                                     spacing: 8
-                                    Btn { objectName: "actionSend"; text: "Send" }
+                                    Btn { objectName: "actionSend"; text: backend.ui.actionSendLabel }
                                     Btn { objectName: "actionCancel"; text: "Cancel" }
                                 }
                             }

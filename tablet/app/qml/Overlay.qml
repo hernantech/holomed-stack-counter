@@ -57,6 +57,23 @@ Item {
         }
     }
 
+    // The operators' freehand ink: over the outlines, under the pills; shown in every mode, Glance too.
+    Repeater {
+        model: backend.inkModel
+        delegate: Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: model.color
+                strokeWidth: model.width
+                fillColor: "transparent"
+                joinStyle: ShapePath.RoundJoin
+                capStyle: ShapePath.RoundCap
+                PathMultiline { paths: model.paths }
+            }
+        }
+    }
+
     Repeater {
         model: backend.tagsModel
         delegate: Rectangle {
