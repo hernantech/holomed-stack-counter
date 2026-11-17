@@ -54,6 +54,7 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *deviceOptions READ deviceOptions CONSTANT)
     Q_PROPERTY(QObject *glanceModel READ glanceModel CONSTANT)
     Q_PROPERTY(QObject *pulseModel READ pulseModel CONSTANT)
+    Q_PROPERTY(QObject *notesModel READ notesModel CONSTANT)
 
 public:
     void replay(const QJsonArray &messages);
@@ -78,6 +79,7 @@ public:
     QObject *deviceOptions() const;
     QObject *glanceModel() const;
     QObject *pulseModel() const;
+    QObject *notesModel() const;
     Overlay *overlay() const { return m_overlay; }
 
     // Find the controls (objectName) under root and connect them. Call once after the QML is loaded.
@@ -211,6 +213,7 @@ private:
     QString m_displayModel;
     QHash<QString, bool> m_layerOverride;
     RowsModel *m_banners;
+    RowsModel *m_notesList;                                 // the Count tab's list of recent notes
     RowsModel *m_actionChoices;
     RowsModel *m_workerOpts;
     QString m_actionId, m_actionModel;

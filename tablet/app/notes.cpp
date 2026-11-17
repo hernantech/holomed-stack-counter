@@ -63,13 +63,16 @@ QString clockText(const QString &ts)
 QList<QVariantMap> listRows(const State &s)
 {
     QList<QVariantMap> out;
-    for (const Entry &e : s.recent)
+    for (const Entry &e : s.recent) {
+        QString detail = e.hasModel ? QStringLiteral("model %1").arg(e.model) : QStringLiteral("model \u2013");
+        if (!e.by.isEmpty())
+            detail += QStringLiteral(" \u00b7 ") + e.by;
         out.append({{QStringLiteral("time"), clockText(e.ts)},
                     {QStringLiteral("title"), e.title.isEmpty() ? e.island : e.title},
                     {QStringLiteral("value"), e.hasValue ? QString::number(e.value) : QStringLiteral("cleared")},
                     {QStringLiteral("cleared"), !e.hasValue},
-                    {QStringLiteral("model"), e.hasModel ? QStringLiteral("model %1").arg(e.model) : QStringLiteral("model –")},
-                    {QStringLiteral("by"), e.by}});
+                    {QStringLiteral("detail"), detail}});
+    }
     return out;
 }
 

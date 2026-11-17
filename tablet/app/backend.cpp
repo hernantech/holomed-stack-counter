@@ -82,6 +82,7 @@ Backend::Backend(QObject *parent)
       m_counterOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_deviceOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_banners(new RowsModel({"text", "tint", "bg"}, this)),
+      m_notesList(new RowsModel({"time", "title", "value", "cleared", "detail"}, this)),
       m_actionChoices(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_workerOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_statsTimer(new QTimer(this))
@@ -154,6 +155,7 @@ Backend::Backend(QObject *parent)
         m_ui->insert(QString::fromLatin1(k), QString());
     m_ui->insert(QStringLiteral("notesOn"), false);                       // island notes and ink (H100 viewer link only)
     m_ui->insert(QStringLiteral("inkOn"), false);
+    m_ui->insert(QStringLiteral("notesListVisible"), false);              // the Count tab's list of recent notes
     m_ui->insert(QStringLiteral("noteVisible"), false);                   // the Note chip, the mode, the number pad
     m_ui->insert(QStringLiteral("noteModeOn"), false);
     m_ui->insert(QStringLiteral("strokeLayerOn"), false);                 // the stroke layer over the video (circle and note modes)
@@ -241,6 +243,7 @@ QObject *Backend::counterOptions() const { return m_counterOpts; }
 QObject *Backend::deviceOptions() const { return m_deviceOpts; }
 QObject *Backend::glanceModel() const { return m_overlay->glance(); }
 QObject *Backend::pulseModel() const { return m_overlay->pulses(); }
+QObject *Backend::notesModel() const { return m_notesList; }
 
 void Backend::setUi(const QString &k, const QVariant &v)
 {
@@ -938,6 +941,9 @@ void Backend::applyNotes(const QJsonObject &st)
 {
     m_notes = notes::parse(st);
     setUi(QStringLiteral("notesOn"), m_notes.present && m_notes.on);
+    const bool listed = m_notes.present && m_notes.on && !m_notes.recent.isEmpty();
+    m_notesList->setRows(listed ? notes::listRows(m_notes) : QList<QVariantMap>());
+    setUi(QStringLiteral("notesListVisible"), listed);
 }
 
 void Backend::applyInk(const QJsonObject &st)

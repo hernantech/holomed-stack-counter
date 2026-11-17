@@ -357,6 +357,28 @@ Item {
                                     Btn { objectName: "actionCancel"; text: "Cancel" }
                                 }
                             }
+                            ColumnLayout {                                  // the operators' notes, newest first (H100 viewer link)
+                                visible: backend.ui.notesListVisible
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Heading { text: "Notes" }
+                                Repeater {
+                                    model: backend.notesModel
+                                    delegate: ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.rightMargin: 12                      // clear of the scroll bar
+                                        spacing: 1
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Text { text: time; color: Theme.faint; font.pixelSize: 13 }
+                                            Text { text: title; textFormat: Text.PlainText; color: Theme.text; font.pixelSize: 15; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                                            Text { text: value; color: cleared ? Theme.muted : Theme.accent; font.pixelSize: 18; font.weight: Font.DemiBold }
+                                        }
+                                        Text { text: detail; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: 13; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    }
+                                }
+                            }
                             Divider {}
                             Text { text: backend.ui.updateText; color: backend.ui.updateTint; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
                         }

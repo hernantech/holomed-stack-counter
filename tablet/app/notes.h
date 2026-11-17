@@ -35,7 +35,8 @@ State parse(const QJsonObject &state);
 // The clock time of an entry on this tablet ("21:04:12"), "" when the timestamp does not parse.
 QString clockText(const QString &ts);
 
-// The rows of the Count tab's list: time, title, value ("7", or "cleared"), model ("model 8", "model –"), by. Newest first.
+// The rows of the Count tab's list, newest first: time, title, value ("7", or "cleared"), cleared (bool), detail
+// ("model 8 · Surgical Tab 3": the model's own value at that moment, and the device that entered it).
 QList<QVariantMap> listRows(const State &s);
 
 // The args of the `annotate` command. `value` is an int 0..999 or an invalid / null QVariant to clear; `seq` < 0 is left out.
