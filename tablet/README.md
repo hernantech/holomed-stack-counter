@@ -97,8 +97,8 @@ dev-workstation has no Qt 6.11 kits, only NDK r30 and no android-35 platform.
 **On the tablet:**
 - Install Tailscale and sign in: the AGX and the H100 listen on their tailnet addresses only.
 - The app runs full screen (Android 15+ would otherwise draw it under the system bars).
-- **Back** goes one step back: an open drop-down, then Glance mode, then the zoom. With nothing left it sends the app to
-  the background like Home (still connected, counts in the notification). It never quits.
+- **Back** goes one step back: an open drop-down, then Glance mode, then circle mode, then the zoom. With nothing left it
+  sends the app to the background like Home (still connected, counts in the notification). It never quits.
 
 **Decoding on this tablet.** MediaTek's decoder hands an AImageReader surface a vendor buffer format (`0x7f000001`) that
 Android cannot lock as YUV, so the app decodes into MediaCodec byte buffers instead (one copy, about 3 MB a frame at 1080p).
@@ -152,6 +152,62 @@ video's handlers instead. So the app handles it itself (`app/peninput.{h,cpp}`, 
 
 Not done: Pencil squeeze, hover effects, the clean-screen lock. Check on a device: a Pencil tap on a button, on the video
 (pan, tap), on a zoom chip; a Pencil tap in Glance; a palm resting on the video while writing.
+
+## Circle mode (20x PTZ)
+
+Draw a loop around a region of the video with the Pencil or a finger and the 20x camera (feed `ptz20x`) slowly centres and
+zooms until the region fills the frame. The server drives the camera; the tablet captures the region and sends it.
+
+**Controls** (chips in the row at the top right of the video, 56 px, not in Glance; the row sits under the "counts are not
+fresh" banner, which the camera moving puts up):
+- **Circle:** only when the shown feed is `ptz20x` and the server's `state.ptz.ptz20x.enabled` is true. It toggles circle mode and
+  shows in the accent colour while on. Never on the 5x feed or with an old server.
+- **Back:** while `back_saved` is true or the state is `zoomed`. Returns the camera to where it was.
+- **Stop:** while the state is `moving` or `returning`.
+- A word next to them: Zooming…, Settling…, Returning…, Zoomed in, or the server's `msg` (for example "Lost the region");
+  in circle mode with nothing else to say, "Draw around a region".
+- **Layers tab, Circle zoom time:** 4, 8 or 15 s, default 8, kept in the app's settings (`ptz/duration_s`). Limited to the
+  server's `durations` when it sends them (the nearest offered time is used if the saved one is not).
+
+**In circle mode** pinch, pan, wheel zoom and tap on the video are off, and one pointer draws:
+- Once a Pencil has been used in the session (`PenInput`: any Pencil event) only the Pencil draws. A finger draws nothing, and
+  the palm rejection above still applies. With no Pencil a finger draws. A second finger cancels the stroke. A desktop mouse
+  draws too.
+- The stroke shows live. On release its bounding box on screen is taken: under 24 px (the longer side) it is a tap and
+  nothing happens. Otherwise the box is mapped to the source frame, fitted, shown dashed, and sent. The dashed box fades when
+  the server state becomes `moving`, or after 2 s.
+- Circle mode stays on after sending, to retarget. The Circle chip again, Android Back, Glance, another feed, PTZ turned off or
+  a lost link leave it.
+
+**Mapping** (all in C++, `Backend::viewToSource`, `ptz::fitToFrame`): a point of the viewport goes through `zoomRoot` (so the
+tablet's own pinch zoom and pan count) to the unzoomed overlay frame, then `u = (x - ovX) / ovW`, `v = (y - ovY) / ovH`:
+the frame the labels are drawn in. The box is grown about its centre to the frame's aspect and kept inside [0, 1]. A box has
+the frame's aspect when its width over its height in pixels is W/H, which in 0..1 units is width = height: a square on the 16:9
+frame, the 16:9 box on screen.
+
+**Wire** (`cmd` op `ptz`, args always carry `"feed": "ptz20x"`; the reply is the usual one, an error is toasted):
+
+| do | other args |
+|---|---|
+| `circle` | `box` `[x0, y0, x1, y1]` in 0..1 of the source frame, `duration_s`, `seq` (the server frame on screen when the stroke began; left out when unknown) |
+| `back` | none |
+| `stop` | none |
+
+The optional `state.ptz.ptz20x` is `{enabled, state: idle|moving|settling|zoomed|returning|error, back_saved, durations, msg}`.
+While the camera moves the server marks the feed paused, which the existing paused banner covers.
+
+**Without a server:** `--replay` of a `{"t":"state","feed_id":"ptz20x","ptz":{"ptz20x":{"enabled":true,"state":"idle"}}}`
+file shows the chips; a stroke prints `replay: would send {...}` instead of sending it. Checked 2026-11-17 on the Linux desktop
+build (Qt 6.11 gcc_64 under Xvfb, real pointer events): chips and words for idle / moving / zoomed / error, the stroke, the
+dashed box and its fade, a tap doing nothing, the box with the tablet zoomed 1.5x (the sent box matched a hand computation),
+Back and Stop commands, the zoom time and its persistence, Glance leaving circle mode. Finger and Pencil event handling
+(second finger, finger after the Pencil) was driven through Qt's real event pipeline with synthetic touch and tablet events.
+
+**Check on a device:** the Circle chip appears only on the 20x feed with PTZ on, and not in Glance; a Pencil loop draws under the
+tip with no lag and a palm resting on the glass draws nothing; a finger loop works before the Pencil is used and not after; a
+second finger cancels; a tablet pinch-zoomed in before entering circle mode still sends the box that is on screen; the dashed
+box lies on the circled region and fades when the camera starts; Stop, Back and the status word follow the camera; an error
+reply shows in the footer.
 
 ## USB
 

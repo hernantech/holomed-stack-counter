@@ -46,6 +46,7 @@ This came from a UX review (Fable) of the app as it is today: the README, DESIGN
 
 - Touch targets at least 60 px; Mark and Run / Pause 88 px. No swipe gestures; prefer automatic behaviours.
 - **Apple Pencil / S Pen** (2026-11-17) acts as a finger: a press exits Glance and resets the idle clock, and the zoom chips (+, -, reset; 56 px, top right of the video, not in Glance) work with it. While the Pencil is down, or within 1.5 s of its last event (hover counts), a finger that lands on the video is ignored (a resting palm); fingers on buttons and the panel always work. On iPad a double tap on the Pencil cycles the zoom 1x, 2x, 4x about where it last touched the video.
+- **Circle mode, 20x PTZ camera** (2026-11-17): on the `ptz20x` feed with PTZ enabled, a Circle chip (56 px, top right of the video, not in Glance) turns on one-stroke capture: draw a loop around a region with the Pencil or a finger and the camera slowly centres and zooms on it; Back returns it, Stop halts it, and a word beside the chips says what it is doing. Pinch, pan and tap on the video are off meanwhile; once a Pencil has been used only the Pencil draws, and a second finger cancels the stroke.
 
 ## Safety and trust
 
