@@ -605,6 +605,10 @@ class PtzServo:
         else:
             s.stall_s = 0.
         if s.stall_s > 2.5:
+            if self._roster(feed).get('mode') == 'dry-run':
+                return self._finish(feed, s, 'dry run: the commands were logged; the camera did not move')
+            if s.w < 1.1 * s.w0:                                 # the picture never zoomed: not a maximum, no response
+                return self._fail(feed, s, 'the camera did not respond: no zoom seen')
             return self._finish(feed, s, 'the camera is at its maximum zoom')
         if elapsed > 2 * s.T + SETTLE_MAX_S:
             return self._finish(feed, s, 'stopped: the camera was too slow')
