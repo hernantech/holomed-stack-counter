@@ -6,6 +6,11 @@
 #   deploy/thor/deploy.sh --status    what is deployed and whether it is healthy
 #   deploy/thor/deploy.sh --rollback  back to the previous release and its box image
 #
+# Options (with a deploy or --rollback; defaults are unchanged without them):
+#   --no-box     do not build or start the local box container (the portal's one worker slot stays free for
+#                a remote worker such as the H100); the engine image is not needed or checked
+#   --keep-boot  leave holomed-portal.service's enable/disable state as it is (a deploy otherwise enables it at boot)
+#
 # Env: THOR (default user@thor.example).
 #
 # Layout on the Thor (~/holomed):
@@ -25,13 +30,19 @@ THOR=${THOR:-user@thor.example}
 SSH=(ssh -o ControlMaster=no -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=15)
 ACTION=deploy
 REV=HEAD
-case "${1:-}" in
-    --status) ACTION=status ;;
-    --rollback) ACTION=rollback ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
-    "") ;;
-    *) REV=$1 ;;
-esac
+NO_BOX=0
+KEEP_BOOT=0
+for arg in "$@"; do
+    case "$arg" in
+        --status) ACTION=status ;;
+        --rollback) ACTION=rollback ;;
+        --no-box) NO_BOX=1 ;;
+        --keep-boot) KEEP_BOOT=1 ;;
+        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+        -*) echo "unknown option $arg (see --help)" >&2; exit 2 ;;
+        *) REV=$arg ;;
+    esac
+done
 
 # Runs on the Thor for every action; prints what is live.
 read -r -d '' REMOTE_STATUS <<'EOF' || true
@@ -58,14 +69,15 @@ if [ "$ACTION" = rollback ]; then
     "${SSH[@]}" "$THOR" bash -s <<EOF
 set -euo pipefail
 L=~/holomed/state/live
+NO_BOX=$NO_BOX
 PREV=\$(cat \$L/previous_release 2>/dev/null || true)
-[ -n "\$PREV" ] && [ -d ~/holomed/releases/\$PREV ] && [ -f \$L/box.env.prev ] || { echo "nothing to roll back to"; exit 1; }
+[ -n "\$PREV" ] && [ -d ~/holomed/releases/\$PREV ] && { [ "\$NO_BOX" = 1 ] || [ -f \$L/box.env.prev ]; } || { echo "nothing to roll back to"; exit 1; }
 echo "rolling back to \$PREV"
 ln -sfn ~/holomed/releases/\$PREV ~/holomed/releases/current
-cp \$L/box.env.prev \$L/box.env
+[ "\$NO_BOX" = 1 ] || cp \$L/box.env.prev \$L/box.env
 systemctl --user restart holomed-portal.service
 for _ in \$(seq 90); do ss -ltnH | grep -q '127.0.0.1:8771 ' && break; sleep 1; done
-docker compose -p holomed-live --env-file \$L/box.env -f ~/holomed/releases/current/deploy/box/compose.yaml up -d 2>&1 | tail -2
+[ "\$NO_BOX" = 1 ] || docker compose -p holomed-live --env-file \$L/box.env -f ~/holomed/releases/current/deploy/box/compose.yaml up -d 2>&1 | tail -2
 printf 'rev %s\nrolled-back %s\n' "\$PREV" "\$(date -Iseconds)" > \$L/DEPLOYED
 sleep 20
 $REMOTE_STATUS
@@ -78,18 +90,23 @@ if [ "$REV" = HEAD ] && [ -n "$(git -C "$REPO" status --porcelain -- offload mac
     echo "warning: uncommitted changes are NOT shipped (the release is git archive of $SHA)" >&2
 fi
 
-# The engine image is reused. Stop if its code changed since the commit it was built from.
-ENGINE_REV=$("${SSH[@]}" "$THOR" "docker inspect holomed-tvbox:v1 --format '{{index .Config.Labels \"org.opencontainers.image.revision\"}}'")
-[ -n "$ENGINE_REV" ] || { echo "no holomed-tvbox:v1 image on the Thor: run engines/trayvision/build_on_thor.sh first" >&2; exit 1; }
-if ! git -C "$REPO" cat-file -e "$ENGINE_REV^{commit}" 2>/dev/null; then
-    echo "warning: engine image commit $ENGINE_REV is not in this checkout; cannot tell whether the engine is current" >&2
-elif ! git -C "$REPO" diff --quiet "$ENGINE_REV" "$REV" -- engines/trayvision colsr ':(exclude)*.md'; then
-    echo "engines/trayvision or colsr changed since the engine image (holomed-tvbox:v1 = $ENGINE_REV):" >&2
-    git -C "$REPO" diff --stat "$ENGINE_REV" "$REV" -- engines/trayvision colsr ':(exclude)*.md' | tail -5 >&2
-    echo "run engines/trayvision/build_on_thor.sh, then deploy again" >&2
-    exit 1
+# The engine image is reused. Stop if its code changed since the commit it was built from. (Not needed with --no-box.)
+ENGINE_REV=
+if [ "$NO_BOX" = 0 ]; then
+    ENGINE_REV=$("${SSH[@]}" "$THOR" "docker inspect holomed-tvbox:v1 --format '{{index .Config.Labels \"org.opencontainers.image.revision\"}}'")
+    [ -n "$ENGINE_REV" ] || { echo "no holomed-tvbox:v1 image on the Thor: run engines/trayvision/build_on_thor.sh first" >&2; exit 1; }
+    if ! git -C "$REPO" cat-file -e "$ENGINE_REV^{commit}" 2>/dev/null; then
+        echo "warning: engine image commit $ENGINE_REV is not in this checkout; cannot tell whether the engine is current" >&2
+    elif ! git -C "$REPO" diff --quiet "$ENGINE_REV" "$REV" -- engines/trayvision colsr ':(exclude)*.md'; then
+        echo "engines/trayvision or colsr changed since the engine image (holomed-tvbox:v1 = $ENGINE_REV):" >&2
+        git -C "$REPO" diff --stat "$ENGINE_REV" "$REV" -- engines/trayvision colsr ':(exclude)*.md' | tail -5 >&2
+        echo "run engines/trayvision/build_on_thor.sh, then deploy again" >&2
+        exit 1
+    fi
+    echo "deploying $SHA to $THOR (engine image holomed-tvbox:$ENGINE_REV, reused)"
+else
+    echo "deploying $SHA to $THOR (--no-box: no box container is built or started)"
 fi
-echo "deploying $SHA to $THOR (engine image holomed-tvbox:$ENGINE_REV, reused)"
 
 # 1. the release, and the service files from this checkout
 git -C "$REPO" archive --format=tar "$REV" | "${SSH[@]}" "$THOR" "mkdir -p ~/holomed/releases/$SHA ~/holomed/service ~/.config/systemd/user && tar -xf - -C ~/holomed/releases/$SHA"
@@ -97,9 +114,9 @@ git -C "$REPO" archive --format=tar "$REV" | "${SSH[@]}" "$THOR" "mkdir -p ~/hol
 "${SSH[@]}" "$THOR" "cat > ~/.config/systemd/user/holomed-portal.service" < "$HERE/holomed-portal.service"
 
 # 2. on the Thor: box image, switch, restart, verify
-"${SSH[@]}" "$THOR" bash -s "$SHA" "$ENGINE_REV" <<'EOF'
+"${SSH[@]}" "$THOR" bash -s "$SHA" "$ENGINE_REV" "$NO_BOX" "$KEEP_BOOT" <<'EOF'
 set -euo pipefail
-SHA=$1; ENGINE_REV=$2
+SHA=$1; ENGINE_REV=$2; NO_BOX=$3; KEEP_BOOT=$4
 H=~/holomed; L=$H/state/live; REL=$H/releases/$SHA
 mkdir -p "$L/box" && chmod 700 "$L"
 [ -f "$L/worker_token" ] || (umask 077 && $H/venv_app/bin/python -c 'import secrets; print(secrets.token_hex(32))' > "$L/worker_token")
@@ -114,9 +131,11 @@ SITE
     echo "wrote $L/site.env (settings carried over from the old unit)"
 fi
 
-echo "building holomed-box:$SHA"
-(cd "$REL" && nice -n 10 docker build -q -f deploy/box/Dockerfile --build-arg ENGINE_IMAGE=holomed-tvbox:$ENGINE_REV \
-    --label org.opencontainers.image.revision=$SHA -t holomed-box:$SHA . >/dev/null)
+if [ "$NO_BOX" = 0 ]; then
+    echo "building holomed-box:$SHA"
+    (cd "$REL" && nice -n 10 docker build -q -f deploy/box/Dockerfile --build-arg ENGINE_IMAGE=holomed-tvbox:$ENGINE_REV \
+        --label org.opencontainers.image.revision=$SHA -t holomed-box:$SHA . >/dev/null)
+fi
 
 # remember what was live, for --rollback
 PREV=$(basename "$(readlink -f $H/releases/current 2>/dev/null)" 2>/dev/null || true)
@@ -127,12 +146,18 @@ fi
 
 ln -sfn "$REL" $H/releases/current
 systemctl --user daemon-reload
-systemctl --user enable -q holomed-portal.service
+[ "$KEEP_BOOT" = 1 ] || systemctl --user enable -q holomed-portal.service
 systemctl --user restart holomed-portal.service
 for _ in $(seq 150); do ss -ltnH | grep -q '127.0.0.1:8771 ' && break; sleep 1; done
 ss -ltnH | grep -q '127.0.0.1:8771 ' || { echo "portal did not open its worker port; last log lines:"; tail -n 15 "$L/portal.log"; exit 1; }
 
 FP=$(openssl x509 -in "$L/portal/viewers/link_cert.pem" -noout -fingerprint -sha256 | cut -d= -f2)
+if [ "$NO_BOX" = 1 ]; then
+    printf 'rev %s\ndeployed %s\n' "$SHA" "$(date -Iseconds)" > "$L/DEPLOYED"
+    echo "certificate $FP"
+    echo "no box container (--no-box): the portal's worker slot is free"
+    exit 0
+fi
 (umask 077 && cat > "$L/box.env" <<BOX
 HOLOMED_BOX_IMAGE=holomed-box:$SHA
 HOLOMED_EDGE=127.0.0.1:8771
