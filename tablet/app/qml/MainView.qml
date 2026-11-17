@@ -74,18 +74,18 @@ Item {
                     VideoItem { objectName: "video"; anchors.fill: parent }
                     Overlay { x: backend.ui.ovX; y: backend.ui.ovY; width: backend.ui.ovW; height: backend.ui.ovH }
                 }
-                // the video's own gestures are off in circle mode (20x PTZ): the one stroke around a region is taken instead
+                // the video's own gestures are off in a video mode (circle, note, draw): the mode takes the touches instead
                 PinchHandler {
                     objectName: "pinch"
-                    enabled: backend.ui.circleOff
+                    enabled: backend.ui.videoModeOff
                     target: zoomRoot
                     rotationAxis.enabled: false
                     scaleAxis.minimum: 1
                     scaleAxis.maximum: 8
                 }
                 DragHandler { objectName: "pan"; target: zoomRoot; enabled: backend.ui.panEnabled }
-                WheelHandler { enabled: backend.ui.circleOff; target: zoomRoot; property: "scale" }
-                TapHandler { objectName: "zoomTap"; enabled: backend.ui.circleOff }
+                WheelHandler { enabled: backend.ui.videoModeOff; target: zoomRoot; property: "scale" }
+                TapHandler { objectName: "zoomTap"; enabled: backend.ui.videoModeOff }
                 Rectangle {                                     // the takeover: counts that are not fresh say so
                     visible: backend.ui.bannerVisible
                     anchors.left: parent.left

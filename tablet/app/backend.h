@@ -97,9 +97,11 @@ public:
     void pencilDoubleTap();
     // The 20x PTZ camera (cmd op "ptz"): do = "circle" (extra: box, duration_s, seq), "back" or "stop". The feed is always ptz20x.
     void sendPtz(const QString &what, const QVariantMap &extra = {});
-    // Circle mode: the video's own gestures are off and one stroke around a region is taken (circlecapture.h). Only while the
-    // 20x feed is shown with PTZ enabled; leaves by itself when that stops being true.
-    void setCircleMode(bool on);
+    // The video's modes: "" (pinch, pan and tap are the picture's), "circle" (one stroke around a region for the 20x PTZ,
+    // circlecapture.h), "note" (a tap on an island opens the number pad) or "draw" (freehand ink). One at a time, shown as
+    // ui.videoMode; while one is on the video's own gestures are off. A mode that cannot be on now is refused, and one that stops
+    // being available (Glance, another feed, the link lost, the server turning the feature off) is left by itself.
+    void setVideoMode(const QString &mode);
 
     quint64 framesShown() const { return m_frames; }
     quint64 labelsSeen() const { return m_labels; }
@@ -149,7 +151,9 @@ private:
     void applyNotes(const QJsonObject &st);                 // the optional state.notes record (island notes)
     void applyInk(const QJsonObject &st);                   // the optional state.ink record (freehand ink)
     QString viewFeed() const;                               // the feed this tablet shows: ptz5x, ptz20x, realsense ...
-    void updatePtzUi();                                     // what the circle controls show; leaves circle mode when it cannot be on
+    void updatePtzUi();                                     // what the circle controls show; then updateVideoModes()
+    void updateVideoModes();                                // which modes are available now; leaves the one that is not
+    bool modeAvailable(const QString &mode) const;
     int ptzDuration() const;                                // the zoom time to send: the saved choice, as the server's list allows
     void updatePanUi();                                     // the pan gesture: zoomed in and not in circle mode
     void onCircleStarted();                                 // a stroke began: which server frame is on screen
@@ -174,7 +178,7 @@ private:
     QPointer<QObject> m_zoomRoot;
     QPointer<CircleCapture> m_circle;                       // the stroke layer over the video (circlecapture.h)
     QTimer *m_boxTimer;                                     // the dashed region fades 2 s after it was sent
-    bool m_circleOn = false;
+    QString m_videoMode;                                    // "", circle, note or draw (ui.videoMode)
     bool m_ptzEligible = false;                             // the 20x feed is shown, PTZ enabled, online, not Glance
     qint64 m_strokeSeq = -1;                                // the server frame on screen when the stroke began
     PenInput *m_pen = nullptr;                              // iOS / Android: the Pencil as a finger (peninput.h)

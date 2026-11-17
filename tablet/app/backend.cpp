@@ -141,8 +141,9 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("ptzMsg"), QString());
     m_ui->insert(QStringLiteral("ptzDurations"), QVariantList());
     m_ui->insert(QStringLiteral("circleVisible"), false);                 // circle mode: the chip, the mode, the pan gesture
+    m_ui->insert(QStringLiteral("videoMode"), QString());                  // "", circle, note or draw: one at a time
+    m_ui->insert(QStringLiteral("videoModeOff"), true);                    // no mode: the picture's own pinch, pan and tap
     m_ui->insert(QStringLiteral("circleOn"), false);
-    m_ui->insert(QStringLiteral("circleOff"), true);
     m_ui->insert(QStringLiteral("panEnabled"), false);
     for (const char *k : {"ptzBackVisible", "ptzStopVisible", "ptzStatusVisible", "ptzSettingsVisible", "ptzDur0Visible", "ptzDur1Visible", "ptzDur2Visible"})
         m_ui->insert(QString::fromLatin1(k), false);
@@ -296,7 +297,7 @@ void Backend::bind(QObject *root)
     on("btnZoomReset", SIGNAL(clicked()), [this] { resetZoom(); });
     on("btnZoomIn", SIGNAL(clicked()), [this] { zoomStep(kZoomChip, viewportCentre()); });
     on("btnZoomOut", SIGNAL(clicked()), [this] { zoomStep(1.0 / kZoomChip, viewportCentre()); });
-    on("btnCircle", SIGNAL(clicked()), [this] { setCircleMode(!m_circleOn); });
+    on("btnCircle", SIGNAL(clicked()), [this] { setVideoMode(m_videoMode == QLatin1String("circle") ? QString() : QStringLiteral("circle")); });
     on("btnPtzBack", SIGNAL(clicked()), [this] { sendPtz(QStringLiteral("back")); });
     on("btnPtzStop", SIGNAL(clicked()), [this] { sendPtz(QStringLiteral("stop")); });
     for (int i = 0; i < 3; ++i) {                                           // the zoom time: a setting, kept like the others
@@ -722,6 +723,8 @@ void Backend::applyState(const QJsonObject &st)
         m_labelsAt = {};
         m_overlay->clear();
     }
+    if (changedFeed)
+        setVideoMode(QString());                         // a mode belongs to the picture it was entered on
     m_state = st;
     const QVariantMap c = vm::chrome(st);
     for (auto it = c.cbegin(); it != c.cend(); ++it)
@@ -934,8 +937,7 @@ void Backend::updatePtzUi()
     const bool online = m_linkState == QLatin1String("online") || m_replaying;
     m_ptzEligible = online && !m_glance && m_ptz.present && m_ptz.enabled && viewFeed() == ptz::feedId();
     setUi(QStringLiteral("circleVisible"), m_ptzEligible);
-    if (!m_ptzEligible && m_circleOn)
-        setCircleMode(false);
+    updateVideoModes();
     setUi(QStringLiteral("ptzBackVisible"), m_ptzEligible && ptz::canBack(m_ptz));
     setUi(QStringLiteral("ptzStopVisible"), m_ptzEligible && ptz::canStop(m_ptz));
     // a word for the state; in circle mode with nothing else to say, how to use it
@@ -947,7 +949,7 @@ void Backend::updatePtzUi()
         tint = vm::ACCENT;
     else if (m_ptz.state == QLatin1String("idle") && !word.isEmpty())
         tint = vm::WARN;                                                    // the server's last word, e.g. it lost the region
-    if (word.isEmpty() && m_circleOn)
+    if (word.isEmpty() && m_videoMode == QLatin1String("circle"))
         word = QStringLiteral("Draw around a region"), tint = vm::MUTED;
     setUi(QStringLiteral("ptzStatusVisible"), m_ptzEligible && !word.isEmpty());
     setUi(QStringLiteral("ptzStatusText"), word);
@@ -973,26 +975,42 @@ int Backend::ptzDuration() const
 
 void Backend::updatePanUi()
 {
-    setUi(QStringLiteral("panEnabled"), m_ui->value(QStringLiteral("zoomed")).toBool() && !m_circleOn);
+    setUi(QStringLiteral("panEnabled"), m_ui->value(QStringLiteral("zoomed")).toBool() && m_videoMode.isEmpty());
 }
 
-void Backend::setCircleMode(bool on)
+bool Backend::modeAvailable(const QString &mode) const
 {
-    if (on && !m_ptzEligible)
+    if (mode == QLatin1String("circle"))
+        return m_ptzEligible;
+    return false;
+}
+
+void Backend::updateVideoModes()
+{
+    if (!m_videoMode.isEmpty() && !modeAvailable(m_videoMode))
+        setVideoMode(QString());
+}
+
+void Backend::setVideoMode(const QString &mode)
+{
+    if (mode == m_videoMode)
         return;
-    if (on == m_circleOn)
+    if (!mode.isEmpty() && !modeAvailable(mode))
         return;
-    m_circleOn = on;
-    if (!on) {
+    const QString old = m_videoMode;
+    m_videoMode = mode;
+    if (old == QLatin1String("circle")) {                                    // what the mode left on screen goes with it
         m_boxTimer->stop();
         if (m_circle) {
             m_circle->cancel();
             m_circle->hideBox();
         }
     }
-    setUi(QStringLiteral("circleOn"), on);
-    setUi(QStringLiteral("circleOff"), !on);
+    setUi(QStringLiteral("videoMode"), mode);
+    setUi(QStringLiteral("videoModeOff"), mode.isEmpty());
+    setUi(QStringLiteral("circleOn"), mode == QLatin1String("circle"));
     updatePanUi();
+    updatePtzUi();                                                           // the status word says how to use circle mode
 }
 
 QPointF Backend::viewToSource(const QPointF &p) const
@@ -1035,7 +1053,7 @@ void Backend::onCircleStarted()
 
 void Backend::onCircleStroke(const QPolygonF &stroke)
 {
-    if (!m_circleOn || !m_ptzEligible)
+    if (m_videoMode != QLatin1String("circle") || !m_ptzEligible)
         return;
     const QRectF b = ptz::bounds(stroke);                // viewport px
     if (std::max(b.width(), b.height()) < kCircleMinPx)
@@ -1497,7 +1515,7 @@ void Backend::videoOn(bool on)
         command(QStringLiteral("video"), {{QStringLiteral("on"), on}});
 }
 
-// One step per Back: an open drop-down, then Glance mode, then circle mode, then the zoom. With nothing left, the app goes to the background
+// One step per Back: an open drop-down, then Glance mode, then the video mode (circle, note or draw), then the zoom. With nothing left, the app goes to the background
 // as with Home (connected, counts in the notification) instead of quitting.
 void Backend::back()
 {
@@ -1512,8 +1530,8 @@ void Backend::back()
         setGlance(false);
         return;
     }
-    if (m_circleOn) {                                    // circle mode (20x PTZ)
-        setCircleMode(false);
+    if (!m_videoMode.isEmpty()) {                        // circle, note or draw mode
+        setVideoMode(QString());
         return;
     }
     if (auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data()); z && z->scale() > 1.01) {
