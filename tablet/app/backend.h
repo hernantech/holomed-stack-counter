@@ -5,6 +5,7 @@
 // one-slot FrameSlot that the render thread reads; everything else is on the GUI thread.
 #pragma once
 
+#include "analytics.h"
 #include "estimates.h"
 #include "display.h"
 #include "frames.h"
@@ -137,6 +138,9 @@ private:
     void submitAction();
     void refreshCounts(const QList<int> &pulse = {});
     QString tierNow() const;
+    QString obsTier(QString *reason) const;                  // the Stats tab's tier: fresh | stale | paused | ptz | lost | off | wait
+    void statsOnState(const QJsonObject &prev, const QJsonObject &st);    // model / power / feed changes and the notes, for the Stats collector
+    void statsLinkSample();                                  // one link sample (every 5 s)
     void videoOn(bool on);
     void back();                                            // Android Back: one step back, never quit
     void updateKeepAlive();
@@ -269,6 +273,15 @@ private:
     ink::State m_ink;                                       // state.ink: likewise
     QSettings m_settings;
     QTimer *m_statsTimer;
+    Analytics *m_analytics = nullptr;                       // the Stats collector (analytics.h)
+    std::atomic<quint64> m_decResets{0};                    // decoder resets this app asked for (a new connection, the video back on)
+    qint64 m_rttMs = -1;                                    // the last ping's round trip, -1 before the first
+    int m_statTicks = 0;
+    qint64 m_sampleMono = 0;                                // the last link sample: when, and the counters then
+    quint64 m_sampleDec = 0, m_sampleRx = 0, m_sampleVideo = 0, m_sampleShown = 0, m_sampleLost = 0;
+    QString m_prevLinkState;
+    bool m_everOnline = false;
+    QHash<QString, QString> m_statsSeen;                    // what state last said: models, power, feed (for the change events)
 
     QString m_host;
     int m_port = 8770;

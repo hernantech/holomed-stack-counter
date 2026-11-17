@@ -4,6 +4,25 @@
 
 namespace islands {
 
+bool isIsland(const QString &rowId)
+{
+    static const QRegularExpression island(QStringLiteral("^t\\d+$"));
+    return island.match(rowId).hasMatch();
+}
+
+int track(const QString &rowId)
+{
+    return isIsland(rowId) ? rowId.mid(1).toInt() : -1;
+}
+
+bool hasIslands(const disp::Display &d)
+{
+    for (const auto &r : d.rows)
+        if (isIsland(r.id))
+            return true;
+    return false;
+}
+
 Total total(const disp::Display &d)
 {
     static const QRegularExpression island(QStringLiteral("^t\\d+$")), whole(QStringLiteral("^\\d{1,9}$"));

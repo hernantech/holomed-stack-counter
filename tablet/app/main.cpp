@@ -4,6 +4,7 @@
 //   HoloTablet                                    the app
 //   HoloTablet --connect HOST:PORT [--code N]     connect at start (pairs with N the first time)
 //   HoloTablet --snapshot out.png --connect ...   desktop test: render offscreen after --after seconds, save, exit
+#include "analytics.h"
 #include "backend.h"
 #include "overlay.h"
 #include "platform.h"
@@ -44,9 +45,12 @@ int main(int argc, char **argv)
     QCommandLineOption oState(QStringLiteral("state"), QStringLiteral("Snapshot test: render this saved server state (JSON), no link."),
                               QStringLiteral("json"));
     QCommandLineOption oReplay(QStringLiteral("replay"), QStringLiteral("Replay JSON link messages without a connection; repeat for multiple files."), QStringLiteral("file"));
-    QCommandLineOption oTab(QStringLiteral("tab"), QStringLiteral("Snapshot test: show this tab (0-3)."), QStringLiteral("n"));
-    p.addOptions({oConnect, oCode, oSnap, oAfter, oSize, oSettings, oGrab, oGlance, oState, oTab, oReplay});
+    QCommandLineOption oTab(QStringLiteral("tab"), QStringLiteral("Snapshot test: show this tab (0-4)."), QStringLiteral("n"));
+    QCommandLineOption oStatsDir(QStringLiteral("stats-dir"), QStringLiteral("Keep the Stats tab's files in this folder (tests)."), QStringLiteral("dir"));
+    p.addOptions({oConnect, oCode, oSnap, oAfter, oSize, oSettings, oGrab, oGlance, oState, oTab, oReplay, oStatsDir});
     p.process(app);
+    if (p.isSet(oStatsDir))
+        Analytics::setDirectory(p.value(oStatsDir));
     if (p.isSet(oSettings)) {
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, p.value(oSettings));
