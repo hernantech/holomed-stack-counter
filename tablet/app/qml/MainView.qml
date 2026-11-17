@@ -74,18 +74,18 @@ Item {
                     VideoItem { objectName: "video"; anchors.fill: parent }
                     Overlay { x: backend.ui.ovX; y: backend.ui.ovY; width: backend.ui.ovW; height: backend.ui.ovH }
                 }
-                // the video's own gestures are off in circle mode (20x PTZ): the one stroke around a region is taken instead
+                // the video's own gestures are off in a video mode (circle, note, draw): the mode takes the touches instead
                 PinchHandler {
                     objectName: "pinch"
-                    enabled: backend.ui.circleOff
+                    enabled: backend.ui.videoModeOff
                     target: zoomRoot
                     rotationAxis.enabled: false
                     scaleAxis.minimum: 1
                     scaleAxis.maximum: 8
                 }
                 DragHandler { objectName: "pan"; target: zoomRoot; enabled: backend.ui.panEnabled }
-                WheelHandler { enabled: backend.ui.circleOff; target: zoomRoot; property: "scale" }
-                TapHandler { objectName: "zoomTap"; enabled: backend.ui.circleOff }
+                WheelHandler { enabled: backend.ui.videoModeOff; target: zoomRoot; property: "scale" }
+                TapHandler { objectName: "zoomTap"; enabled: backend.ui.videoModeOff }
                 Rectangle {                                     // the takeover: counts that are not fresh say so
                     visible: backend.ui.bannerVisible
                     anchors.left: parent.left
@@ -135,25 +135,45 @@ Item {
                     color: Theme.muted
                     font.pixelSize: 18
                 }
-                Circle { objectName: "circle"; anchors.fill: parent }       // circle mode: the stroke layer, under the chips
-                Row {                                           // chips, 56 px for a Pencil tip or a finger; not in Glance
-                    visible: backend.ui.notGlance
+                Circle { objectName: "circle"; anchors.fill: parent }       // circle and note modes: the stroke layer, under the chips
+                NumPad {}                                       // note mode: the number pad, on the side away from the island
+                VideoConfirm {}                                 // draw mode: Clear marks asks here
+                Flow {                                          // chips, 56 px for a Pencil tip or a finger; not in Glance. Right to left,
+                    visible: backend.ui.notGlance               // so a narrow tablet wraps the row instead of running off the video
+                    layoutDirection: Qt.RightToLeft
+                    anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.margins: 12
                     anchors.topMargin: backend.ui.bannerTop + 4  // under the "counts are not fresh" banner (the camera moving pauses them)
                     spacing: 8
-                    Rectangle {                                 // 20x PTZ: what the camera is doing, in a word
-                        visible: backend.ui.ptzStatusVisible
-                        width: ptzStatus.implicitWidth + 32
-                        height: 56
-                        radius: 28
-                        color: "#99000000"
-                        border.color: Theme.line
-                        Text { id: ptzStatus; anchors.centerIn: parent; text: backend.ui.ptzStatusText; textFormat: Text.PlainText; color: backend.ui.ptzStatusTint; font.pixelSize: 16 }
+                    Chip { objectName: "btnZoomIn"; text: "+"; implicitWidth: 56; implicitHeight: 56; fontPx: 28; fill: "#99000000" }
+                    Chip { objectName: "btnZoomReset"; visible: backend.ui.zoomed; text: backend.ui.zoomText; implicitHeight: 56; fontPx: 16; fill: "#99000000" }
+                    Chip { objectName: "btnZoomOut"; visible: backend.ui.zoomed; text: "−"; implicitWidth: 56; implicitHeight: 56; fontPx: 28; fill: "#99000000" }
+                    Chip { objectName: "btnInkClear"; visible: backend.ui.drawModeOn; text: "Clear"; implicitHeight: 56; fontPx: 16; fill: "#99000000" }
+                    Chip { objectName: "btnInkUndo"; visible: backend.ui.drawModeOn; text: "Undo"; implicitHeight: 56; fontPx: 16; fill: "#99000000" }
+                    Chip {
+                        objectName: "btnDraw"                  // freehand ink: draw on the picture, shared with every tablet
+                        visible: backend.ui.inkVisible
+                        active: backend.ui.drawModeOn
+                        activeBorder: Theme.accent
+                        activeText: Theme.accent
+                        text: "Draw"
+                        implicitHeight: 56
+                        fontPx: 16
+                        fill: "#99000000"
                     }
-                    Chip { objectName: "btnPtzStop"; visible: backend.ui.ptzStopVisible; text: "Stop"; implicitHeight: 56; fontPx: 16; fill: "#99000000" }
-                    Chip { objectName: "btnPtzBack"; visible: backend.ui.ptzBackVisible; text: "Back"; implicitHeight: 56; fontPx: 16; fill: "#99000000" }
+                    Chip {
+                        objectName: "btnNote"                  // island notes: tap an island, type a number
+                        visible: backend.ui.noteVisible
+                        active: backend.ui.noteModeOn
+                        activeBorder: Theme.accent
+                        activeText: Theme.accent
+                        text: "Note"
+                        implicitHeight: 56
+                        fontPx: 16
+                        fill: "#99000000"
+                    }
                     Chip {
                         objectName: "btnCircle"
                         visible: backend.ui.circleVisible
@@ -165,9 +185,26 @@ Item {
                         fontPx: 16
                         fill: "#99000000"
                     }
-                    Chip { objectName: "btnZoomOut"; visible: backend.ui.zoomed; text: "−"; implicitWidth: 56; implicitHeight: 56; fontPx: 28; fill: "#99000000" }
-                    Chip { objectName: "btnZoomReset"; visible: backend.ui.zoomed; text: backend.ui.zoomText; implicitHeight: 56; fontPx: 16; fill: "#99000000" }
-                    Chip { objectName: "btnZoomIn"; text: "+"; implicitWidth: 56; implicitHeight: 56; fontPx: 28; fill: "#99000000" }
+                    Chip { objectName: "btnPtzBack"; visible: backend.ui.ptzBackVisible; text: "Back"; implicitHeight: 56; fontPx: 16; fill: "#99000000" }
+                    Chip { objectName: "btnPtzStop"; visible: backend.ui.ptzStopVisible; text: "Stop"; implicitHeight: 56; fontPx: 16; fill: "#99000000" }
+                    Rectangle {                                 // 20x PTZ: what the camera is doing, in a word
+                        visible: backend.ui.ptzStatusVisible
+                        width: ptzStatus.implicitWidth + 32
+                        height: 56
+                        radius: 28
+                        color: "#99000000"
+                        border.color: Theme.line
+                        Text { id: ptzStatus; anchors.centerIn: parent; text: backend.ui.ptzStatusText; textFormat: Text.PlainText; color: backend.ui.ptzStatusTint; font.pixelSize: 16 }
+                    }
+                    Rectangle {                                 // note and draw mode: what to do, or how many marks there are
+                        visible: backend.ui.modeHintVisible
+                        width: modeHint.implicitWidth + 32
+                        height: 56
+                        radius: 28
+                        color: "#99000000"
+                        border.color: Theme.line
+                        Text { id: modeHint; anchors.centerIn: parent; text: backend.ui.modeHintText; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: 16 }
+                    }
                 }
                 Text {
                     visible: backend.ui.noVideo
@@ -321,7 +358,7 @@ Item {
                                 Btn { objectName: "gActBtn3"; plainText: true; visible: backend.ui.gAct3Visible; text: backend.ui.gAct3Label; enabled: backend.ui.gAct3Enabled }
                             }
                             ColumnLayout {
-                                visible: backend.ui.actionSheetVisible
+                                visible: backend.ui.actionSheetVisible && !backend.ui.actionSheetOnVideo
                                 Layout.fillWidth: true
                                 spacing: 10
                                 Heading { text: backend.ui.actionSheetTitle; textFormat: Text.PlainText }
@@ -330,8 +367,30 @@ Item {
                                 Select { objectName: "actionChoice"; plainText: true; visible: backend.ui.actionChoiceVisible; model: backend.actionChoices; Layout.fillWidth: true }
                                 RowLayout {
                                     spacing: 8
-                                    Btn { objectName: "actionSend"; text: "Send" }
+                                    Btn { objectName: "actionSend"; text: backend.ui.actionSendLabel }
                                     Btn { objectName: "actionCancel"; text: "Cancel" }
+                                }
+                            }
+                            ColumnLayout {                                  // the operators' notes, newest first (H100 viewer link)
+                                visible: backend.ui.notesListVisible
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Heading { text: "Notes" }
+                                Repeater {
+                                    model: backend.notesModel
+                                    delegate: ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.rightMargin: 12                      // clear of the scroll bar
+                                        spacing: 1
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Text { text: time; color: Theme.faint; font.pixelSize: 13 }
+                                            Text { text: title; textFormat: Text.PlainText; color: Theme.text; font.pixelSize: 15; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                                            Text { text: value; color: cleared ? Theme.muted : Theme.accent; font.pixelSize: 18; font.weight: Font.DemiBold }
+                                        }
+                                        Text { text: detail; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: 13; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    }
                                 }
                             }
                             Divider {}

@@ -4,6 +4,7 @@ import QtQuick.Controls.Basic
 // A quiet outlined button.
 Button {
     property bool plainText: false
+    property int fontPx: 0                            // 0: the default size
     id: b
 
     hoverEnabled: true
@@ -15,6 +16,7 @@ Button {
         textFormat: b.plainText ? Text.PlainText : Text.AutoText
         color: Theme.text
         font.weight: Font.Medium
+        font.pixelSize: b.fontPx > 0 ? b.fontPx : 14
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
     }

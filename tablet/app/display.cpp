@@ -73,6 +73,9 @@ Display parse(const QJsonValue &display, bool stateScope)
             s.kind = x.value(QStringLiteral("kind")).toString(); s.color = x.value(QStringLiteral("color")).toString();
             s.label = x.value(QStringLiteral("label")).toString(); s.labelState = x.value(QStringLiteral("label_state")).toString();
             s.layer = x.value(QStringLiteral("layer")).toString(); s.dash = x.value(QStringLiteral("dash")).toBool();
+            // row and note are additive: a bad value is ignored and the outline is still drawn
+            if (str(x, QStringLiteral("row"), 1, 64, true)) s.row = x.value(QStringLiteral("row")).toString();
+            if (str(x, QStringLiteral("note"), 1, 12, true)) s.note = x.value(QStringLiteral("note")).toString();
             const auto pts = x.value(QStringLiteral("pts")).toArray();
             const bool countOk = (s.kind == QLatin1String("polygon") && pts.size() >= 3 && pts.size() <= 256)
                 || (s.kind == QLatin1String("box") && pts.size() == 2) || (s.kind == QLatin1String("point") && pts.size() == 1);
@@ -107,6 +110,8 @@ Display parse(const QJsonValue &display, bool stateScope)
             }
             rowIds.insert(r.id); d.rows.append(r);
         }
+        for (auto &s : d.shapes)                                 // a link to a row the display does not have means nothing
+            if (!s.row.isEmpty() && !rowIds.contains(s.row)) s.row.clear();
     }
     for (const auto &v : o.value(QStringLiteral("banners")).toArray()) {
         if (d.banners.size() >= 4) break;

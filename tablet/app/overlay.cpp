@@ -156,6 +156,7 @@ Overlay::Overlay(QObject *parent)
       m_tags(new RowsModel({"x", "y", "w", "h", "text", "big", "color", "textColor", "bg", "fontSize", "padX", "radius", "bw", "weight", "struck"}, this)),
       m_glance(new RowsModel({"x", "y", "w", "h", "digits", "line", "color", "textColor", "struck", "digitPx", "linePx"}, this)),
       m_pulses(new RowsModel({"color", "x", "y", "w", "h", "radius"}, this)),
+      m_ink(new RowsModel({"paths", "color", "width"}, this)),
       m_provider(new HeatProvider)
 {
 }
@@ -182,6 +183,7 @@ void Overlay::setView(const QRectF &videoRect, QSize frame)
     m_view = videoRect;
     if (!frame.isEmpty())
         m_frame = frame;
+    rebuildInk();
     rebuild();
 }
 
@@ -191,6 +193,7 @@ void Overlay::setZoom(double z)
     if (std::abs(z - m_zoom) < 1e-3)
         return;
     m_zoom = z;
+    rebuildInk();
     rebuild();
 }
 

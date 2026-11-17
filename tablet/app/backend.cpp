@@ -51,6 +51,9 @@ private:
 
 constexpr double kZoomChip = 1.5;                // one press of the + / - chips
 constexpr double kCircleMinPx = 24;              // a stroke whose bounding box is smaller than this on screen is a tap
+constexpr double kTapPx = 24;                    // note mode: a stroke whose bounding box is smaller than this on screen is a tap
+constexpr qint64 kBlinkMs = 1500;                // a display that is missing for less than this is a blink (a state message
+                                                 // clears it for a frame when the model names differ), not a change
 constexpr int kCircleBoxMs = 2000;               // the dashed region stays this long unless the camera starts moving first
 
 const char *const kMinp[] = {"0.05", "0.1", "0.2", "0.3", "0.5"};
@@ -81,6 +84,7 @@ Backend::Backend(QObject *parent)
       m_counterOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_deviceOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_banners(new RowsModel({"text", "tint", "bg"}, this)),
+      m_notesList(new RowsModel({"time", "title", "value", "cleared", "detail"}, this)),
       m_actionChoices(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_workerOpts(new RowsModel({"optLabel", "optOk", "optTint", "optNote", "optNoteVisible", "optActive"}, this)),
       m_statsTimer(new QTimer(this))
@@ -141,8 +145,9 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("ptzMsg"), QString());
     m_ui->insert(QStringLiteral("ptzDurations"), QVariantList());
     m_ui->insert(QStringLiteral("circleVisible"), false);                 // circle mode: the chip, the mode, the pan gesture
+    m_ui->insert(QStringLiteral("videoMode"), QString());                  // "", circle, note or draw: one at a time
+    m_ui->insert(QStringLiteral("videoModeOff"), true);                    // no mode: the picture's own pinch, pan and tap
     m_ui->insert(QStringLiteral("circleOn"), false);
-    m_ui->insert(QStringLiteral("circleOff"), true);
     m_ui->insert(QStringLiteral("panEnabled"), false);
     for (const char *k : {"ptzBackVisible", "ptzStopVisible", "ptzStatusVisible", "ptzSettingsVisible", "ptzDur0Visible", "ptzDur1Visible", "ptzDur2Visible"})
         m_ui->insert(QString::fromLatin1(k), false);
@@ -150,6 +155,24 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("ptzStatusTint"), QString::fromLatin1(vm::TEXT));
     for (const char *k : {"ptzDur0Label", "ptzDur1Label", "ptzDur2Label"})
         m_ui->insert(QString::fromLatin1(k), QString());
+    m_ui->insert(QStringLiteral("notesOn"), false);                       // island notes and ink (H100 viewer link only)
+    m_ui->insert(QStringLiteral("inkOn"), false);
+    m_ui->insert(QStringLiteral("inkVisible"), false);                    // the Draw chip, the mode, Undo and Clear
+    m_ui->insert(QStringLiteral("drawModeOn"), false);
+    m_ui->insert(QStringLiteral("actionSendLabel"), QStringLiteral("Send"));
+    m_ui->insert(QStringLiteral("actionSheetOnVideo"), false);             // the sheet is the tablet's own: shown over the video
+    m_ui->insert(QStringLiteral("notesListVisible"), false);              // the Count tab's list of recent notes
+    m_ui->insert(QStringLiteral("noteVisible"), false);                   // the Note chip, the mode, the number pad
+    m_ui->insert(QStringLiteral("noteModeOn"), false);
+    m_ui->insert(QStringLiteral("strokeLayerOn"), false);                 // the stroke layer over the video (circle and note modes)
+    m_ui->insert(QStringLiteral("padVisible"), false);
+    m_ui->insert(QStringLiteral("padOnRight"), true);
+    m_ui->insert(QStringLiteral("padHasNote"), false);
+    m_ui->insert(QStringLiteral("padCanSend"), false);
+    m_ui->insert(QStringLiteral("padTitle"), QString());
+    m_ui->insert(QStringLiteral("padReadout"), QString());
+    m_ui->insert(QStringLiteral("modeHintVisible"), false);               // a small status pill for note and draw mode
+    m_ui->insert(QStringLiteral("modeHintText"), QString());
     for (const char *k : {"ovX", "ovY", "ovW", "ovH"})
         m_ui->insert(QLatin1String(k), 0.0);
 #ifdef Q_OS_DARWIN
@@ -186,6 +209,23 @@ Backend::Backend(QObject *parent)
 
     connect(m_statsTimer, &QTimer::timeout, this, &Backend::onStats);
     m_statsTimer->start(1000);
+    m_inkTimer = new QTimer(this);
+    m_inkTimer->setSingleShot(true);
+    connect(m_inkTimer, &QTimer::timeout, this, [this] {          // a confirmed stroke the server's ink did not replace in time
+        m_inkJobs.erase(std::remove_if(m_inkJobs.begin(), m_inkJobs.end(), [](const InkJob &j) { return j.state == InkJob::Confirmed; }), m_inkJobs.end());
+        refreshInkLayer();
+    });
+    m_inkWatchdog = new QTimer(this);
+    m_inkWatchdog->setSingleShot(true);
+    connect(m_inkWatchdog, &QTimer::timeout, this, [this] {      // the server answers within a second; 8 s is a lost command
+        const auto sent = [](const InkJob &j) { return j.state == InkJob::Sent; };
+        if (std::any_of(m_inkJobs.cbegin(), m_inkJobs.cend(), sent)) {
+            m_inkJobs.erase(std::remove_if(m_inkJobs.begin(), m_inkJobs.end(), sent), m_inkJobs.end());
+            toast(QStringLiteral("The server did not answer a drawing command"), vm::WARN);
+            refreshInkLayer();
+            pumpInk();
+        }
+    });
     m_boxTimer->setSingleShot(true);
     connect(m_boxTimer, &QTimer::timeout, this, [this] { if (m_circle) m_circle->hideBox(); });
     connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, &Backend::onAppState);
@@ -226,6 +266,8 @@ QObject *Backend::counterOptions() const { return m_counterOpts; }
 QObject *Backend::deviceOptions() const { return m_deviceOpts; }
 QObject *Backend::glanceModel() const { return m_overlay->glance(); }
 QObject *Backend::pulseModel() const { return m_overlay->pulses(); }
+QObject *Backend::notesModel() const { return m_notesList; }
+QObject *Backend::inkModel() const { return m_overlay->inkLayer(); }
 
 void Backend::setUi(const QString &k, const QVariant &v)
 {
@@ -294,7 +336,19 @@ void Backend::bind(QObject *root)
     on("btnZoomReset", SIGNAL(clicked()), [this] { resetZoom(); });
     on("btnZoomIn", SIGNAL(clicked()), [this] { zoomStep(kZoomChip, viewportCentre()); });
     on("btnZoomOut", SIGNAL(clicked()), [this] { zoomStep(1.0 / kZoomChip, viewportCentre()); });
-    on("btnCircle", SIGNAL(clicked()), [this] { setCircleMode(!m_circleOn); });
+    on("btnCircle", SIGNAL(clicked()), [this] { setVideoMode(m_videoMode == QLatin1String("circle") ? QString() : QStringLiteral("circle")); });
+    on("btnNote", SIGNAL(clicked()), [this] { setVideoMode(m_videoMode == QLatin1String("note") ? QString() : QStringLiteral("note")); });
+    for (int i = 0; i < 10; ++i) {                                          // the number pad of a note
+        const QString name = QStringLiteral("padKey%1").arg(i);
+        on(name.toLatin1().constData(), SIGNAL(clicked()), [this, i] { padKey(i); });
+    }
+    on("btnDraw", SIGNAL(clicked()), [this] { setVideoMode(m_videoMode == QLatin1String("draw") ? QString() : QStringLiteral("draw")); });
+    on("btnInkUndo", SIGNAL(clicked()), [this] { queueInk(QStringLiteral("undo")); });
+    on("btnInkClear", SIGNAL(clicked()), [this] { askClearInk(); });
+    on("padClear", SIGNAL(clicked()), [this] { m_padDigits.clear(); m_padFresh = false; updatePadUi(); });
+    on("padSend", SIGNAL(clicked()), [this] { padSend(false); });
+    on("padRemove", SIGNAL(clicked()), [this] { padSend(true); });
+    on("padCancel", SIGNAL(clicked()), [this] { closeNotePad(); });
     on("btnPtzBack", SIGNAL(clicked()), [this] { sendPtz(QStringLiteral("back")); });
     on("btnPtzStop", SIGNAL(clicked()), [this] { sendPtz(QStringLiteral("stop")); });
     for (int i = 0; i < 3; ++i) {                                           // the zoom time: a setting, kept like the others
@@ -334,7 +388,7 @@ void Backend::bind(QObject *root)
     if (m_circle) {
         m_circle->setPen(m_pen);                                            // null on the desktop: the item sees stylus mouse events itself
         connect(m_circle, &CircleCapture::strokeStarted, this, &Backend::onCircleStarted);
-        connect(m_circle, &CircleCapture::strokeFinished, this, &Backend::onCircleStroke);
+        connect(m_circle, &CircleCapture::strokeFinished, this, &Backend::onCaptureStroke);
     }
 
     on("pwRun", SIGNAL(clicked()), [this] { command(QStringLiteral("power"), {{QStringLiteral("state"), QStringLiteral("running")}}); });
@@ -443,6 +497,8 @@ void Backend::bind(QObject *root)
     }
     on("actionSend", SIGNAL(clicked()), [this] { submitAction(); });
     on("actionCancel", SIGNAL(clicked()), [this] { closeActionSheet(); });
+    on("videoActionSend", SIGNAL(clicked()), [this] { submitAction(); });        // the same confirm, over the video (Clear marks)
+    on("videoActionCancel", SIGNAL(clicked()), [this] { closeActionSheet(); });
     on("actionField", SIGNAL(accepted()), [this] { submitAction(); });
     if (QObject *o = m_controls.value(QStringLiteral("actionChoice")))
         QObject::connect(o, SIGNAL(activated(int)), new IntRelay([this](int i) { m_actionChoice = i; }, this), SLOT(fire(int)));
@@ -512,7 +568,7 @@ void Backend::start(const QString &host, int port, const QString &code)
         connectServer(m_host, m_port, QString());
 }
 
-void Backend::command(const QString &op, const QVariantMap &args)
+int Backend::command(const QString &op, const QVariantMap &args)
 {
     const QVariantMap msg{{QStringLiteral("t"), QStringLiteral("cmd")}, {QStringLiteral("id"), m_cmdId + 1},
                           {QStringLiteral("op"), op}, {QStringLiteral("args"), args}};
@@ -520,10 +576,11 @@ void Backend::command(const QString &op, const QVariantMap &args)
         if (m_replaying)                                     // --replay never sends: print what a live link would
             qInfo().noquote() << "replay: would send" << QJsonDocument(QJsonObject::fromVariantMap(msg)).toJson(QJsonDocument::Compact);
         toast(QStringLiteral("Not connected to a server"), vm::WARN);
-        return;
+        return 0;
     }
     ++m_cmdId;
     QMetaObject::invokeMethod(m_link, "send", Qt::QueuedConnection, Q_ARG(QVariantMap, msg));
+    return m_cmdId;
 }
 
 // ---------------------------------------------------------------------- the link
@@ -595,6 +652,7 @@ void Backend::onLinkStatus(const QString &state, const QString &detail)
     refreshServers();
     updatePtzUi();
     if (state != QLatin1String("online")) {
+        dropInkJobs();                                   // nothing drawn here is queued past a lost link
         m_globalDisplay = {};
         setUi(QStringLiteral("statusText"), detail);
         setUi(QStringLiteral("statusTint"), QString::fromLatin1(tint));
@@ -691,14 +749,18 @@ void Backend::onMessage(const QJsonObject &m)
             platform::keepAliveText(text);
         }
     } else if (t == QLatin1String("reply")) {
-        if (!m.value(QStringLiteral("ok")).toBool())
+        const bool ok = m.value(QStringLiteral("ok")).toBool();
+        const bool stroke = inkReply(m.value(QStringLiteral("id")).toInt(), ok);    // a stroke's own feedback is the stroke: no toast for it
+        if (!ok)
             toast(m.value(QStringLiteral("error")).toString(m.value(QStringLiteral("msg")).toString()), vm::BAD);
-        else if (m.value(QStringLiteral("message")).isString())
-            toast(m.value(QStringLiteral("message")).toString(), vm::ACCENT);
-        else if (m.value(QStringLiteral("pending")).toBool())
-            toast(QStringLiteral("Request accepted; applying on the server…"), vm::WARN);
-        else if (m.contains(QStringLiteral("snapshot")))
-            toast(QStringLiteral("Snapshot saved on the server"), vm::ACCENT);
+        else if (!stroke) {
+            if (m.value(QStringLiteral("message")).isString())
+                toast(m.value(QStringLiteral("message")).toString(), vm::ACCENT);
+            else if (m.value(QStringLiteral("pending")).toBool())
+                toast(QStringLiteral("Request accepted; applying on the server…"), vm::WARN);
+            else if (m.contains(QStringLiteral("snapshot")))
+                toast(QStringLiteral("Snapshot saved on the server"), vm::ACCENT);
+        }
     } else if (t == QLatin1String("event") || t == QLatin1String("error")) {
         toast(m.value(QStringLiteral("error")).toString(m.value(QStringLiteral("type")).toString()), t == QLatin1String("error") ? vm::BAD : vm::MUTED);
     }
@@ -720,12 +782,16 @@ void Backend::applyState(const QJsonObject &st)
         m_labelsAt = {};
         m_overlay->clear();
     }
+    if (changedFeed)
+        setVideoMode(QString());                         // a mode belongs to the picture it was entered on
     m_state = st;
     const QVariantMap c = vm::chrome(st);
     for (auto it = c.cbegin(); it != c.cend(); ++it)
         setUi(it.key(), it.value());
     applyPortal(st);
     applyPtz(st);
+    applyNotes(st);
+    applyInk(st);
     refreshCounts();
     const QString empty = vm::emptyNote(st);
     setUi(QStringLiteral("emptyNote"), empty);
@@ -780,6 +846,7 @@ void Backend::applyState(const QJsonObject &st)
     o.heat = tg.value(QStringLiteral("heat")).toBool(false);
     o.minp = tg.value(QStringLiteral("minp")).toDouble(0.2);
     m_overlay->setOptions(o);
+    updateVideoModes();                                  // the overlay was just rebuilt: do the display's rows still have shapes
 }
 
 void Backend::applyPortal(const QJsonObject &st)
@@ -904,6 +971,56 @@ void Backend::applyPtz(const QJsonObject &st)
     updatePtzUi();
 }
 
+// The optional state.notes and state.ink records: absent on every link but the H100's viewer link, then nothing is offered.
+void Backend::applyNotes(const QJsonObject &st)
+{
+    m_notes = notes::parse(st);
+    setUi(QStringLiteral("notesOn"), m_notes.present && m_notes.on);
+    const bool listed = m_notes.present && m_notes.on && !m_notes.recent.isEmpty();
+    m_notesList->setRows(listed ? notes::listRows(m_notes) : QList<QVariantMap>());
+    setUi(QStringLiteral("notesListVisible"), listed);
+}
+
+void Backend::applyInk(const QJsonObject &st)
+{
+    const qint64 prevRev = m_ink.rev;
+    m_ink = ink::parse(st);
+    setUi(QStringLiteral("inkOn"), m_ink.present && m_ink.on);
+    if (m_ink.rev != prevRev) {                          // the server's ink moved on: the strokes it confirmed are in it now
+        m_inkJobs.erase(std::remove_if(m_inkJobs.begin(), m_inkJobs.end(), [](const InkJob &j) { return j.state == InkJob::Confirmed; }), m_inkJobs.end());
+    }
+    refreshInkLayer();
+    updateModeHint();
+}
+
+QString Backend::inkFeed() const
+{
+    return m_ink.feed.isEmpty() ? viewFeed() : m_ink.feed;
+}
+
+bool Backend::inkFeedOk() const
+{
+    const QString shown = viewFeed();
+    return m_ink.feed.isEmpty() || shown.isEmpty() || m_ink.feed == shown;
+}
+
+void Backend::refreshInkLayer()
+{
+    QList<ink::Stroke> all;
+    if (m_ink.present && m_ink.on && inkFeedOk())
+        all = m_ink.strokes;
+    for (const InkJob &j : std::as_const(m_inkJobs))
+        if (j.what == QLatin1String("add") && j.feed == inkFeed())
+            for (const auto &pts : j.strokes) {
+                ink::Stroke s;
+                s.id = QStringLiteral("local");
+                s.color = QStringLiteral("accent");
+                s.pts = pts;
+                all.append(s);
+            }
+    m_overlay->setInk(all);
+}
+
 void Backend::sendPtz(const QString &what, const QVariantMap &extra)
 {
     QVariantMap args{{QStringLiteral("feed"), ptz::feedId()}, {QStringLiteral("do"), what}};
@@ -917,8 +1034,7 @@ void Backend::updatePtzUi()
     const bool online = m_linkState == QLatin1String("online") || m_replaying;
     m_ptzEligible = online && !m_glance && m_ptz.present && m_ptz.enabled && viewFeed() == ptz::feedId();
     setUi(QStringLiteral("circleVisible"), m_ptzEligible);
-    if (!m_ptzEligible && m_circleOn)
-        setCircleMode(false);
+    updateVideoModes();
     setUi(QStringLiteral("ptzBackVisible"), m_ptzEligible && ptz::canBack(m_ptz));
     setUi(QStringLiteral("ptzStopVisible"), m_ptzEligible && ptz::canStop(m_ptz));
     // a word for the state; in circle mode with nothing else to say, how to use it
@@ -930,7 +1046,7 @@ void Backend::updatePtzUi()
         tint = vm::ACCENT;
     else if (m_ptz.state == QLatin1String("idle") && !word.isEmpty())
         tint = vm::WARN;                                                    // the server's last word, e.g. it lost the region
-    if (word.isEmpty() && m_circleOn)
+    if (word.isEmpty() && m_videoMode == QLatin1String("circle"))
         word = QStringLiteral("Draw around a region"), tint = vm::MUTED;
     setUi(QStringLiteral("ptzStatusVisible"), m_ptzEligible && !word.isEmpty());
     setUi(QStringLiteral("ptzStatusText"), word);
@@ -956,26 +1072,198 @@ int Backend::ptzDuration() const
 
 void Backend::updatePanUi()
 {
-    setUi(QStringLiteral("panEnabled"), m_ui->value(QStringLiteral("zoomed")).toBool() && !m_circleOn);
+    setUi(QStringLiteral("panEnabled"), m_ui->value(QStringLiteral("zoomed")).toBool() && m_videoMode.isEmpty());
 }
 
-void Backend::setCircleMode(bool on)
+bool Backend::modeAvailable(const QString &mode) const
 {
-    if (on && !m_ptzEligible)
+    if (mode == QLatin1String("circle"))
+        return m_ptzEligible;
+    if (mode == QLatin1String("note"))
+        return m_noteEligible;
+    if (mode == QLatin1String("draw"))
+        return m_drawEligible;
+    return false;
+}
+
+void Backend::updateVideoModes()
+{
+    const bool online = m_linkState == QLatin1String("online") || m_replaying;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (m_overlay->hasRowTargets())
+        m_rowsSeenMs = now;
+    const bool rows = m_rowsSeenMs && now - m_rowsSeenMs < kBlinkMs;     // row-linked shapes now, or a moment ago
+    m_noteEligible = online && !m_glance && m_notes.present && m_notes.on && rows;
+    setUi(QStringLiteral("noteVisible"), m_noteEligible);
+    m_drawEligible = online && !m_glance && m_ink.present && m_ink.on && inkFeedOk();
+    setUi(QStringLiteral("inkVisible"), m_drawEligible);
+    if (!m_videoMode.isEmpty() && !modeAvailable(m_videoMode))
+        setVideoMode(QString());
+}
+
+void Backend::setVideoMode(const QString &mode)
+{
+    if (mode == m_videoMode)
         return;
-    if (on == m_circleOn)
+    if (!mode.isEmpty() && !modeAvailable(mode))
         return;
-    m_circleOn = on;
-    if (!on) {
+    const QString old = m_videoMode;
+    m_videoMode = mode;
+    if (old == QLatin1String("circle")) {                                    // what the mode left on screen goes with it
         m_boxTimer->stop();
         if (m_circle) {
             m_circle->cancel();
             m_circle->hideBox();
         }
+    } else if (old == QLatin1String("note")) {
+        closeNotePad();
+    } else if (old == QLatin1String("draw") && m_actionLocal) {
+        closeActionSheet();                                                  // the Clear confirm goes with the mode
     }
-    setUi(QStringLiteral("circleOn"), on);
-    setUi(QStringLiteral("circleOff"), !on);
+    if (m_circle) {
+        m_circle->cancel();
+        m_circle->setTapMode(mode == QLatin1String("note"));
+    }
+    setUi(QStringLiteral("videoMode"), mode);
+    setUi(QStringLiteral("videoModeOff"), mode.isEmpty());
+    setUi(QStringLiteral("circleOn"), mode == QLatin1String("circle"));
+    setUi(QStringLiteral("noteModeOn"), mode == QLatin1String("note"));
+    setUi(QStringLiteral("drawModeOn"), mode == QLatin1String("draw"));
+    setUi(QStringLiteral("strokeLayerOn"), !mode.isEmpty());
     updatePanUi();
+    updateModeHint();
+    updatePtzUi();                                                           // the status word says how to use circle mode
+}
+
+void Backend::updateModeHint()
+{
+    QString text;
+    if (m_videoMode == QLatin1String("note"))
+        text = QStringLiteral("Tap an island to note its count");
+    else if (m_videoMode == QLatin1String("draw"))
+        text = m_ink.strokes.isEmpty() ? QStringLiteral("Draw on the picture") : ink::hint(m_ink);
+    setUi(QStringLiteral("modeHintVisible"), !text.isEmpty());
+    setUi(QStringLiteral("modeHintText"), text);
+}
+
+// ---------------------------------------------------------------------- island notes
+const disp::Row *Backend::rowById(const QString &id) const
+{
+    for (const disp::Row &r : m_display.rows)
+        if (r.id == id)
+            return &r;
+    return nullptr;
+}
+
+QString Backend::noteOfRow(const QString &id) const
+{
+    for (const disp::Shape &s : m_display.shapes)
+        if (s.row == id && !s.note.isEmpty())
+            return s.note;
+    return {};
+}
+
+bool Backend::padRowValid()
+{
+    if (rowById(m_padRow)) {
+        m_padMissingMs = 0;
+        return true;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (!m_padMissingMs)
+        m_padMissingMs = now;
+    return now - m_padMissingMs < kBlinkMs;
+}
+
+void Backend::noteTap(const QPolygonF &tap)
+{
+    const QRectF b = ptz::bounds(tap);
+    if (std::max(b.width(), b.height()) >= kTapPx)
+        return;                                          // a drag, not a tap
+    const QString row = rowAtView(b.center());
+    if (row.isEmpty() || !rowById(row)) {
+        toast(QStringLiteral("Tap inside an island"), vm::WARN);
+        return;
+    }
+    openNotePad(row);
+}
+
+void Backend::openNotePad(const QString &row)
+{
+    const disp::Row *r = rowById(row);
+    if (!r)
+        return;
+    m_padRow = row;
+    m_padFeed = m_displayFeed;
+    const QString had = noteOfRow(row);                  // an island that has a note opens with it, and can drop it
+    m_padHadNote = !had.isEmpty();
+    m_padFresh = m_padHadNote;
+    m_padDigits = had;
+    // the pad goes to the side of the video away from the island
+    bool right = true;
+    auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data());
+    QQuickItem *vp = z ? z->parentItem() : nullptr;
+    const QRectF vr = m_video ? m_video->videoRect() : QRectF();
+    const QRectF where = m_overlay->rowBounds(row);
+    if (vp && !vr.isEmpty() && !where.isEmpty())
+        right = z->mapToItem(vp, vr.topLeft() + where.center()).x() < vp->width() / 2;
+    setUi(QStringLiteral("padOnRight"), right);
+    setUi(QStringLiteral("padTitle"), notes::padTitle(r->title, r->value));
+    setUi(QStringLiteral("padHasNote"), m_padHadNote);
+    updatePadUi();
+    setUi(QStringLiteral("padVisible"), true);
+}
+
+void Backend::closeNotePad()
+{
+    m_padRow.clear();
+    m_padFeed.clear();
+    m_padDigits.clear();
+    m_padHadNote = false;
+    m_padFresh = false;
+    m_padMissingMs = 0;
+    setUi(QStringLiteral("padVisible"), false);
+    setUi(QStringLiteral("padTitle"), QString());
+    setUi(QStringLiteral("padHasNote"), false);
+    updatePadUi();
+}
+
+void Backend::updatePadUi()
+{
+    setUi(QStringLiteral("padReadout"), m_padDigits);
+    setUi(QStringLiteral("padCanSend"), !m_padRow.isEmpty() && !m_padDigits.isEmpty());
+}
+
+void Backend::padKey(int digit)
+{
+    if (m_padRow.isEmpty() || digit < 0 || digit > 9)
+        return;
+    QString n = m_padFresh || m_padDigits == QLatin1String("0") ? QString() : m_padDigits;    // typing over a note replaces it; no leading zero
+    n += QChar('0' + digit);
+    if (n.toInt() > m_notes.max)
+        return;                                          // 0 to 999 (or what the server says)
+    m_padDigits = n;
+    m_padFresh = false;
+    updatePadUi();
+}
+
+void Backend::padSend(bool remove)
+{
+    if (m_padRow.isEmpty())
+        return;
+    if (!remove && m_padDigits.isEmpty()) {
+        toast(QStringLiteral("Type a number first"), vm::WARN);
+        return;
+    }
+    const QString feed = m_padFeed;                      // the feed the operator tapped on
+    if (!padRowValid() || feed.isEmpty() || (!m_displayFeed.isEmpty() && m_displayFeed != feed)) {     // the picture changed under the pad
+        closeNotePad();
+        return;
+    }
+    const double seq = m_labelsRec.value(QStringLiteral("seq")).toDouble(-1);
+    command(QStringLiteral("annotate"), notes::annotateArgs(feed, m_padRow, remove ? QVariant() : QVariant(m_padDigits.toInt()),
+                                                            seq >= 0 ? qint64(seq) : -1));
+    closeNotePad();                                      // no pill until the server's record carries the note
 }
 
 QPointF Backend::viewToSource(const QPointF &p) const
@@ -999,15 +1287,36 @@ QPointF Backend::sourceToView(const QPointF &uv) const
     return z->mapToItem(vp, QPointF(r.x() + uv.x() * r.width(), r.y() + uv.y() * r.height()));
 }
 
+QString Backend::rowAtView(const QPointF &p) const
+{
+    auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data());
+    QQuickItem *vp = z ? z->parentItem() : nullptr;
+    const QRectF r = m_video ? m_video->videoRect() : QRectF();
+    if (!vp || r.isEmpty())
+        return {};
+    // the overlay sits on the picture's rectangle inside zoomRoot: its own coordinates are zoomRoot's minus the rectangle's corner
+    return m_overlay->rowAt(z->mapFromItem(vp, p) - r.topLeft(), z->scale());
+}
+
 void Backend::onCircleStarted()
 {
     const FramePtr f = m_slot.latest();                  // the newest decoded frame: the one on screen, or the next
     m_strokeSeq = f && f->seq ? qint64(f->seq) : -1;     // 0: the decoder could not tell
 }
 
+void Backend::onCaptureStroke(const QPolygonF &stroke)
+{
+    if (m_videoMode == QLatin1String("circle"))
+        onCircleStroke(stroke);
+    else if (m_videoMode == QLatin1String("note"))
+        noteTap(stroke);
+    else if (m_videoMode == QLatin1String("draw"))
+        onInkStroke(stroke);
+}
+
 void Backend::onCircleStroke(const QPolygonF &stroke)
 {
-    if (!m_circleOn || !m_ptzEligible)
+    if (m_videoMode != QLatin1String("circle") || !m_ptzEligible)
         return;
     const QRectF b = ptz::bounds(stroke);                // viewport px
     if (std::max(b.width(), b.height()) < kCircleMinPx)
@@ -1033,6 +1342,124 @@ void Backend::onCircleStroke(const QPolygonF &stroke)
     if (m_strokeSeq >= 0)
         extra.insert(QStringLiteral("seq"), m_strokeSeq);
     sendPtz(QStringLiteral("circle"), extra);
+}
+
+// ---------------------------------------------------------------------- freehand ink
+void Backend::onInkStroke(const QPolygonF &stroke)
+{
+    if (m_videoMode != QLatin1String("draw") || !m_drawEligible)
+        return;
+    // View -> source frame, through the tablet's own zoom and pan. The part of the stroke on the picture is kept; what lies on
+    // the black bars beside it is not (each piece on the picture is a stroke of its own).
+    QList<QList<QPointF>> strokes;
+    QPolygonF run;
+    auto flush = [&] {
+        const QList<QPointF> p = ink::prepare(run);
+        if (!p.isEmpty())
+            strokes.append(p);
+        run.clear();
+    };
+    for (const QPointF &v : stroke) {
+        const QPointF s = viewToSource(v);
+        if (s.x() < 0 || s.x() > 1 || s.y() < 0 || s.y() > 1)
+            flush();
+        else
+            run << s;
+    }
+    flush();
+    for (int i = 0; i < strokes.size(); i += ink::kCmdStrokes)
+        queueInk(QStringLiteral("add"), strokes.mid(i, ink::kCmdStrokes));
+}
+
+void Backend::queueInk(const QString &what, const QList<QList<QPointF>> &strokes)
+{
+    if (what == QLatin1String("add") && strokes.isEmpty())
+        return;
+    InkJob j;
+    j.what = what;
+    j.strokes = strokes;
+    j.feed = inkFeed();                                  // the picture it was drawn on, whatever the tablet shows when it is sent
+    j.seq = m_strokeSeq >= 0 ? m_strokeSeq : qint64(m_labelsRec.value(QStringLiteral("seq")).toDouble(-1));
+    m_inkJobs.append(j);
+    refreshInkLayer();                                   // a stroke stays on screen from the moment the pen lifts
+    pumpInk();
+}
+
+void Backend::pumpInk()
+{
+    for (const InkJob &j : std::as_const(m_inkJobs))
+        if (j.state == InkJob::Sent)
+            return;                                      // one in flight at a time
+    for (int i = 0; i < m_inkJobs.size(); ++i) {
+        InkJob &j = m_inkJobs[i];
+        if (j.state != InkJob::Queued)
+            continue;
+        const QVariantMap args = j.what == QLatin1String("add") ? ink::addArgs(j.feed, j.strokes, j.seq) : ink::doArgs(j.feed, j.what);
+        const int id = command(QStringLiteral("ink"), args);
+        if (id) {
+            j.state = InkJob::Sent;
+            j.cmd = id;
+            j.rev = m_ink.rev;
+            m_inkWatchdog->start(8000);
+        } else if (m_replaying) {                        // --replay: nothing answers; a stroke stays as drawn
+            if (j.what == QLatin1String("add")) {
+                j.state = InkJob::Confirmed;
+                j.doneAt = QDateTime::currentMSecsSinceEpoch();
+            } else {
+                m_inkJobs.removeAt(i--);
+            }
+            continue;
+        } else {                                         // no link: the stroke is lost (command() said so)
+            dropInkJobs();
+        }
+        return;
+    }
+}
+
+bool Backend::inkReply(int id, bool ok)
+{
+    for (int i = 0; i < m_inkJobs.size(); ++i) {
+        InkJob &j = m_inkJobs[i];
+        if (j.state != InkJob::Sent || j.cmd != id)
+            continue;
+        const bool add = j.what == QLatin1String("add");
+        m_inkWatchdog->stop();
+        if (!ok || !add || m_ink.rev != j.rev) {         // refused; or an undo / clear; or the server's ink has already moved on
+            m_inkJobs.removeAt(i);
+        } else {
+            j.state = InkJob::Confirmed;                 // drawn here until the server's ink shows it (its next state, a push at once)
+            j.doneAt = QDateTime::currentMSecsSinceEpoch();
+            m_inkTimer->start(2000);
+        }
+        refreshInkLayer();
+        pumpInk();
+        return add && ok;
+    }
+    return false;
+}
+
+void Backend::dropInkJobs()
+{
+    m_inkJobs.clear();
+    m_inkTimer->stop();
+    m_inkWatchdog->stop();
+    refreshInkLayer();
+}
+
+void Backend::askClearInk()
+{
+    if (m_ink.strokes.isEmpty()) {
+        toast(QStringLiteral("No marks to clear"), vm::MUTED);
+        return;
+    }
+    closeActionSheet();
+    m_actionLocal = true;                                // the action sheet's own confirm pattern, for the tablet's own action
+    m_actionId = QStringLiteral("ink.clear");
+    setUi(QStringLiteral("actionSheetTitle"), QStringLiteral("Clear marks"));
+    setUi(QStringLiteral("actionSheetText"), QStringLiteral("Remove all %1 marks on this view, including those drawn on other tablets?").arg(m_ink.strokes.size()));
+    setUi(QStringLiteral("actionSendLabel"), QStringLiteral("Clear"));
+    setUi(QStringLiteral("actionSheetOnVideo"), true);                    // over the video, where the Pencil is, not down the Count tab
+    setUi(QStringLiteral("actionSheetVisible"), true);
 }
 
 // ---------------------------------------------------------------------- video
@@ -1297,7 +1724,12 @@ void Backend::applyDisplay()
         setUi(QStringLiteral("gAct%1Label").arg(i), visible ? a.label : QString());
         setUi(QStringLiteral("gAct%1Enabled").arg(i), visible && a.enabled);
     }
-    if (!m_actionId.isEmpty()) {
+    if (!m_padRow.isEmpty() && (!padRowValid() || (!m_displayFeed.isEmpty() && m_displayFeed != m_padFeed)))
+        closeNotePad();                                  // the island is gone, or the picture is another feed's
+    updateVideoModes();                                  // the display's rows may have gained or lost their shapes
+    if (m_actionLocal && m_videoMode != QLatin1String("draw"))
+        closeActionSheet();                              // the Clear confirm belongs to draw mode
+    if (!m_actionId.isEmpty() && !m_actionLocal) {
         const auto &actions = m_actionGlobal ? m_globalDisplay.actions : m_display.actions;
         const bool exists = std::any_of(actions.cbegin(), actions.cend(), [this](const disp::Action &a) { return a.id == m_actionId && a.enabled && disp::sameAction(a, m_presentedAction); });
         if (!exists || (!m_actionGlobal && (m_actionFeed != m_labelsRec.value(QStringLiteral("feed_id")) || m_actionModel != m_displayModel)))
@@ -1367,6 +1799,13 @@ void Backend::pressAction(bool global, int i)
 void Backend::submitAction()
 {
     if (m_actionId.isEmpty()) return;
+    if (m_actionLocal) {                                 // the tablet's own confirm: Clear ink
+        const bool clear = m_actionId == QLatin1String("ink.clear");
+        closeActionSheet();
+        if (clear)
+            queueInk(QStringLiteral("clear"));
+        return;
+    }
     const auto &actions = m_actionGlobal ? m_globalDisplay.actions : m_display.actions;
     const auto found = std::find_if(actions.cbegin(), actions.cend(), [this](const disp::Action &a) { return a.id == m_actionId && a.enabled && disp::sameAction(a, m_presentedAction); });
     if (found == actions.cend()) { closeActionSheet(); return; }
@@ -1405,6 +1844,9 @@ void Backend::sendAction(const disp::Action &a, bool global, const QVariant &val
 void Backend::closeActionSheet()
 {
     m_actionId.clear();
+    m_actionLocal = false;
+    setUi(QStringLiteral("actionSendLabel"), QStringLiteral("Send"));
+    setUi(QStringLiteral("actionSheetOnVideo"), false);
     m_actionChoice = -1;
     m_actionChoices->setRows({});
     setUi(QStringLiteral("actionSheetVisible"), false);
@@ -1469,7 +1911,7 @@ void Backend::videoOn(bool on)
         command(QStringLiteral("video"), {{QStringLiteral("on"), on}});
 }
 
-// One step per Back: an open drop-down, then Glance mode, then circle mode, then the zoom. With nothing left, the app goes to the background
+// One step per Back: an open drop-down, then Glance mode, then the note's number pad, then the video mode (circle, note or draw), then the zoom. With nothing left, the app goes to the background
 // as with Home (connected, counts in the notification) instead of quitting.
 void Backend::back()
 {
@@ -1484,8 +1926,12 @@ void Backend::back()
         setGlance(false);
         return;
     }
-    if (m_circleOn) {                                    // circle mode (20x PTZ)
-        setCircleMode(false);
+    if (!m_padRow.isEmpty()) {                           // the number pad of a note
+        closeNotePad();
+        return;
+    }
+    if (!m_videoMode.isEmpty()) {                        // circle, note or draw mode
+        setVideoMode(QString());
         return;
     }
     if (auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data()); z && z->scale() > 1.01) {

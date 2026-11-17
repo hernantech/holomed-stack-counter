@@ -9,7 +9,7 @@
 
 namespace disp {
 struct Headline { bool present = false; QString label, value, state, note; };
-struct Shape { QString kind, color, label, labelState, layer; bool dash = false; QList<QPointF> pts; };
+struct Shape { QString kind, color, label, labelState, layer, row, note; bool dash = false; QList<QPointF> pts; };   // row: the row this outline stands for; note: an operator note drawn beside the label
 struct Row { QString id, title, value, state, note; QStringList details; };
 struct Banner { QString id, level, text; bool notify = false; };
 struct Layer { QString id, title, note; bool on = true; };

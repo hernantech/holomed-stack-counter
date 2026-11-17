@@ -8,6 +8,8 @@
 #include "estimates.h"
 #include "display.h"
 #include "frames.h"
+#include "ink.h"
+#include "notes.h"
 #include "ptz.h"
 
 #include <QHash>
@@ -52,6 +54,8 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *deviceOptions READ deviceOptions CONSTANT)
     Q_PROPERTY(QObject *glanceModel READ glanceModel CONSTANT)
     Q_PROPERTY(QObject *pulseModel READ pulseModel CONSTANT)
+    Q_PROPERTY(QObject *notesModel READ notesModel CONSTANT)
+    Q_PROPERTY(QObject *inkModel READ inkModel CONSTANT)
 
 public:
     void replay(const QJsonArray &messages);
@@ -76,6 +80,8 @@ public:
     QObject *deviceOptions() const;
     QObject *glanceModel() const;
     QObject *pulseModel() const;
+    QObject *notesModel() const;
+    QObject *inkModel() const;
     Overlay *overlay() const { return m_overlay; }
 
     // Find the controls (objectName) under root and connect them. Call once after the QML is loaded.
@@ -95,9 +101,11 @@ public:
     void pencilDoubleTap();
     // The 20x PTZ camera (cmd op "ptz"): do = "circle" (extra: box, duration_s, seq), "back" or "stop". The feed is always ptz20x.
     void sendPtz(const QString &what, const QVariantMap &extra = {});
-    // Circle mode: the video's own gestures are off and one stroke around a region is taken (circlecapture.h). Only while the
-    // 20x feed is shown with PTZ enabled; leaves by itself when that stops being true.
-    void setCircleMode(bool on);
+    // The video's modes: "" (pinch, pan and tap are the picture's), "circle" (one stroke around a region for the 20x PTZ,
+    // circlecapture.h), "note" (a tap on an island opens the number pad) or "draw" (freehand ink). One at a time, shown as
+    // ui.videoMode; while one is on the video's own gestures are off. A mode that cannot be on now is refused, and one that stops
+    // being available (Glance, another feed, the link lost, the server turning the feature off) is left by itself.
+    void setVideoMode(const QString &mode);
 
     quint64 framesShown() const { return m_frames; }
     quint64 labelsSeen() const { return m_labels; }
@@ -119,7 +127,7 @@ protected:
     bool eventFilter(QObject *obj, QEvent *ev) override;     // any touch / Pencil press / key: the idle clock, and out of Glance mode
 
 private:
-    void command(const QString &op, const QVariantMap &args = {});
+    int command(const QString &op, const QVariantMap &args = {});    // the command id; 0 when nothing was sent (no link)
     void onLabels(const QJsonObject &m);
     void applyDisplay();
     void notifyBanners();
@@ -144,15 +152,53 @@ private:
     void applyState(const QJsonObject &st);
     void applyPortal(const QJsonObject &st);
     void applyPtz(const QJsonObject &st);                   // the optional state.ptz record -> ui.ptz*
+    void applyNotes(const QJsonObject &st);                 // the optional state.notes record (island notes)
+    void applyInk(const QJsonObject &st);                   // the optional state.ink record (freehand ink)
     QString viewFeed() const;                               // the feed this tablet shows: ptz5x, ptz20x, realsense ...
-    void updatePtzUi();                                     // what the circle controls show; leaves circle mode when it cannot be on
+    void updatePtzUi();                                     // what the circle controls show; then updateVideoModes()
+    void updateVideoModes();                                // which modes are available now; leaves the one that is not
+    bool modeAvailable(const QString &mode) const;
     int ptzDuration() const;                                // the zoom time to send: the saved choice, as the server's list allows
     void updatePanUi();                                     // the pan gesture: zoomed in and not in circle mode
     void onCircleStarted();                                 // a stroke began: which server frame is on screen
-    void onCircleStroke(const QPolygonF &stroke);           // the stroke ended: box, command, dashed outline
+    void onCaptureStroke(const QPolygonF &stroke);          // the stroke layer reported a stroke or a tap: for the mode that is on
+    void onCircleStroke(const QPolygonF &stroke);           // circle mode: box, command, dashed outline
+    void noteTap(const QPolygonF &tap);                     // note mode: the island under the tap -> the number pad
+    void openNotePad(const QString &row);
+    void closeNotePad();
+    void padKey(int digit);
+    void padSend(bool remove);                              // Send (the typed number) or Remove note (null)
+    void updatePadUi();
+    void updateModeHint();                                  // the small status pill for note and draw mode
+    // Draw mode: strokes go to the server one command at a time (add, undo and clear in the order they were made); a stroke
+    // stays drawn here until the server's own ink shows it.
+    struct InkJob {
+        enum State { Queued, Sent, Confirmed };
+        QString what;                                       // add | undo | clear
+        QString feed;                                       // the feed it was drawn on
+        QList<QList<QPointF>> strokes;                      // add: each 0..1 of the source frame, as ink::prepare gives them
+        qint64 seq = -1;
+        State state = Queued;
+        int cmd = 0;                                        // the id of the command while Sent
+        qint64 rev = 0;                                     // the server's ink revision when it was sent
+        qint64 doneAt = 0;                                  // when it was Confirmed (ms since epoch)
+    };
+    void onInkStroke(const QPolygonF &stroke);              // draw mode: a stroke ended -> source coordinates -> a queued add
+    void queueInk(const QString &what, const QList<QList<QPointF>> &strokes = {});
+    void pumpInk();                                         // send the next queued job when none is in flight
+    bool inkReply(int id, bool ok);                         // a reply to the job in flight? (true: it was ours)
+    void refreshInkLayer();                                 // the server's strokes plus the ones not confirmed yet -> the overlay
+    void dropInkJobs();                                     // the link or the picture is gone: nothing queued survives
+    void askClearInk();                                     // Clear: the confirm sheet, then a clear job
+    bool inkFeedOk() const;                                 // state.ink belongs to the feed this tablet shows
+    QString inkFeed() const;
+    const disp::Row *rowById(const QString &id) const;
+    QString noteOfRow(const QString &id) const;             // the operator note the row's outlines carry, "" for none
+    bool padRowValid();                                     // the open pad's row is in the display (or went missing only a moment ago)
     // A point of the video's viewport (screen px) <-> the source frame (0..1 on both axes), through the tablet's own zoom and
     // pan (zoomRoot) and the picture's rectangle in it (the frame the labels use: ovX / ovY / ovW / ovH). Unclamped.
     QPointF viewToSource(const QPointF &p) const;
+    QString rowAtView(const QPointF &p) const;              // the display row a point of the video's viewport means ("" for none)
     QPointF sourceToView(const QPointF &uv) const;
     void setUi(const QString &k, const QVariant &v);
     void toast(const QString &text, const char *tint = nullptr);
@@ -169,7 +215,18 @@ private:
     QPointer<QObject> m_zoomRoot;
     QPointer<CircleCapture> m_circle;                       // the stroke layer over the video (circlecapture.h)
     QTimer *m_boxTimer;                                     // the dashed region fades 2 s after it was sent
-    bool m_circleOn = false;
+    QString m_videoMode;                                    // "", circle, note or draw (ui.videoMode)
+    bool m_noteEligible = false;                            // notes on, the display has row-linked shapes, online, not Glance
+    QString m_padRow, m_padFeed, m_padDigits;               // the open number pad: the row, the feed it was opened on, the typed digits
+    bool m_padHadNote = false;
+    bool m_padFresh = false;
+    qint64 m_rowsSeenMs = 0;                                // when the display last had row-linked shapes (a display can blink out for a frame)
+    qint64 m_padMissingMs = 0;                              // since when the open pad's row has been missing from the display (0: it is there)
+    bool m_drawEligible = false;                            // ink on, the ink is for the feed shown, online, not Glance
+    QList<InkJob> m_inkJobs;                                // in the order made; Confirmed ones wait for the server's ink to show them
+    QTimer *m_inkTimer = nullptr;                           // drops Confirmed jobs the server's ink never replaced
+    QTimer *m_inkWatchdog = nullptr;                        // a command nobody answered must not stall the queue behind it
+    bool m_actionLocal = false;                             // the action sheet holds one of the tablet's own confirms (Clear ink)                                // the pad opened with an existing note: the first digit replaces it
     bool m_ptzEligible = false;                             // the 20x feed is shown, PTZ enabled, online, not Glance
     qint64 m_strokeSeq = -1;                                // the server frame on screen when the stroke began
     PenInput *m_pen = nullptr;                              // iOS / Android: the Pencil as a finger (peninput.h)
@@ -188,6 +245,7 @@ private:
     QString m_displayModel;
     QHash<QString, bool> m_layerOverride;
     RowsModel *m_banners;
+    RowsModel *m_notesList;                                 // the Count tab's list of recent notes
     RowsModel *m_actionChoices;
     RowsModel *m_workerOpts;
     QString m_actionId, m_actionModel;
@@ -207,6 +265,8 @@ private:
     QHash<QString, QPointer<QObject>> m_controls;
     QJsonObject m_state;
     ptz::Camera m_ptz;                                      // state.ptz.ptz20x
+    notes::State m_notes;                                   // state.notes: present only on an H100 viewer link
+    ink::State m_ink;                                       // state.ink: likewise
     QSettings m_settings;
     QTimer *m_statsTimer;
 
