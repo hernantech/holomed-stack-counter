@@ -163,4 +163,6 @@ void keepScreenOn(bool on)
     });
 }
 
+void attachPencilInteraction(QWindow *, std::function<void()>) {}
+
 } // namespace platform

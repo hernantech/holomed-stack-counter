@@ -1333,6 +1333,26 @@ void Backend::zoomStep(double factor, const QPointF &anchor)
     m_overlay->setZoom(z->scale());                      // crisp labels at the new zoom, as when a pinch ends
 }
 
+void Backend::pencilDoubleTap()
+{
+    auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data());
+    QQuickItem *vp = z ? z->parentItem() : nullptr;
+    if (!vp)
+        return;
+    m_lastInputMs = QDateTime::currentMSecsSinceEpoch();   // using the Pencil: no auto-Glance
+    if (m_glance)
+        return;
+    const qreal s = z->scale();
+    const double target = s < 1.5 ? 2.0 : s < 3.0 ? 4.0 : 1.0;
+    QPointF anchor = viewportCentre();
+    if (m_pen && m_pen->hasTouch()) {
+        const QPointF p = vp->mapFromScene(m_pen->lastTouch());
+        if (vp->contains(p))
+            anchor = p;
+    }
+    zoomStep(target / s, anchor);
+}
+
 void Backend::resetZoom()
 {
     if (auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data())) {

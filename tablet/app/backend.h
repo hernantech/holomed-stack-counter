@@ -87,6 +87,9 @@ public:
     // Zoom by `factor` (the scale stays within 1 to 8) with the picture point under `anchor` (viewport coordinates) held in
     // place; the labels are redrawn at the new zoom as after a pinch. The zoom chips and the Pencil's double tap use it.
     void zoomStep(double factor, const QPointF &anchor);
+    // The Apple Pencil's double tap (iOS): zoom 1x -> 2x -> 4x -> 1x about where the Pencil last touched the video, else the
+    // centre of the viewport. Not in Glance (it shows the whole tray).
+    void pencilDoubleTap();
 
     quint64 framesShown() const { return m_frames; }
     quint64 labelsSeen() const { return m_labels; }
