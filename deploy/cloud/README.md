@@ -168,6 +168,9 @@ HOLOMED_THREADS=4
 HOLOMED_VIEWERS=0
 HOLOMED_VIEWER_HOST=127.0.0.1
 HOLOMED_MAX_VIEWERS=8
+# Operator notes log (optional override; a path INSIDE the container, so under /data to stay persistent):
+# default /data/notes, i.e. $HOLOMED_DATA_DIR/notes/notes.jsonl on the host.
+# HOLOMED_NOTES_DIR=/data/notes
 ```
 
 Change worker ID for the Blackwell host. To use another numeric UID/GID, set `HOLOMED_UID` and `HOLOMED_GID`, rebuild

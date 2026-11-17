@@ -32,6 +32,7 @@ services:
       HOLOMED_VIEWERS: ${HOLOMED_VIEWERS:-0}
       HOLOMED_VIEWER_HOST: ${HOLOMED_VIEWER_HOST:-127.0.0.1}
       HOLOMED_VIEWER_FOLDER: /data/viewers
+      HOLOMED_NOTES_DIR: ${HOLOMED_NOTES_DIR:-}   # operator notes log; empty = /data/notes (offload/notes.py)
       HOLOMED_MAX_VIEWERS: ${HOLOMED_MAX_VIEWERS:-8}
       NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
     volumes:
