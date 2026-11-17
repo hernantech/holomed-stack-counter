@@ -311,6 +311,9 @@ class CloudPortal:
             ids={k:view.stream[k] for k in ('stream_id','session_id','config_epoch')}
             if view.labels is not None:ids.update(notes.ids_of(view.labels))
         kw=dict(seq=args['seq'],device=device,cmd_id=cmd_id,ids=ids)
+        servo=self.ptz
+        if args['do']=='add' and servo is not None and (servo.public_state(fid) or {}).get('state') in ('moving','settling','returning'):
+            raise ValueError('the camera is moving: draw when it has stopped')
         if args['do']=='add':message=notes.ink_add(fid,args['strokes'],args['color'],**kw)
         elif args['do']=='undo':message=notes.ink_undo(fid,**kw)
         else:

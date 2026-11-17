@@ -447,6 +447,7 @@ class PtzServo:
                 state.state, state.msg, state.note = RETURNING, '', ''
                 state.return_until = time.monotonic() + BACK_SETTLE_S
         log('back %s' % feed)
+        self._clear_ink(feed)
         self._sync_hold(feed)
         return dict(message='Returning')
 
@@ -487,6 +488,7 @@ class PtzServo:
                     state.state, state.msg, state.note = RETURNING, '', ''
                     state.return_until = now + BACK_SETTLE_S - age
                 log('returning %s (the camera went home by itself)' % feed)
+                self._clear_ink(feed)
         elif state.state == ZOOMED and not away:
             with self.lock:
                 state.state, state.msg, state.note = IDLE, '', ''   # the Thor no longer says the camera is away
@@ -494,6 +496,12 @@ class PtzServo:
             with self.lock:
                 state.state, state.msg, state.note = IDLE, '', ''
             log('home %s' % feed)
+
+    def _clear_ink(self, feed):
+        """Shared ink is pinned to the picture: it goes as soon as the camera starts back, not when counts resume."""
+        notes = getattr(self.portal, 'notes', None)
+        if notes is not None:
+            notes.clear_ink(feed, 'camera move')
 
     def _sync_hold(self, feed):
         view = self.portal.feeds.get(feed)
