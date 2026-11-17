@@ -22,6 +22,7 @@
 
 class LinkClient;
 class Overlay;
+class PenInput;
 class QQmlPropertyMap;
 class QTimer;
 class RowsModel;
@@ -139,6 +140,7 @@ private:
     FrameSlot m_slot;
     QPointer<VideoItem> m_video;
     QPointer<QObject> m_zoomRoot;
+    PenInput *m_pen = nullptr;                              // iOS / Android: the Pencil as a finger (peninput.h)
     bool m_clamping = false;
     QQmlPropertyMap *m_ui;
     Overlay *m_overlay;

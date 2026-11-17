@@ -2,6 +2,7 @@
 
 #include "linkclient.h"
 #include "overlay.h"
+#include "peninput.h"
 #include "platform.h"
 #include "rowsmodel.h"
 #include "videodecoder.h"
@@ -274,6 +275,14 @@ void Backend::bind(QObject *root)
     if (QObject *o = m_controls.value(QStringLiteral("tgAutoGlance")))
         o->setProperty("checked", m_autoGlance);
     qGuiApp->installEventFilter(this);
+#if defined(Q_OS_IOS) || defined(Q_OS_ANDROID)
+    // The Pencil / S Pen acts as a finger. Installed after this filter, so it runs first (last installed, first called):
+    // the mouse events it makes then pass through eventFilter() like a finger's press.
+    if (!m_pen) {
+        m_pen = new PenInput(this);
+        qGuiApp->installEventFilter(m_pen);
+    }
+#endif
 
     on("pwRun", SIGNAL(clicked()), [this] { command(QStringLiteral("power"), {{QStringLiteral("state"), QStringLiteral("running")}}); });
     on("pwPause", SIGNAL(clicked()), [this] { command(QStringLiteral("power"), {{QStringLiteral("state"), QStringLiteral("paused")}}); });
