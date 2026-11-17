@@ -13,9 +13,16 @@ PY_COLSR = env('TV_PY_COLSR', H + '/venv_app/bin/python')    # hinge subprocess:
 COLSR_APP = env('TV_COLSR_APP', H + '/deployment'); COLSR_SUPPORT = env('TV_COLSR_SUPPORT', COLSR_APP + '/colsr')
 WARMUP = env('TV_WARMUP_FRAME', H + '/testdata/frame_live.png')
 PORT = int(env('TV_ENGINE_PORT', '8781')); BIND = env('TV_ENGINE_BIND', '127.0.0.1'); POLY = env('TV_TRAY_POLYGON', E + '/tray_polygon.json')
-APPROX_PX = float(env('TV_POLY_APPROX_PX', '1.5'))
+APPROX_PX = float(env('TV_POLY_APPROX_PX', '1.5'))   # outline simplification in pixels; 0 = none
+if not 0 <= APPROX_PX < float('inf'): raise ValueError('TV_POLY_APPROX_PX must be a finite number of pixels, 0 or more')
 LOG = env('TV_LOG', E + '/live_loop.log')   # container: the code dir is read-only, so the log goes to the state volume
-MODEL_ID = 'tv_h229a'; SCHEMA = 'holomed-engine/1'; ENGINE = dict(name='trayvision', version='tv_20261109')
+# Identity. A second instance (other tray window, newer copy of Sean's tree) runs under another engine name, so both stay
+# on the worker's menu: TV_ENGINE_NAME must equal that instance's name in the worker's HOLOMED_ENGINES.
+MODEL_ID = 'tv_h229a'; SCHEMA = 'holomed-engine/1'
+ENGINE = dict(name=env('TV_ENGINE_NAME', 'trayvision'), version=env('TV_ENGINE_VERSION', 'tv_20261109'))
+LABEL = env('TV_MODEL_LABEL', 'TrayVision (Sean) — SAM 3 + namer + CoLSR h229a hinge count')
+SNAPSHOT = env('TV_SOURCE_SNAPSHOT', '')    # where and when the vendored tree was copied from, shown in the menu row's artifacts
+MIN_POLY, MAX_POLY, MAX_POLYS = 3, 4096, 256   # holomed-engine/1: points per outline, outlines per instance
 
 def scene_polygon(path):
     """The normalised (0..1) tray polygon the harness stillness gate watches (spec 6.1); None if the file is missing or not normalised."""
@@ -29,12 +36,13 @@ def scene_polygon(path):
 
 SCENE = scene_polygon(POLY)
 # counting.vote / scene.polygon (spec 6.1): the read policy Sean's app was validated with; the harness runs the vote, the engine stays one read per call.
-MODEL = dict(id=MODEL_ID, label='TrayVision (Sean) — SAM 3 + namer + CoLSR h229a hinge count', task='count',
+MODEL = dict(id=MODEL_ID, label=LABEL, task='count',
              input=dict(accepts=[[1920, 1080]], color='bgr8', note='validated on 1080p frames (ffmpeg downscale of the 4K camera)'),
              output=dict(grid_wh=[1920, 1080]), classes=['forceps_stack', 'fork', 'retractor', 'scalpel_handle', 'scissors',
              'self_retainer', 'suction', 'suction_accessory', 'tweezers'], counting=dict(per_instance=True, image=True,
              vote=dict(reads=3, interval_s=1.0, match=0.08, floor=1, fixed_sources=['namer_other'], recheck=dict(equal=3, cap=9))),
-             **(dict(scene=dict(polygon=SCENE)) if SCENE else {}), enabled=True, reason='', qualification='single read per frame; Sean\'s 3-read vote + CHECK not applied (harness job)')
+             **(dict(scene=dict(polygon=SCENE)) if SCENE else {}), enabled=True, reason='', qualification='single read per frame; Sean\'s 3-read vote + CHECK not applied (harness job)',
+             **(dict(artifacts=dict(source_snapshot=SNAPSHOT, tray_polygon=os.path.basename(POLY))) if SNAPSHOT else {}))
 ST = dict(ready=False, error=None, warmup_s=None, started=time.time(), n=0); LOCK = threading.Lock(); PROC = [None]
 
 def start_loop():
@@ -66,8 +74,19 @@ def read(frame, timeout=180):
     return d, time.time() - t0
 
 def polygons(m):
+    """Outlines of one island mask, each a polygon the contract accepts (3..4096 points; at most 256 per instance).
+    The size filter runs on the raw contour, but simplifying can collapse a thin fragment (a 3 px strip) to its two end
+    points. Such a fragment keeps its own contour, which has at least 3 points and a real area; nothing is invented and
+    nothing is dropped. An outline that is still too long keeps 4096 of its points, evenly spaced along it."""
     cs, _ = cv2.findContours((m > 0).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    return [[[int(x), int(y)] for x, y in cv2.approxPolyDP(c, APPROX_PX, True).reshape(-1, 2)] for c in cs if cv2.contourArea(c) >= 20 and len(c) >= 3]
+    cs = sorted((c for c in cs if cv2.contourArea(c) >= 20 and len(c) >= MIN_POLY), key=cv2.contourArea, reverse=True)[:MAX_POLYS]
+    out = []
+    for c in cs:
+        p = cv2.approxPolyDP(c, APPROX_PX, True).reshape(-1, 2)
+        if len(p) < MIN_POLY: p = c.reshape(-1, 2)            # simplified to a point or a line: send the contour itself
+        if len(p) > MAX_POLY: p = p[np.linspace(0, len(p) - 1, MAX_POLY).astype(int)]   # one pass, whatever the setting
+        out.append([[int(x), int(y)] for x, y in p])
+    return out
 
 def island_masks(d, isl):
     """island index -> mask: match each island to the m_<k>.png whose pixel count equals its area (live_loop's own numbering differs)."""
