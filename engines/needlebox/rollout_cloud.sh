@@ -13,7 +13,7 @@
 # Only the engine on port 8785 and the worker container are touched. Other engines, their HOLOMED_ENGINES entries and
 # every other setting in the worker's env file stay as they are.
 #
-# Env: HOST (required)   KEY ssh key (default: agent)      ARCHIVE needlebox-v1.35.tar.gz (build only)
+# Env: HOST (required)   KEY ssh key (default: agent)   SSH_OPTS extra ssh options   ARCHIVE needlebox-v1.35.tar.gz (build)
 #      BASE host folder for the release, weights and receipts (default /opt/needlebox-v135)
 #      ENV_FILE worker env file (default /etc/holomed/cloud.env)      WORKER worker container (default: found by image)
 #      OLD_ENGINE container that holds :8785 today (default: found by port)      FRAME a 1080p or 4K picture for smoke
@@ -27,6 +27,8 @@ BASE=${BASE:-/opt/needlebox-v135}
 ENV_FILE=${ENV_FILE:-/etc/holomed/cloud.env}
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 [ -z "${KEY:-}" ] || SSH+=(-o IdentitiesOnly=yes -i "$KEY")
+# shellcheck disable=SC2206  # SSH_OPTS is a list of extra ssh options, split on purpose
+SSH+=(${SSH_OPTS:-})
 SSH+=("$HOST")
 
 # Shell functions every remote step starts with.
