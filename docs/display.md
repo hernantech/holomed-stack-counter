@@ -57,6 +57,24 @@ How the tablet draws it: present only when `display` is an object with `v == 1`,
 
 `args.feed` is the `feed_id` of the `labels` message the operator tapped on; `args.island` a row id of that display; `args.value` an integer 0-999, or `null` to clear (it must be present); `args.seq` (optional) the `seq` of that `labels` message, kept in the log as what the operator saw. The reply comes within 1 s; the new `labels` follow at once, with the note. The command is answered by the H100 portal itself and is never forwarded to a worker or the camera side: a link that cannot take it answers `unknown op` or `notes are not available`, and the tablet must not offer it there.
 
+**(f) Ink: freehand drawing (H100 viewer link only).** An operator draws on the video with a finger or pencil; the strokes show on every viewer of that feed and every drawing is logged. Ink is not part of `display`: a display with an unknown shape type is dropped whole by tablets, so ink travels beside it, in the top-level `ink` key of the `t:"state"` message (old tablets ignore unknown top-level keys of `state`). It sits in the frame, not on a row: points are fractions of the source frame, `[0, 1]` in x and y with the origin at the top left, so it fits any video size.
+
+- *`state.ink`*, sent by the H100 viewer link only, for the viewed feed, in every `state` message (twice a second at most, and at once after every change and on every connect or feed switch): `{"on": true, "feed": "ptz5x", "rev": 7, "max": 64, "strokes": [...]}`. `strokes` is the whole live ink of the feed, oldest first, each `{"id": "s12", "by": "Surgical Tab 3", "ts": "2026-11-17T21:10:03.120Z", "color": "accent", "points": [[0.412, 0.337], [0.418, 0.341], ...]}` (`id` unique within the server run; `by` the name the drawing device was paired with; 2-512 points, 4 decimals). A tablet replaces its ink for `feed` with `strokes` every time (an empty list clears it); `rev` changes with every change of the feed's ink and may be used to skip redrawing. Without `state.ink` (every other link, notably a Thor-paired tablet) the tablet offers no ink control and draws none.
+- *Commands* (viewer link, answered by the H100 portal, never forwarded):
+
+```json
+{"t": "cmd", "id": 61, "op": "ink", "args": {"feed": "ptz5x", "do": "add", "strokes": [[[0.41, 0.33], [0.42, 0.34]], [[0.5, 0.5], [0.6, 0.52]]], "color": "accent", "seq": 118}}
+{"t": "reply", "id": 61, "ok": true, "message": "Drawn"}
+{"t": "cmd", "id": 62, "op": "ink", "args": {"feed": "ptz5x", "do": "undo"}}
+{"t": "reply", "id": 62, "ok": true, "message": "Undone"}
+{"t": "cmd", "id": 63, "op": "ink", "args": {"feed": "ptz5x", "do": "clear"}}
+{"t": "reply", "id": 63, "ok": true, "message": "Cleared"}
+{"t": "reply", "id": 64, "ok": false, "error": "too much ink on this feed (64 strokes): undo or clear first"}
+```
+
+`do: "add"` takes `strokes`: 1 to 8 strokes, each 2 to 512 `[x, y]` points within 0..1 (the server also accepts up to 1024 and simplifies to 512, at about one pixel of the frame; more is refused; the whole command stays below the link's 256 KB). `color` (optional, default `accent`) is `accent`, a STATE name, `c0`..`c7` or `#rrggbb`, and applies to the strokes of that command. `seq` (optional) is the `seq` of the newest `labels` the operator saw; the server uses it to pick the frame for the logged still. `do: "undo"` removes the strokes of the sending device's last add that are still live (error `nothing to undo` otherwise). `do: "clear"` removes all ink of the feed, whoever drew it. A feed holds at most 64 live strokes and 8192 points; an add past either is refused with an error and changes nothing. `args.feed` is the `feed_id` the operator drew on.
+- *Lifetime.* Ink belongs to the feed and stays until a `clear`, a change of the feed's stream configuration (a reconfigure, a power change, a lost link) or a camera move (the PTZ code clears it); every removal that is not an undo is logged with its reason.
+
 **Worker link (camera side and worker; not seen by tablets).** `hello` and `welcome` each gain `caps: ["display"]`; a side sends the new messages only to a peer that announced it. Camera side to worker: `{"type":"action","id":"<uuid>","feed_id":"<stream id>"|null,"action":"<ACTION_ID>","value":...}`. Worker to camera side: `{"type":"action_reply","id":..,"ok":bool,"message"?:..,"error"?:..}` and `{"type":"display","display":{...}|null}`.
 
 **Fixtures** in `tests/fixtures/display/`, each one complete viewer-link message:
