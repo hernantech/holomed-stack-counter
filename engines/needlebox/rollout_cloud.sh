@@ -40,10 +40,14 @@ set -euo pipefail
 BASE='$BASE'; ENV_FILE='$ENV_FILE'; SHA='$SHA'; WORKER='${WORKER:-}'; OLD_ENGINE='${OLD_ENGINE:-}'
 EOF
 read -r -d '' PRELUDE_FN <<'EOF' || true
-if docker ps >/dev/null 2>&1; then D=docker; else D='sudo docker'; fi
+if docker ps >/dev/null 2>&1; then D=docker; E=; else D='sudo docker'; E=sudo; fi
 REL=$BASE/releases/$SHA; PRODUCT=$BASE/product; STATE=$BASE/rollout; FRAMES=$BASE/incoming/frames
 ENGINE_IMAGE=holomed-needlebox:v1.35-$SHA
 envget() { sudo sed -n "s/^$1=//p" "$ENV_FILE" | tail -1; }
+engine_compose() {   # compose for the engine; its variables go through env because sudo drops the caller's
+    $E env NB_IMAGE="$ENGINE_IMAGE" NB_PRODUCT_DIR="$PRODUCT" NB_ENGINE_PORT="${NB_ENGINE_PORT:-8785}" \
+        NB_CONTAINER="${NB_CONTAINER:-needlebox-v135}" docker compose "$@"
+}
 find_worker() {   # the worker container, running or not: by the image in the env file, else by its compose name
     [ -n "$WORKER" ] || WORKER=$($D ps -a --format '{{.Names}} {{.Image}}' | awk -v i="$(envget HOLOMED_IMAGE)" '$2 == i {print $1; exit}')
     [ -n "$WORKER" ] || WORKER=$($D ps -a --format '{{.Names}}' | grep -m1 -E 'holomed-cloud.*worker' || true)
@@ -158,8 +162,8 @@ smoke)
     "${SSH[@]}" "mkdir -p '$BASE/incoming/frames' && cat > '$BASE/incoming/frames/$(basename "$FRAME")'" < "$FRAME"
     remote '
 WORKER_IMAGE=$(new_worker_image); PORT=18785
-up() { NB_IMAGE="$ENGINE_IMAGE" NB_PRODUCT_DIR="$PRODUCT" NB_ENGINE_PORT=$PORT NB_CONTAINER=needlebox-v135-smoke \
-       $D compose -p needlebox-v135-smoke -f "$REL/engines/needlebox/compose.yaml" "$@"; }
+up() { NB_ENGINE_PORT=$PORT NB_CONTAINER=needlebox-v135-smoke engine_compose -p needlebox-v135-smoke \
+       -f "$REL/engines/needlebox/compose.yaml" "$@"; }
 trap "up down >/dev/null 2>&1 || true" EXIT
 up up -d --no-build 2>&1 | tail -1
 for _ in $(seq 90); do health $PORT | grep -q "\"ready\":true" && break; sleep 2; done
@@ -198,7 +202,7 @@ if [ -n "$OLD_ENGINE" ]; then
     $D update --restart=no "$OLD_ENGINE" >/dev/null
     $D stop -t 20 "$OLD_ENGINE" >/dev/null
 fi
-NB_IMAGE="$ENGINE_IMAGE" NB_PRODUCT_DIR="$PRODUCT" $D compose -f "$REL/engines/needlebox/compose.yaml" up -d --no-build 2>&1 | tail -1
+engine_compose -f "$REL/engines/needlebox/compose.yaml" up -d --no-build 2>&1 | tail -1
 for _ in $(seq 90); do health 8785 | grep -q "\"version\":\"v1.35\"" && break; sleep 2; done
 health 8785 | grep -q "\"version\":\"v1.35\"" || { echo "v1.35 engine not ready on 8785:"; $D logs --tail 30 needlebox-v135; exit 1; }
 echo "engine    $(health 8785)"
