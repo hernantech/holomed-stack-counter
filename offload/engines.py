@@ -458,11 +458,15 @@ def _iou(a, b):
 
 
 class IslandTracker:
-    """Stable per-feed island ids across reads (reset on every configure)."""
+    """Stable per-feed island ids across reads (reset on every configure).
+
+    `epoch` names this tracker: ids never repeat within one, and a new tracker (every configure) renumbers from 1, so
+    anything keyed by an island id (operator notes) must carry the epoch too. to_record stamps it on every record."""
     IOU, MAX_MISSED = .3, 5
 
     def __init__(self):
         self.tracks, self.next_id, self.update_index = {}, 1, 0
+        self.epoch = uuid.uuid4().hex
 
     def assign(self, instances):
         self.update_index += 1
@@ -744,6 +748,7 @@ class EngineRegistry:
             rate_hz=1000 / max(elapsed, 1e-6),
             engine=dict(name=name, version=row['engine_version'], model_id=read['model_id'], frame_identity=read['identity'],
                         metadata=raw['metadata'], sent_wh=read['sent_wh']))
+        record['engine']['islands_epoch'] = tracker.epoch
         if read.get('case_id') is not None:
             record['engine']['case_id'] = read['case_id']
         if 'alerts' in raw:

@@ -31,12 +31,15 @@ def _text(value, limit):
     return value if len(value) <= limit else value[:limit - 1] + '…'
 
 
-def _outlines(item, color, layer, label, state=None):
+def _outlines(item, color, layer, label, state=None, row_id=None):
     shapes = [dict(kind='polygon', pts=poly, color=color, layer=layer) for poly in item.get('polys', [])]
     if not shapes:
         box = item.get('roi', item.get('xyxy'))
         if box:
             shapes = [dict(kind='box', pts=[box[:2], box[2:]], color=color, layer=layer)]
+    if row_id is not None:
+        for shape in shapes:
+            shape['row'] = row_id       # the outline of that display row: what a tap on it means (docs/display.md (e))
     if shapes:
         shapes[0]['label'] = _text(label, 24)
         if state:
@@ -117,7 +120,7 @@ def engine_display(record, row=None, total_label='Total'):
         if details:
             entry['details'] = details
         rows.append(entry)
-        shapes.extend(_outlines(stack, state, 'counted', value, state))
+        shapes.extend(_outlines(stack, state, 'counted', value, state, row_id=entry['id']))
     counted = {s['track'] for s in stacks}
     for inst in record.get('instances', []):
         if inst.get('track') not in counted:
@@ -201,7 +204,10 @@ def build(record, row=None):
         return None
     if record['engine'].get('name') == 'needlebox' and record['engine'].get('model_id') == 'needle_count_v135':
         return needle_visible_display(record, row=row)
-    return BUILDERS.get(record['engine']['name'], engine_display)(record, row=row)
+    name = record['engine']['name']
+    if name.startswith('trayvision'):       # every TrayVision instance (trayvision, trayvision1117, ...) reads "Tray total"
+        name = 'trayvision'
+    return BUILDERS.get(name, engine_display)(record, row=row)
 
 
 def attach(record, row=None, log=None):

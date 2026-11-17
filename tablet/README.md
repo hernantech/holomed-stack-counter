@@ -303,6 +303,7 @@ only for `--after`, not for video; bad input or failure to save exits nonzero. F
 | Fixture | Expected view |
 |---|---|
 | `tv_final.labels.json` | Values 4, 8, 9, –; third row Check with reads in Details, fourth unreadable; unknown total; four pills; a TOTAL "≥21" with "1 not read" above the rows. |
+| `tv_noted.labels.json` | The `tv_final` read with two operator notes: the second pill carries a note 7, the third 10; their rows read `Noted 7 (model 8)` and `Noted 10 (model 9) · Check: reads 9, 10, 9`; values, states and the unknown total unchanged. |
 | `tv_provisional.labels.json` | Total 12, settling; Read 1 of 3; two settling rows; a TOTAL 12 above them. |
 | `needle.labels.json` | Held 34, dashed box, cell dots and labels, two alert/warning banners, three layer switches, New box confirmation. |
 | `needle_v135.labels.json` | Visible needles 2 with the note "6 of 40 cells not detected", solid box outline labelled 2, two cell dots, one teal notice banner (and one notification for it), two layer switches, no action button. |

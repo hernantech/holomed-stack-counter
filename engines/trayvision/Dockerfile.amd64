@@ -1,0 +1,66 @@
+# syntax=docker/dockerfile:1
+# Build the committed source + pinned CoLSR submodule; no model weights in this image.
+FROM nvidia/cuda:13.0.2-devel-ubuntu24.04 AS build
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 python3-dev python3-venv build-essential ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+# The Thor venvs have include-system-site-packages and get numpy, pandas, requests ... from apt python3-*; install the same
+# packages (same list as the Thor Dockerfile, pinned where the Ubuntu x86 archive still has the Thor version) BEFORE pip.
+COPY engines/trayvision/requirements/apt-python3.txt /requirements/
+RUN apt-get update && xargs -a /requirements/apt-python3.txt apt-get install -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+ENV VIRTUAL_ENV=/home/holomedx/holomed/venv_app \
+    TORCH_CUDA_ARCH_LIST=9.0 MAX_JOBS=2
+ENV PATH=${VIRTUAL_ENV}/bin:${PATH}
+RUN python3 -m venv --system-site-packages "$VIRTUAL_ENV" \
+    && python -m pip install --no-cache-dir pip==25.2 setuptools==80.9.0 wheel==0.45.1
+COPY engines/trayvision/requirements/amd64-app.txt engines/trayvision/requirements/amd64-hf.txt /requirements/
+RUN python -m pip install --no-cache-dir -r /requirements/amd64-app.txt
+WORKDIR /opt/holomed/app
+COPY colsr/CoLSR/models/GroundingDINO/ops/src colsr/CoLSR/models/GroundingDINO/ops/src
+COPY deploy/cloud/build_colsr.py deploy/cloud/build_colsr.py
+RUN python deploy/cloud/build_colsr.py && python -m pip check \
+    && python -c 'import torch; import MultiScaleDeformableAttention'
+# Hard links keep identical wheels stored once; pip replaces the two differing distributions.
+RUN cp -al /home/holomedx/holomed/venv_app /home/holomedx/holomed/venv_hf \
+    && /home/holomedx/holomed/venv_hf/bin/python -m pip install --no-cache-dir -r /requirements/amd64-hf.txt \
+    && /home/holomedx/holomed/venv_hf/bin/python -m pip check \
+    && python -c 'import transformers; assert transformers.__version__ == "4.39.1"' \
+    && /home/holomedx/holomed/venv_hf/bin/python -c 'import transformers; assert transformers.__version__ == "4.57.3"'
+
+FROM nvidia/cuda:13.0.2-runtime-ubuntu24.04
+ARG DEBIAN_FRONTEND=noninteractive
+COPY engines/trayvision/requirements/apt-python3.txt /requirements/
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 python3-venv ca-certificates libgl1 libglib2.0-0 libgomp1 $(sed 's/#.*//' /requirements/apt-python3.txt | tr '\n' ' ') \
+    && rm -rf /var/lib/apt/lists/* \
+    && (userdel -r ubuntu 2>/dev/null || true) \
+    && groupadd -g 1000 holomedx && useradd -u 1000 -g 1000 -m -s /bin/bash holomedx \
+    && mkdir -p /state /run/holomed && chown holomedx:holomedx /state /run/holomed
+COPY --from=build /home/holomedx/holomed /home/holomedx/holomed
+WORKDIR /opt/holomed/app
+COPY offload offload
+COPY mac mac
+COPY colsr colsr
+COPY quinn_quentin_pool_v1 quinn_quentin_pool_v1
+COPY top_model_serving/registry.json top_model_serving/registry.json
+COPY tools tools
+COPY deploy deploy
+COPY models.json models-bundle.json ./
+COPY engines/trayvision engines/trayvision
+COPY engines/trayvision/run_engine.amd64.sh /opt/engine/run_engine.sh
+ENV TV_HOME=/opt/holomed TV_ENGINE_DIR=/opt/holomed/app/engines/trayvision TV_MODELS=/models/sean \
+    TV_PY_MAIN=/home/holomedx/holomed/venv_hf/bin/python TV_PY_COLSR=/home/holomedx/holomed/venv_app/bin/python \
+    TV_COLSR_APP=/opt/holomed/app TV_COLSR_SUPPORT=/models/sean/colsr TV_WARMUP_FRAME=/models/testdata/frame_live.png \
+    TV_RUN=/state/run TV_LOG=/state/live_loop.log TV_ENGINE_BIND=127.0.0.1 TV_ENGINE_PORT=8781 \
+    PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONNOUSERSITE=1 NVIDIA_TF32_OVERRIDE=0 \
+    HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 YOLO_OFFLINE=1 YOLO_AUTOINSTALL=False TOKENIZERS_PARALLELISM=false \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility MPLCONFIGDIR=/tmp/matplotlib YOLO_CONFIG_DIR=/tmp/Ultralytics
+# Direct import test of the vendored modules in both environments: a missing system package fails the build, not the start.
+RUN /home/holomedx/holomed/venv_hf/bin/python engines/trayvision/verify_imports.py main \
+ && /home/holomedx/holomed/venv_app/bin/python engines/trayvision/verify_imports.py hinge
+USER holomedx:holomedx
+HEALTHCHECK --interval=15s --timeout=5s --start-period=600s --retries=3 CMD ["python3", "-c", \
+  "import json,os,sys,urllib.request as u; h=json.load(u.urlopen('http://127.0.0.1:%s/health' % os.environ['TV_ENGINE_PORT'], timeout=4)); sys.exit(0 if h.get('ready') and h.get('colsr_kernel',{}).get('hinge_loaded') else 1)"]
+CMD ["/opt/engine/run_engine.sh"]

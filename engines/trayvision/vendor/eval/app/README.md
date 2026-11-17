@@ -1,3 +1,5 @@
+> Created by Sean Geisterfer. For evaluation purposes only. Working copy, 2026-11-09.
+
 # TrayVision 0.4.1 — live app (first build 2026-10-30)
 
 Sean's own live counter. It is a separate app. It never modifies the delivered counter in `/Applications`; it uses that app's

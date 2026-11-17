@@ -416,8 +416,14 @@ def validate_display(display, scope='record'):
             text(shape, 'layer', 1, 32, 'shapes', LAYER_ID)
             if shape['layer'] not in layer_ids: fail('shapes layer must be declared')
         if 'dash' in shape: boolean(shape, 'dash', 'shapes')
+        if 'row' in shape: text(shape, 'row', 1, 64, 'shapes')
+        optional_text(shape, 'note', 1, 12, 'shapes')
 
-    for row in identified('rows', 64):
+    rows = identified('rows', 64)
+    row_ids = {row['id'] for row in rows}
+    for shape in shapes:
+        if 'row' in shape and shape['row'] not in row_ids: fail('shapes row must name a row of this display')
+    for row in rows:
         text(row, 'title', 1, 60, 'rows')
         text(row, 'value', 0, 12, 'rows')
         member(row, 'state', DISPLAY_STATES, 'rows')
@@ -578,6 +584,65 @@ def validate_action_args(args):
             raise ValueError('invalid action value')
     _json(args, MAX_METADATA)
     return args
+
+
+NOTE_MAX = 999
+
+
+def validate_annotate_args(args):
+    """The args of the viewer command `annotate` (docs/display.md, notes). Returns a normalized copy:
+    feed, island, value (int 0..NOTE_MAX, or None to clear) and seq (the labels seq the operator saw, or None)."""
+    if not isinstance(args, dict):
+        raise ValueError('invalid annotate args')
+    for key in ('feed', 'island'):
+        if not isinstance(args.get(key), str) or not 1 <= len(args[key]) <= (256 if key == 'feed' else 64):
+            raise ValueError('invalid annotate ' + key)
+    if 'value' not in args:
+        raise ValueError('annotate needs a value (a number, or null to clear)')
+    value = args['value']
+    if value is not None and (type(value) is not int or not 0 <= value <= NOTE_MAX):
+        raise ValueError(f'annotate value must be an integer 0..{NOTE_MAX} or null')
+    seq = args.get('seq')
+    if seq is not None and (type(seq) is not int or not 0 <= seq < 2**63):
+        raise ValueError('invalid annotate seq')
+    return dict(feed=args['feed'], island=args['island'], value=value, seq=seq)
+
+
+INK_STROKES, INK_POINTS, INK_LIVE, INK_LIVE_POINTS = 8, 512, 64, 8192
+INK_RAW_POINTS = 1024                  # accepted on the wire, then simplified to INK_POINTS; the link takes 256 KB a message
+
+
+def validate_ink_args(args):
+    """The args of the viewer command `ink` (docs/display.md, ink). Returns a normalized copy: feed, do (add|undo|clear),
+    strokes (add only: 1..INK_STROKES lists of 2..INK_RAW_POINTS [x, y] in 0..1, clamped), color and seq (or None)."""
+    if not isinstance(args, dict):
+        raise ValueError('invalid ink args')
+    if not isinstance(args.get('feed'), str) or not 1 <= len(args['feed']) <= 256:
+        raise ValueError('invalid ink feed')
+    if args.get('do') not in ('add', 'undo', 'clear'):
+        raise ValueError('ink do must be add, undo or clear')
+    color = args.get('color', 'accent')
+    if not isinstance(color, str) or (color != 'accent' and color not in DISPLAY_STATES and _DISPLAY_COLOR.fullmatch(color) is None):
+        raise ValueError('invalid ink color')
+    seq = args.get('seq')
+    if seq is not None and (type(seq) is not int or not 0 <= seq < 2**63):
+        raise ValueError('invalid ink seq')
+    strokes = []
+    if args['do'] == 'add':
+        raw = args.get('strokes')
+        if not isinstance(raw, list) or not 1 <= len(raw) <= INK_STROKES:
+            raise ValueError(f'ink add takes 1..{INK_STROKES} strokes')
+        for stroke in raw:
+            if not isinstance(stroke, list) or not 2 <= len(stroke) <= INK_RAW_POINTS:
+                raise ValueError(f'an ink stroke takes 2..{INK_RAW_POINTS} points')
+            points = []
+            for pair in stroke:
+                if (not isinstance(pair, list) or len(pair) != 2 or
+                        any(not _finite_number(v) or not -1e-6 <= v <= 1 + 1e-6 for v in pair)):
+                    raise ValueError('ink points must be [x, y] pairs within 0..1')
+                points.append([min(1., max(0., float(v))) for v in pair])
+            strokes.append(points)
+    return dict(feed=args['feed'], do=args['do'], strokes=strokes, color=color, seq=seq)
 
 
 def validate_action(message):

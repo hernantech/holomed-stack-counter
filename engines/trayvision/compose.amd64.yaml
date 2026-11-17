@@ -1,0 +1,40 @@
+# TrayVision engine on the H100 (amd64). The defaults are the first instance (engine "trayvision", port 8781, the
+# 11-09 tray window). A second instance beside it sets every TVBOX_* / TV_* variable below, for example:
+#   TVBOX_IMAGE=holomed-tvbox-amd64:<commit> TVBOX_PROJECT=tvbox-amd64-1117 TVBOX_CONTAINER=tvbox-engine-amd64-1117 \
+#   TVBOX_STATE=/data/holomed/tvbox-amd64/state-1117 TV_ENGINE_PORT=8782 TV_ENGINE_NAME=trayvision1117 \
+#   TV_ENGINE_VERSION=tv_20261117 TV_TRAY_POLYGON=/opt/holomed/app/engines/trayvision/tray_polygon_full_frame.json \
+#   docker compose -f engines/trayvision/compose.amd64.yaml up -d
+# The state folder must exist and belong to uid 1000. The worker needs "<TV_ENGINE_NAME>=http://127.0.0.1:<port>".
+name: ${TVBOX_PROJECT:-tvbox-amd64}
+services:
+  engine:
+    image: ${TVBOX_IMAGE:?Set holomed-tvbox-amd64 image tag from build_on_h100.sh}
+    container_name: ${TVBOX_CONTAINER:-tvbox-engine-amd64}
+    network_mode: host
+    gpus: all
+    init: true
+    restart: unless-stopped
+    user: "1000:1000"
+    cpus: "8"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=1g,mode=1777
+      - /home/holomedx/.cache:rw,nosuid,nodev,size=256m,uid=1000,gid=1000
+    environment:
+      TV_ENGINE_BIND: 127.0.0.1
+      TV_ENGINE_PORT: "${TV_ENGINE_PORT:-8781}"
+      TV_ENGINE_NAME: ${TV_ENGINE_NAME:-trayvision}
+      TV_ENGINE_VERSION: ${TV_ENGINE_VERSION:-tv_20261109}
+      TV_MODEL_LABEL: ${TV_MODEL_LABEL:-TrayVision (Sean) — SAM 3 + namer + CoLSR h229a hinge count}
+      TV_SOURCE_SNAPSHOT: ${TV_SOURCE_SNAPSHOT:-}
+      TV_TRAY_POLYGON: ${TV_TRAY_POLYGON:-/opt/holomed/app/engines/trayvision/tray_polygon.json}
+    volumes:
+      - /data/holomed/models/sean:/models/sean:ro
+      - /data/holomed/tvbox-amd64/testdata:/models/testdata:ro
+      - ${TVBOX_STATE:-/data/holomed/tvbox-amd64/state}:/state
+      - /data/holomed/tvbox-amd64/replay:/replay:ro
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}

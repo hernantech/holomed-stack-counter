@@ -16,7 +16,7 @@ Types: STATE = `ok|settling|check|held|unknown|alert`. LEVEL = `info|warn|alert`
 |---|---|
 | `v` | `1` |
 | `headline` | optional `{label: 1-40, value: 0-12, state: STATE, note?: 0-120}` |
-| `shapes` | optional list, at most 400, at most 12000 points in total. Each `{kind: polygon\|box\|point, pts, color: COLOR, label?: 1-24, label_state?: STATE, layer?: LAYER_ID, dash?: bool}`. `pts` is a list of `[x, y]`, each within -8192..8192: polygon 3-256 points, box exactly 2 (opposite corners), point exactly 1. `layer` must be declared in `layers`. |
+| `shapes` | optional list, at most 400, at most 12000 points in total. Each `{kind: polygon\|box\|point, pts, color: COLOR, label?: 1-24, label_state?: STATE, layer?: LAYER_ID, dash?: bool, row?: 1-64, note?: 1-12}`. `pts` is a list of `[x, y]`, each within -8192..8192: polygon 3-256 points, box exactly 2 (opposite corners), point exactly 1. `layer` must be declared in `layers`. `row` names a row id of the same display (the shape is that row's outline: a tap on it means that row); `note` is an operator note (see (e)). |
 | `rows` | optional list, at most 64: `{id: 1-64, title: 1-60, value: 0-12, state: STATE, note?: 0-160, details?: at most 6 of {label: 1-40, text: 0-120}}`; ids unique |
 | `banners` | optional list, at most 4: `{id: 1-64, level: LEVEL, text: 1-200, notify?: bool}`; ids unique |
 | `layers` | optional list, at most 8: `{id: LAYER_ID, title: 1-40, on: bool, note?: 0-100}`; ids unique |
@@ -40,6 +40,41 @@ How the tablet draws it: present only when `display` is an object with `v == 1`,
 
 **(d) Worker list**: `state.portal.workers`, absent on servers without it: a list of at most 8 `{id: 1-256, label: 1-60, state: active|idle|lost, note?: 0-120}`, ids unique, at most one entry not `idle`. `lost` is the chosen worker while it is not connected. To choose: `{"t":"cmd","op":"portal","args":{"worker":"<id>"}}`, answered like other `portal` commands (`ok` with `pending: true`, or `error`). The tablet shows the picker only for a non-empty list.
 
+**(e) Operator notes (H100 viewer link only).** The operator taps an island, a counted instrument group, and enters a number, usually their own count. The number shows on that island for every viewer and every entry is logged. A note never changes the model's counts, a row's `value` or the headline: notes are a separate record next to the model's.
+
+- *Island.* A row of a record display that at least one shape names with `row`. TrayVision rows are `t<track>`; each counted island's outline shapes carry `row`. Needle displays carry no `row`, so they take no notes. Island ids come from a tracker that is rebuilt on every configure, so they renumber after a reconfigure; the record names the tracker with `engine.islands_epoch` and a note lives only as long as that epoch (see "Notes behaviour" below).
+- *What a noted record looks like.* The row's `note` becomes `Noted 7 (model 8) · <the model's own note>` (the part after the dot is left out when the model had none; the whole note is cut to 160 code points; `model 8` is the row's own `value`, which can be `–`). The island's first shape gets `note: "7"` (1-12), which the tablet draws beside the pill. The model's own row note is kept in the row under the unknown key `model_note` (a string, empty when there was none) so that a clear restores it; tablets ignore that key.
+- *`state.notes`*, a top-level key of the `t:"state"` message, sent only by the H100 viewer link and only while notes are available: `{"on": true, "max": 999, "recent": [...]}`. `recent` holds up to 10 entries for the viewed feed, newest first: `{"ts": "2026-11-17T21:04:12.317Z", "island": "t2", "title": "Forceps stack", "value": 7, "model": 8, "by": "Surgical Tab 3"}`. `value` is the entered number, or `null` for a clear; `model` is the model's own value for that island at that moment (a number, or `null` when it was unread); `by` is the name the device was paired with. Without `state.notes` (every other link, notably a Thor-paired tablet) the tablet offers no Note control and only shows the row note.
+- *Command and reply* (viewer link):
+
+```json
+{"t": "cmd", "id": 52, "op": "annotate", "args": {"feed": "ptz5x", "island": "t2", "value": 7, "seq": 118}}
+{"t": "reply", "id": 52, "ok": true, "message": "Noted 7"}
+{"t": "cmd", "id": 53, "op": "annotate", "args": {"feed": "ptz5x", "island": "t2", "value": null, "seq": 119}}
+{"t": "reply", "id": 53, "ok": true, "message": "Cleared"}
+{"t": "reply", "id": 54, "ok": false, "error": "t9 is not an island of the current read"}
+```
+
+`args.feed` is the `feed_id` of the `labels` message the operator tapped on; `args.island` a row id of that display; `args.value` an integer 0-999, or `null` to clear (it must be present); `args.seq` (optional) the `seq` of that `labels` message, kept in the log as what the operator saw. The reply comes within 1 s; the new `labels` follow at once, with the note. The command is answered by the H100 portal itself and is never forwarded to a worker or the camera side: a link that cannot take it answers `unknown op` or `notes are not available`, and the tablet must not offer it there.
+
+**(f) Ink: freehand drawing (H100 viewer link only).** An operator draws on the video with a finger or pencil; the strokes show on every viewer of that feed and every drawing is logged. Ink is not part of `display`: a display with an unknown shape type is dropped whole by tablets, so ink travels beside it, in the top-level `ink` key of the `t:"state"` message (old tablets ignore unknown top-level keys of `state`). It sits in the frame, not on a row: points are fractions of the source frame, `[0, 1]` in x and y with the origin at the top left, so it fits any video size.
+
+- *`state.ink`*, sent by the H100 viewer link only, for the viewed feed, in every `state` message (twice a second at most, and at once after every change and on every connect or feed switch): `{"on": true, "feed": "ptz5x", "rev": 7, "max": 64, "strokes": [...]}`. `strokes` is the whole live ink of the feed, oldest first, each `{"id": "s12", "by": "Surgical Tab 3", "ts": "2026-11-17T21:10:03.120Z", "color": "accent", "points": [[0.412, 0.337], [0.418, 0.341], ...]}` (`id` unique within the server run; `by` the name the drawing device was paired with; 2-512 points, 4 decimals). A tablet replaces its ink for `feed` with `strokes` every time (an empty list clears it); `rev` changes with every change of the feed's ink and may be used to skip redrawing. Without `state.ink` (every other link, notably a Thor-paired tablet) the tablet offers no ink control and draws none.
+- *Commands* (viewer link, answered by the H100 portal, never forwarded):
+
+```json
+{"t": "cmd", "id": 61, "op": "ink", "args": {"feed": "ptz5x", "do": "add", "strokes": [[[0.41, 0.33], [0.42, 0.34]], [[0.5, 0.5], [0.6, 0.52]]], "color": "accent", "seq": 118}}
+{"t": "reply", "id": 61, "ok": true, "message": "Drawn"}
+{"t": "cmd", "id": 62, "op": "ink", "args": {"feed": "ptz5x", "do": "undo"}}
+{"t": "reply", "id": 62, "ok": true, "message": "Undone"}
+{"t": "cmd", "id": 63, "op": "ink", "args": {"feed": "ptz5x", "do": "clear"}}
+{"t": "reply", "id": 63, "ok": true, "message": "Cleared"}
+{"t": "reply", "id": 64, "ok": false, "error": "too much ink on this feed (64 strokes): undo or clear first"}
+```
+
+`do: "add"` takes `strokes`: 1 to 8 strokes, each 2 to 512 `[x, y]` points within 0..1 (the server also accepts up to 1024 and simplifies to 512, at about one pixel of the frame; more is refused; the whole command stays below the link's 256 KB). `color` (optional, default `accent`) is `accent`, a STATE name, `c0`..`c7` or `#rrggbb`, and applies to the strokes of that command. `seq` (optional) is the `seq` of the newest `labels` the operator saw; the server uses it to pick the frame for the logged still. `do: "undo"` removes the strokes of the sending device's last add that are still live (error `nothing to undo` otherwise). `do: "clear"` removes all ink of the feed, whoever drew it. A feed holds at most 64 live strokes and 8192 points; an add past either is refused with an error and changes nothing. `args.feed` is the `feed_id` the operator drew on.
+- *Lifetime.* Ink belongs to the feed and stays until a `clear`, a change of the feed's stream configuration (a reconfigure, a power change, a lost link) or a camera move (the PTZ code clears it); every removal that is not an undo is logged with its reason.
+
 **Worker link (camera side and worker; not seen by tablets).** `hello` and `welcome` each gain `caps: ["display"]`; a side sends the new messages only to a peer that announced it. Camera side to worker: `{"type":"action","id":"<uuid>","feed_id":"<stream id>"|null,"action":"<ACTION_ID>","value":...}`. Worker to camera side: `{"type":"action_reply","id":..,"ok":bool,"message"?:..,"error"?:..}` and `{"type":"display","display":{...}|null}`.
 
 **Fixtures** in `tests/fixtures/display/`, each one complete viewer-link message:
@@ -50,6 +85,7 @@ How the tablet draws it: present only when `display` is an object with `v == 1`,
 | `tv_provisional.labels.json` | the same model; two stacks 4 and 8 with `warmup: true`; headline `Tray total` / `12` / `settling`, note `Read 1 of 3`; rows `settling`. |
 | `needle.labels.json` | `mask_model` `engine_needlebox_needle_count`; one stack shown 34 with `occluded: true`, `held: true`, `polys: []`; record `alerts`. Display: headline `Needles` / `34` / `held` with a note; a dashed `box` with label `34`, `label_state: held`, layer `box`; `point` shapes: `ok` on layer `cells`, `alert` labelled `7` and `check` labelled `12` on layer `flags`; rows `needles` (34, held), `removed` (1, alert), `check` (1, check); banners `alert` "Needle removed from cell 7" with `notify: true` and `warn` "Detector and cross-check disagree on 1 cell"; three layers; action `case.new` "New box" with `confirm`. |
 | `needle_v135.labels.json` | `mask_model` `engine_needlebox_needle_count_v135` (engine version `v1.35`); one stack shown 2, never `held`, `occluded` or `provisional`; `count.kind` `visible`; no record `alerts`. Display: headline and row `Visible needles` / `2` / `ok` with note `6 of 40 cells not detected`; a polygon labelled `2` on layer `box` and two `point` shapes on layer `cells`; one banner, the model notice `needlebox-v135-visible-count` (`info`, `notify: true`); no actions. The display equals what `offload/display.py` builds from the record. |
+| `tv_noted.labels.json` | the `tv_final` record with notes on two islands (record `seq` 7, `engine.islands_epoch` set): every shape carries `row` (`t1`..`t4`); `t2` noted 7 where the model read 8 (row note `Noted 7 (model 8)`, shape `note` `7`) and `t3` noted 10 where the model read 9 and flagged a check (row note `Noted 10 (model 9) · Check: reads 9, 10, 9`, shape `note` `10`); noted rows keep the model's own note in `model_note`; headline, values and states are the model's, unchanged. |
 | `legacy.labels.json` | `mask_model` `seg7_432`, one stack shown 8, no `display`. |
 | `global.state.json` | a `state` message with `display`: headline; banner `rule-1`, `alert`, `notify: true`; actions `rule.set_expected` (number input: label, `min: 0`, `max: 200`, `integer: true`, `value: 40`), `rule.note` (text, `max_len: 80`), `rule.mode` (choice of two, `enabled: false`). |
 | `workers.state.json` | a `state` message whose `portal.workers` is `thor-box` (`active`, with `note`) and `h100` (`idle`, with `note`); no `display`. |
@@ -128,6 +164,45 @@ banner; a later change of meaning uses a new id. No new key or message is involv
 displays needs no update. The first one is `needlebox-v135-visible-count` (`info`): "Needlebox v1.35 counts the needles
 visible in this frame. Hidden cells are not counted and no count is carried over." What that model reports is in
 `docs/engines.md`, "Needle models".
+
+## Notes and ink on the server
+
+Only the H100 worker that serves viewers (`--viewers`) holds notes and ink; the Thor relays the decorated records (so a
+Thor-paired tablet reads the row notes) but takes neither command and sends neither `state.notes` nor `state.ink`.
+
+- **Notes live as long as their islands.** A note belongs to `(feed, engine.islands_epoch, island)`. The epoch ends when
+  the feed's tracker is rebuilt: any change of the feed's stream configuration (power, model, source), a decoder reset, a
+  lost link to the Thor or a worker restart. Every note of an ended epoch gets one `expire` line, and the next record
+  carries no note. An island the tracker dropped (5 missed reads) hides its note until the epoch ends; a note is never
+  moved to another island, and island ids of a new epoch start again at `t1`. Notes held in memory are not restored after a
+  worker restart; the log keeps them.
+- **Notes never change the model's record.** Counts, `stacks[]`, row values and states, the headline and the freshness
+  tiers are the model's. The portal republishes the cached `labels` with the note at once (same `seq` and `uid`), and a
+  result that was in flight when a note changed is decorated again when it is acknowledged, so the note does not flicker.
+- **Ink** (see (f)) is kept per feed in memory until `clear`, a change of the feed's stream configuration or a lost link
+  (not a decoder reset: the camera did not move), a worker restart, or `NoteBook.clear_ink(feed, reason)`; the PTZ code calls `notes.clear_ink(feed, 'camera move')` when a move starts (it
+  returns the number of strokes removed, logs one `ink_clear` line when there were any, and updates the viewers).
+- **Log.** `notes.jsonl` in `$HOLOMED_NOTES_DIR`, default `$HOLOMED_ROOT/notes` (`~/.holomed/notes` without it). In the
+  cloud container that is `/data/notes`, on the host `$HOLOMED_DATA_DIR/notes/notes.jsonl` (the deploy README names it).
+  Append-only JSON lines, UTF-8, flushed and fsynced per line, rotated at 10 MB to `notes.jsonl.1` to `.19` (20 files, about
+  200 MB at most). No log line, no note: a failed write is an error reply and changes nothing. If the directory cannot be
+  created the feature is off (no `state.notes`, no `state.ink`) and the worker log says why on its first line.
+- **Line fields.** Always `v` (`1`), `ts` (UTC, ISO 8601 with milliseconds and `Z`), `op`, `feed` (the viewer feed id),
+  plus what the record or stream gave: `stream_id`, `session_id`, `config_epoch`, `islands_epoch`, `engine`,
+  `engine_version`. A field that is not available is left out.
+
+| `op` | Further fields |
+|---|---|
+| `set`, `clear` | `island`, `track`, `value` (integer, `null` on clear), `prev` (the note it replaced, or `null`), `model` `{value, state, title, seq, uid}` (the model's own row at that moment; `value` is `null` when unread), `seen_seq` (`args.seq`), `device` `{id, name, kind}`, `cmd_id` |
+| `expire` | `island`, `track`, `value` (the note that ended with its epoch) |
+| `ink_add` | `strokes` `[{id, color, n, points}]` (the full stored points, `n` their count), `still`, `seen_seq`, `device`, `cmd_id` |
+| `ink_undo` | `strokes` `[{id, n}]` removed, `device`, `cmd_id` |
+| `ink_clear` | `strokes` `[{id, n}]` removed, `reason` (`operator`, `feed reconfigured`, `link lost`, or what the caller of `clear_ink` gave), `device` and `cmd_id` for an operator's clear |
+
+- **Stills.** Each `ink_add` also writes `ink/<UTC ts>_<feed>_<first stroke id>.jpg` next to the log: the decoded frame the
+  worker holds nearest `args.seq` (else the latest; it keeps a few recent ones per feed) with every live stroke drawn on it;
+  the line's `still` is that path relative to the notes directory, or `null` when the worker had no frame or could not write
+  one (a still is never a reason to refuse a drawing). The folder is trimmed to 2 GB, oldest first.
 
 ## Rendering defaults and compatibility
 

@@ -17,7 +17,7 @@ def derive(frames, cam="cam102", min_votes=None):
     for im in ims:
         if im.shape[:2] != (H, W): im = cv2.resize(im, (W, H), interpolation=cv2.INTER_AREA)
         hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV)
-        m = (cv2.inRange(hsv, (55, 8, 50), (95, 255, 255)) > 0).astype(np.uint8)
+        m = (cv2.inRange(hsv, (55, 8, 50), (115, 255, 255)) > 0).astype(np.uint8)
         votes = m if votes is None else votes + m
     need = min_votes if min_votes is not None else (len(ims) // 2 + 1)        # 5 frames -> 3, as in the original script
     acc = ((votes >= need) * 255).astype(np.uint8)

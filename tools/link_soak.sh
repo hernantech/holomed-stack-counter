@@ -8,6 +8,9 @@
 # message for every frame, while 1080p video flows the other way).
 # Env: PY (python with PyAV + OpenCV + numpy, default python3), VIEWER_PORT (8774), WORKER_PORT (8775),
 #      ENGINE_PORT (8796).
+# VIEWERS=<port>: the worker also serves cloud viewers on 127.0.0.1:<port> (pairing folder $STATE/cv; the pairing code is
+# in $STATE/worker.log) and keeps its operator-notes log in $STATE/notes (HOLOMED_NOTES_DIR). Use PYTHONUNBUFFERED=1 to read
+# the logs while it runs.
 set -euo pipefail
 PY=${PY:-python3}
 SECS=${1:-600}
@@ -35,6 +38,10 @@ if [ "${ENGINE:-}" = reference ]; then
     export HOLOMED_WORKER_MODE=engines HOLOMED_ENGINES=reference=http://127.0.0.1:$EPORT \
            HOLOMED_ENGINE_DEFAULT_MODEL=engine_reference_ref_islands
     WORKER_ARGS=()
+fi
+if [ -n "${VIEWERS:-}" ]; then
+    WORKER_ARGS+=(--viewers "$VIEWERS" --viewer-host 127.0.0.1 --viewer-folder "$STATE/cv")
+    export HOLOMED_NOTES_DIR="$STATE/notes"
 fi
 
 nice -n 10 "$PY" -m offload.portal "${SOURCE_ARGS[@]}" --duration $((SECS + 30)) --worker-token-file "$STATE/token" \
