@@ -255,6 +255,11 @@ protected local configuration, outside copied command logs. Canonical IDs are `r
 `cam102` / `cam129` are accepted camera aliases. RealSense is unavailable until configured. Native resolution is the
 actual camera profile: a USB 1280×720 source stays 720p.
 
+Circle mode (the 20x camera centres on a region the operator circles and zooms in; Back or an automatic return goes
+home) needs no new worker flag or environment variable here: the Thor side is `--ptz` in `deploy/thor/README.md`, the
+tablet contract is in `docs/display.md`. The worker decodes the 20x feed small for the servo only when it is not an
+inference feed (PyAV, in the image).
+
 | Mode | Forwarded video | Default inference |
 |---|---|---|
 | `single` | Priority feed only, primary quality | Priority feed |
