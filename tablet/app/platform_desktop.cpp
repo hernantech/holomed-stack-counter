@@ -26,5 +26,6 @@ void keepAliveText(const QString &) {}
 void moveToBackground() {}
 QVariantMap videoDecodeLimits() { return {}; }
 void attachPencilInteraction(QWindow *, std::function<void()>) {}
+bool shareFile(const QString &, const QString &, const QString &) { return false; }
 
 } // namespace platform

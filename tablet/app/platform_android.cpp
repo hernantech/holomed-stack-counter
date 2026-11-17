@@ -165,4 +165,20 @@ void keepScreenOn(bool on)
 
 void attachPencilInteraction(QWindow *, std::function<void()>) {}
 
+bool shareFile(const QString &path, const QString &mime, const QString &title)
+{
+    // ShareHelper.share(Context, path, mime, title) on the UI thread: an ACTION_SEND chooser with a FileProvider URI
+    // (the manifest's qtprovider covers the app's files folder, where the Stats tab writes its exports)
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([path, mime, title] {
+        const QJniObject ctx = QNativeInterface::QAndroidApplication::context();
+        if (!ctx.isValid())
+            return;
+        QJniObject::callStaticMethod<jboolean>("ai/galoislabs/holomed/tablet/ShareHelper", "share",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z", ctx.object(),
+            QJniObject::fromString(path).object<jstring>(), QJniObject::fromString(mime).object<jstring>(),
+            QJniObject::fromString(title).object<jstring>());
+    });
+    return true;
+}
+
 } // namespace platform
