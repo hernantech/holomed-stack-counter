@@ -4,6 +4,10 @@
 #include <QString>
 #include <QVariantMap>
 
+#include <functional>
+
+class QWindow;
+
 namespace platform {
 
 QString deviceName();    // what the server lists the tablet as, e.g. "Alex's iPad"
@@ -19,5 +23,9 @@ void moveToBackground();
 // The largest picture this device's video decoders take, per codec, as {"hevc": [w, h], "h264": [w, h]}. Sent in the link's
 // hello so a server can send a smaller stream. Android only (MediaCodecList); empty elsewhere, which keeps the native stream.
 QVariantMap videoDecodeLimits();
+// The Apple Pencil's double tap (iPadOS Settings > Apple Pencil). iOS: a UIPencilInteraction on the window's view calls
+// `onDoubleTap` on the main thread, unless the user set the double-tap action to Off. Call once, after the window exists.
+// No-op on Android and the desktop (an S Pen has no such gesture here).
+void attachPencilInteraction(QWindow *window, std::function<void()> onDoubleTap);
 
 } // namespace platform

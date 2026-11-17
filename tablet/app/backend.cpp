@@ -2,6 +2,7 @@
 
 #include "linkclient.h"
 #include "overlay.h"
+#include "peninput.h"
 #include "platform.h"
 #include "rowsmodel.h"
 #include "videodecoder.h"
@@ -43,6 +44,8 @@ public slots:
 private:
     std::function<void(int)> m_fn;
 };
+
+constexpr double kZoomChip = 1.5;                // one press of the + / - chips
 
 const char *const kMinp[] = {"0.05", "0.1", "0.2", "0.3", "0.5"};
 
@@ -260,6 +263,8 @@ void Backend::bind(QObject *root)
     if (QObject *tap = m_controls.value(QStringLiteral("zoomTap")))
         QObject::connect(tap, SIGNAL(doubleTapped(QEventPoint,Qt::MouseButton)), new Relay([this] { resetZoom(); }, this), SLOT(fire()));
     on("btnZoomReset", SIGNAL(clicked()), [this] { resetZoom(); });
+    on("btnZoomIn", SIGNAL(clicked()), [this] { zoomStep(kZoomChip, viewportCentre()); });
+    on("btnZoomOut", SIGNAL(clicked()), [this] { zoomStep(1.0 / kZoomChip, viewportCentre()); });
     on("btnDetails", SIGNAL(clicked()), [this] {
         m_showDetails = !m_showDetails;
         setUi(QStringLiteral("showDetails"), m_showDetails);
@@ -274,6 +279,15 @@ void Backend::bind(QObject *root)
     if (QObject *o = m_controls.value(QStringLiteral("tgAutoGlance")))
         o->setProperty("checked", m_autoGlance);
     qGuiApp->installEventFilter(this);
+#if defined(Q_OS_IOS) || defined(Q_OS_ANDROID)
+    // The Pencil / S Pen acts as a finger. Installed after this filter, so it runs first (last installed, first called):
+    // the mouse events it makes then pass through eventFilter() like a finger's press.
+    if (!m_pen) {
+        m_pen = new PenInput(this);
+        m_pen->setViewport(qobject_cast<QQuickItem *>(m_controls.value(QStringLiteral("viewport"))));    // palm rejection
+        qGuiApp->installEventFilter(m_pen);
+    }
+#endif
 
     on("pwRun", SIGNAL(clicked()), [this] { command(QStringLiteral("power"), {{QStringLiteral("state"), QStringLiteral("running")}}); });
     on("pwPause", SIGNAL(clicked()), [this] { command(QStringLiteral("power"), {{QStringLiteral("state"), QStringLiteral("paused")}}); });
@@ -1213,7 +1227,9 @@ bool Backend::eventFilter(QObject *obj, QEvent *ev)
         ev->accept();
         return true;
     }
-    if (t == QEvent::TouchBegin || t == QEvent::MouseButtonPress || t == QEvent::KeyPress) {
+    // A Pencil press counts like a finger's. On iOS / Android PenInput runs first and turns it into a MouseButtonPress; the
+    // TabletPress itself reaches here where nothing converts it (a desktop with a stylus).
+    if (t == QEvent::TouchBegin || t == QEvent::MouseButtonPress || t == QEvent::TabletPress || t == QEvent::KeyPress) {
         m_lastInputMs = QDateTime::currentMSecsSinceEpoch();
         if (m_glance) {                                  // the first touch only brings the controls back
             setGlance(false);
@@ -1290,6 +1306,51 @@ void Backend::clampZoom()
     m_clamping = false;
     setUi(QStringLiteral("zoomed"), s > 1.01);
     setUi(QStringLiteral("zoomText"), QStringLiteral("%1× · reset").arg(s, 0, 'f', 1));
+}
+
+QPointF Backend::viewportCentre() const
+{
+    auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data());
+    const QQuickItem *vp = z ? z->parentItem() : nullptr;
+    return vp ? QPointF(vp->width() / 2, vp->height() / 2) : QPointF();
+}
+
+void Backend::zoomStep(double factor, const QPointF &anchor)
+{
+    auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data());
+    QQuickItem *vp = z ? z->parentItem() : nullptr;
+    if (!vp || !(factor > 0))
+        return;
+    const qreal s0 = z->scale(), s1 = std::clamp<qreal>(s0 * factor, 1.0, 8.0);
+    if (qFuzzyCompare(s0, s1))
+        return;
+    const QPointF under = z->mapFromItem(vp, anchor);    // the picture point now under the anchor
+    m_clamping = true;                                   // scale and position are one step: clampZoom() runs once, after both
+    z->setScale(s1);
+    z->setPosition(z->position() + anchor - z->mapToItem(vp, under));
+    m_clamping = false;
+    clampZoom();                                         // keeps the picture covering the viewport; zoom state for the chips
+    m_overlay->setZoom(z->scale());                      // crisp labels at the new zoom, as when a pinch ends
+}
+
+void Backend::pencilDoubleTap()
+{
+    auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data());
+    QQuickItem *vp = z ? z->parentItem() : nullptr;
+    if (!vp)
+        return;
+    m_lastInputMs = QDateTime::currentMSecsSinceEpoch();   // using the Pencil: no auto-Glance
+    if (m_glance)
+        return;
+    const qreal s = z->scale();
+    const double target = s < 1.5 ? 2.0 : s < 3.0 ? 4.0 : 1.0;
+    QPointF anchor = viewportCentre();
+    if (m_pen && m_pen->hasTouch()) {
+        const QPointF p = vp->mapFromScene(m_pen->lastTouch());
+        if (vp->contains(p))
+            anchor = p;
+    }
+    zoomStep(target / s, anchor);
 }
 
 void Backend::resetZoom()

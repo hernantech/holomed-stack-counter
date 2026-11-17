@@ -128,6 +128,31 @@ the app keeps running in the background with the counts in its notification.
 **Still to check:** Wi-Fi + Tailscale to the AGX and the H100 (Tailscale is not on the tablet yet), Back on the device,
 30 min in the background with the screen off, Glance readable across the room.
 
+## Apple Pencil / stylus
+
+On iPad and Android (S Pen) the stylus arrives in Qt as a tablet event, never as touch, and Qt Quick gives tablet events to
+pointer handlers only: buttons and controls would not react to it, and a tap on a chip lying over the video would reach the
+video's handlers instead. So the app handles it itself (`app/peninput.{h,cpp}`, installed from `Backend::bind`).
+
+- **Acts as a finger** (iOS and Android only): each Pencil press, drag and release is turned into a mouse event carrying
+  the same device and the tablet event is consumed. Hover (no button down) passes through untouched. macOS (the Mac
+  viewer) and the desktop build do their own tablet-to-mouse synthesis, so nothing is converted there.
+- **Glance and idle:** a Pencil press exits Glance and resets the 20 s idle clock, like a finger.
+- **Palm rejection:** while the Pencil is down, or within `kPalmMs` (1500 ms) of its last event (hover counts), a finger touch
+  that starts inside the video viewport is ignored until all its fingers lift: it does not exit Glance and pans and
+  pinches nothing. Touches that start outside the viewport (buttons, the side panel) always work. The viewport is the
+  `Rectangle` with `objectName: "viewport"` in `MainView.qml`; a finger on a zoom chip within the window is dropped too.
+- **Zoom chips:** top right of the video, 56 px, hidden in Glance: **-** (when zoomed), the reset chip, **+**. **+** and
+  **-** zoom 1.5x about the viewport centre through `Backend::zoomStep(factor, anchor)` (scale 1 to 8, the anchor point
+  fixed, labels redrawn as after a pinch).
+- **iPad double tap** (Apple Pencil 2 / Pro): `platform::attachPencilInteraction` adds a `UIPencilInteraction` to the window's
+  view (`platform_ios.mm`; `pencilInteractionDidTap:` on iOS 17.0-17.4, `pencilInteraction:didReceiveTap:` from 17.5; the
+  iOS deployment target is 17.0). The tap cycles the zoom 1x, 2x, 4x, 1x about where the Pencil last touched the video, else
+  the viewport centre. It does nothing when Settings > Apple Pencil has the double-tap action off, and in Glance.
+
+Not done: Pencil squeeze, hover effects, the clean-screen lock. Check on a device: a Pencil tap on a button, on the video
+(pan, tap), on a zoom chip; a Pencil tap in Glance; a palm resting on the video while writing.
+
 ## USB
 
 | tablet | how |

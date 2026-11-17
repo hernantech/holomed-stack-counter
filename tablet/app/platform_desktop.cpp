@@ -25,5 +25,6 @@ void backgroundKeepAlive(bool, const QString &) {}
 void keepAliveText(const QString &) {}
 void moveToBackground() {}
 QVariantMap videoDecodeLimits() { return {}; }
+void attachPencilInteraction(QWindow *, std::function<void()>) {}
 
 } // namespace platform
