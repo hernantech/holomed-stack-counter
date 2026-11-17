@@ -37,7 +37,9 @@ constexpr qint64 kIdleMs = 12 * 3600 * 1000;             // a session with no ac
 
 struct Island {
     QString id, title, value, state;                     // value: the row's text ("8", "–"); state: ok settling check held unknown alert
-    bool counted = false;                                // a completed, readable island estimate (state ok, a whole number)
+    bool numeric = false;                                // the value is a whole number (not "–")
+    bool counted = false;                                // a completed, readable estimate: state ok and a whole number
+    bool island = false;                                 // a TrayVision-style island row (set live only; the changes are detected live)
 };
 
 // One received estimate (a labels record), after the de-duplication (Analytics::observe).
@@ -137,7 +139,10 @@ public:
 
     // ---- reading (GUI thread)
     const QList<stats::Obs> &obs() const { return m_obs; }
-    const QList<stats::Rec> &recs() const { return m_recs; }
+    const QList<stats::Rec> &recs() const { return m_recs; }               // events, notes, changes, tier changes, count points
+    const QList<stats::Rec> &links() const { return m_links; }             // link samples, apart: there are many
+    QStringList feedsSeen() const { return m_feedsSeen; }                  // feeds with an estimate in the last 24 h, in the order seen
+    int firstObs(qint64 ts) const;                                         // the index of the first estimate at or after ts
     QList<stats::Session> sessions() const;                                // newest first
     const QHash<QString, stats::Obs> &latest() const { return m_latest; }  // by feed
     QString tier() const { return m_tier; }
@@ -175,7 +180,8 @@ private:
     QTimer *m_timer = nullptr;
     QMap<QString, QByteArray> m_pending;                                   // day -> lines, until the writer is handed them
     QList<stats::Obs> m_obs;
-    QList<stats::Rec> m_recs;
+    QList<stats::Rec> m_recs, m_links;
+    QStringList m_feedsSeen;
     QHash<QString, stats::Session> m_sessions;
     QHash<QString, stats::Obs> m_latest;
     struct FeedState { qint64 seq = -1, meas = 0, storedMono = 0; QString uid, key; };

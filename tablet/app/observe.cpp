@@ -53,7 +53,9 @@ Obs observe(const QJsonObject &labels, const disp::Display &d, qint64 wallMs, qi
             i.title = r.title;
             i.value = r.value;
             i.state = r.state;
-            i.counted = islands::isIsland(r.id) && r.state == QLatin1String("ok") && parseCount(r.value, nullptr, nullptr);
+            i.numeric = parseCount(r.value, nullptr, nullptr);
+            i.counted = i.numeric && r.state == QLatin1String("ok");
+            i.island = islands::isIsland(r.id);
             o.islands.append(i);
         }
         const islands::Total t = islands::total(d);
@@ -82,6 +84,7 @@ Obs observe(const QJsonObject &labels, const disp::Display &d, qint64 wallMs, qi
         i.id = QStringLiteral("s%1").arg(s.value(QStringLiteral("track")).toInt());
         i.title = s.value(QStringLiteral("name")).toString();
         const bool has = s.value(QStringLiteral("shown")).isDouble();
+        i.numeric = has;
         i.value = has ? QString::number(s.value(QStringLiteral("shown")).toInt()) : QString(QChar(0x2013));
         i.state = !has ? QStringLiteral("unknown") : s.value(QStringLiteral("held")).toBool() ? QStringLiteral("held")
                   : s.value(QStringLiteral("warmup")).toBool() ? QStringLiteral("settling") : QStringLiteral("ok");

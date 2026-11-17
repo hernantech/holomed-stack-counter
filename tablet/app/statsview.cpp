@@ -200,7 +200,7 @@ StatsView::StatsView(Analytics *a, QObject *parent)
     m_ui->insert(QStringLiteral("sessionNone"), true);
     m_ui->insert(QStringLiteral("open"), false);
     connect(m_a, &Analytics::exported, this, &StatsView::onExported);
-    connect(m_a, &Analytics::sessionChanged, this, [this] { rebuildSelectors(); buildSession(); });
+    connect(m_a, &Analytics::sessionChanged, this, [this] { rebuildSelectors(); buildSession(); m_chartDirty = true; });
 }
 
 QObject *StatsView::ui() const { return m_ui; }
@@ -252,13 +252,13 @@ void StatsView::bind(QObject *root)
     m_needleArea = qobject_cast<QQuickItem *>(m_controls.value(QStringLiteral("stNeedleArea")));
     for (const QPointer<QQuickItem> &item : {m_trayArea, m_needleArea})
         if (item) {
-            connect(item, &QQuickItem::widthChanged, this, [this] { if (m_open) refresh(); });
+            connect(item, &QQuickItem::widthChanged, this, [this] { m_chartDirty = true; if (m_open) refresh(); });
         }
     for (int i = 0; i < 3; ++i) {
         const QByteArray n = "stRange" + QByteArray::number(i);
         static QByteArray names[3];
         names[i] = n;
-        on(names[i].constData(), SIGNAL(clicked()), [this, i] { m_range = i; refresh(); });
+        on(names[i].constData(), SIGNAL(clicked()), [this, i] { m_range = i; m_chartDirty = true; refresh(); });
     }
     for (int i = 0; i < 5; ++i) {
         static QByteArray names[5];
@@ -271,6 +271,7 @@ void StatsView::bind(QObject *root)
                 m_view = m_viewIds.at(i);
                 m_viewTouched = true;
                 m_eventLimit = kEventPage;
+                m_chartDirty = true;
                 refresh();
             }
         }, this), SLOT(fire(int)));
@@ -278,6 +279,7 @@ void StatsView::bind(QObject *root)
         QObject::connect(o, SIGNAL(activated(int)), new IntRelay([this](int i) {
             if (i >= 0 && i < m_feedIds.size()) {
                 m_feed = m_feedIds.at(i);
+                m_chartDirty = true;
                 refresh();
             }
         }, this), SLOT(fire(int)));
@@ -299,6 +301,7 @@ void StatsView::bind(QObject *root)
         m_a->clearAll();
         m_view.clear();
         m_viewTouched = false;
+        m_chartDirty = true;
         emit toast(QStringLiteral("Stored stats deleted"), false);
         refresh();
     });
@@ -309,6 +312,7 @@ void StatsView::bind(QObject *root)
 void StatsView::setOpen(bool open)
 {
     m_open = open;
+    m_chartDirty = true;
     setUi(QStringLiteral("open"), open);                // the panel is wider while the Stats tab shows
     if (open)
         refresh();
@@ -505,7 +509,13 @@ void StatsView::refresh()
     }
     setUi(QStringLiteral("clearAsk"), m_clearAsk);
     buildEstimates();
-    buildCharts(w, tiers);
+    static const qint64 every[3] = {1000, 3000, 10000};                    // a long range moves a pixel in minutes: rebuild it less often
+    const qint64 now = nowMs();
+    if (m_chartDirty || now - m_chartAt >= every[std::clamp(m_range, 0, 2)]) {
+        buildCharts(w, tiers);
+        m_chartAt = now;
+        m_chartDirty = false;
+    }
     buildChanges(w);
     buildBurden();
     buildPoints(w);
@@ -561,10 +571,7 @@ void StatsView::buildCharts(const Win &w, const QList<Seg> &tiers)
 {
     const QString feed = currentFeed();
     // feeds seen in the scope, for the picker
-    QStringList feeds;
-    for (const Obs &o : m_a->obs())
-        if (o.ts >= w.s0 && o.ts <= w.s1 && (w.sid.isEmpty() || o.sid == w.sid) && !feeds.contains(o.feed))
-            feeds << o.feed;
+    QStringList feeds = m_a->feedsSeen();
     if (!feed.isEmpty() && !feeds.contains(feed))
         feeds << feed;
     m_feedIds = feeds;
@@ -580,8 +587,12 @@ void StatsView::buildCharts(const Win &w, const QList<Seg> &tiers)
     }
 
     QList<const Obs *> tray, needle;
-    for (const Obs &o : m_a->obs()) {
-        if (o.ts < w.t0 - kHoldMs || o.ts > w.t1 || (!w.sid.isEmpty() && o.sid != w.sid))
+    const auto &allObs = m_a->obs();
+    for (int i = m_a->firstObs(w.t0 - kHoldMs); i < allObs.size(); ++i) {
+        const Obs &o = allObs.at(i);
+        if (o.ts > w.t1)
+            break;
+        if (!w.sid.isEmpty() && o.sid != w.sid)
             continue;
         if (!feed.isEmpty() && o.feed != feed)
             continue;
@@ -626,11 +637,15 @@ void StatsView::buildCharts(const Win &w, const QList<Seg> &tiers)
         QList<QVariantMap> back, front, labels;
         back << rect(x0, yTop, x1 - x0, yBot - yTop + laneGap + laneH, QColor(QStringLiteral("#202225")), 4);
 
-        // when a value counts as observed: while the tablet was observing (a fresh tier), up to 15 s past its record
+        // when a value counts as observed: while the tablet was observing (a fresh tier), up to 15 s past its record. The records come
+        // in time order, so `si` only moves forward (each pass starts it at 0).
+        int si = 0;
         auto freshEnd = [&](qint64 ts) -> qint64 {
-            for (const Seg &s : tiers)
-                if (s.tier == QLatin1String("fresh") && ts >= s.a - 1500 && ts <= s.b)
-                    return s.b;
+            while (si < tiers.size() && tiers[si].b < ts)
+                ++si;
+            for (int k = si; k < tiers.size() && k <= si + 1; ++k)
+                if (tiers[k].tier == QLatin1String("fresh") && ts >= tiers[k].a - 1500 && ts <= tiers[k].b)
+                    return tiers[k].b;
             return -1;
         };
         struct Run { qint64 a, b; double v; bool partial; QString state, epoch; };
@@ -705,23 +720,55 @@ void StatsView::buildCharts(const Win &w, const QList<Seg> &tiers)
             if (xb - xa >= 58)
                 labels << label(xa, yTop + 3, xb - xa, tierWord(s.tier), mutedC, 4);
         }
-        // the estimate line: steps, open at every gap, an epoch change and an unread value
+        // the estimate line: steps, open at every gap, an epoch change and an unread value. When there are far more estimates than
+        // pixels (a long range, a flapping value) each pixel column keeps its lowest and highest value instead.
         QList<QPolygonF> lines;
-        QPolygonF cur;
-        qint64 lastB = -1;
-        QString lastEpoch;
-        for (const Run &r : runs) {
-            const double ya = Y(r.v);
-            if (!cur.isEmpty() && (r.a != lastB || r.epoch != lastEpoch)) {
-                lines << cur;
-                cur.clear();
+        const double plotW = x1 - x0;
+        if (double(runs.size()) > 3 * plotW) {
+            const int N = std::max(1, int(plotW));
+            QList<double> lowV(N, 1e18), highV(N, -1e18);
+            for (const Run &r : runs) {
+                const int ca = std::clamp(int(X(std::max(r.a, w.t0)) - x0), 0, N - 1), cb = std::clamp(int(X(std::min(r.b, w.t1)) - x0), 0, N - 1);
+                for (int c = ca; c <= cb; ++c) {
+                    lowV[c] = std::min(lowV[c], r.v);
+                    highV[c] = std::max(highV[c], r.v);
+                }
             }
-            cur << QPointF(X(std::max(r.a, w.t0)), ya) << QPointF(X(std::min(r.b, w.t1)), ya);
-            lastB = r.b;
-            lastEpoch = r.epoch;
+            QPolygonF cur;
+            bool up = true;
+            for (int c = 0; c < N; ++c) {
+                if (highV[c] < lowV[c]) {                           // nothing observed in this column: the line stops
+                    if (!cur.isEmpty())
+                        lines << cur;
+                    cur.clear();
+                    continue;
+                }
+                const QPointF a(x0 + c + 0.5, Y(lowV[c])), b(x0 + c + 0.5, Y(highV[c]));
+                if (up)
+                    cur << a << b;
+                else
+                    cur << b << a;
+                up = !up;
+            }
+            if (!cur.isEmpty())
+                lines << cur;
+        } else {
+            QPolygonF cur;
+            qint64 lastB = -1;
+            QString lastEpoch;
+            for (const Run &r : runs) {
+                const double ya = Y(r.v);
+                if (!cur.isEmpty() && (r.a != lastB || r.epoch != lastEpoch)) {
+                    lines << cur;
+                    cur.clear();
+                }
+                cur << QPointF(X(std::max(r.a, w.t0)), ya) << QPointF(X(std::min(r.b, w.t1)), ya);
+                lastB = r.b;
+                lastEpoch = r.epoch;
+            }
+            if (!cur.isEmpty())
+                lines << cur;
         }
-        if (!cur.isEmpty())
-            lines << cur;
         // a dot at each distinct estimate: filled = settled, hollow = settling, a square = check
         for (int i = 0; i < runs.size() && runs.size() <= 60; ++i) {                // a dot each, unless the value flaps (then the line says it)
             const Run &r = runs[i];
@@ -740,6 +787,7 @@ void StatsView::buildCharts(const Win &w, const QList<Seg> &tiers)
             labels << label(0, ly - 2, kL - 4, QStringLiteral("chk"), mutedC, 2, 11);
             struct Bar { qint64 a, b; int n; };
             QList<Bar> bars;
+            si = 0;
             for (int i = 0; i < obs.size(); ++i) {
                 const Obs &o = *obs[i];
                 const qint64 fe = freshEnd(o.ts);
@@ -752,7 +800,8 @@ void StatsView::buildCharts(const Win &w, const QList<Seg> &tiers)
                 else
                     bars.append({o.ts, end, n});
             }
-            for (const Bar &b : bars) {
+            for (int bi = std::max(0, int(bars.size()) - 300); bi < bars.size(); ++bi) {          // the newest 300 at most
+                const Bar &b = bars[bi];
                 if (b.b < w.t0)
                     continue;
                 const double xa = X(std::max(b.a, w.t0)), xb = X(std::min(b.b, w.t1));
@@ -1011,13 +1060,13 @@ void StatsView::buildNeedles(const Win &w)
     QList<QVariantMap> rows;
     int total = 0;
     const auto &all = m_a->obs();
-    for (int i = all.size() - 1; i >= 0; --i) {
+    for (int i = all.size() - 1; i >= 0 && rows.size() < 10; --i) {                  // the newest ten that changed
         const Obs &o = all.at(i);
-        if (o.series != QLatin1String("needle") || o.repeat || o.ts < w.s0 || o.ts > w.s1 || (!w.sid.isEmpty() && o.sid != w.sid))
+        if (o.ts < w.s0)
+            break;
+        if (o.series != QLatin1String("needle") || o.repeat || o.ts > w.s1 || (!w.sid.isEmpty() && o.sid != w.sid))
             continue;
         ++total;
-        if (rows.size() >= 10)
-            continue;
         QString body = QStringLiteral("%1 %2%3").arg(o.head, o.headValue, o.headNote.isEmpty() ? QString() : dot() + o.headNote);
         if (!o.headState.isEmpty() && o.headState != QLatin1String("ok"))
             body += dot() + stateWord(o.headState, o.headValue);
@@ -1027,7 +1076,7 @@ void StatsView::buildNeedles(const Win &w)
     }
     m_needles->setRows(rows);
     setUi(QStringLiteral("needlesVisible"), total > 0);
-    setUi(QStringLiteral("needlesNote"), QStringLiteral("%1 observation%2 where the value changed. Count of needles the detector sees in the frame; a covered needle is not counted, "
+    setUi(QStringLiteral("needlesNote"), QStringLiteral("The newest %1 observation%2 where the value changed. Count of needles the detector sees in the frame; a covered needle is not counted, "
                                                          "and there are no removal alerts unless the record itself carries them.").arg(total).arg(total == 1 ? QString() : QStringLiteral("s")));
 }
 
@@ -1114,12 +1163,10 @@ void StatsView::buildDiagnostics()
     QVariantMap l = m_a->lastLink();
     qint64 sampleAt = m_a->lastLinkMs();
     if (l.isEmpty())                                        // none this run: the newest stored one
-        for (int i = m_a->recs().size() - 1; i >= 0; --i)
-            if (m_a->recs().at(i).k == QLatin1String("l")) {
-                l = m_a->recs().at(i).d.toVariantMap();
-                sampleAt = m_a->recs().at(i).ts;
-                break;
-            }
+        if (!m_a->links().isEmpty()) {
+            l = m_a->links().last().d.toVariantMap();
+            sampleAt = m_a->links().last().ts;
+        }
     if (l.isEmpty()) {
         setUi(QStringLiteral("diagText"), QStringLiteral("No link sample yet (every 5 s while connected)."));
     } else {

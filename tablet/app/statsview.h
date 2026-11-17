@@ -127,6 +127,8 @@ private:
     QString m_confirmPid;
     bool m_clearAsk = false;
     int m_eventLimit = 30;                                 // event rows shown: 30, then 30 more each time, at most 500
+    bool m_chartDirty = true;                              // rebuild the timelines now (they otherwise follow the range: 1 s, 3 s, 10 s)
+    qint64 m_chartAt = 0;
     qint64 m_dirSizeAt = 0;
     qint64 m_dirBytes = 0;
 };

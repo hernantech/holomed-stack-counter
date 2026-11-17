@@ -81,10 +81,9 @@ int Obs::burden(int *check, int *unread) const
 {
     int c = 0, u = 0;
     for (const Island &i : islands) {
-        double v;
         if (i.state == QLatin1String("check"))
             ++c;
-        else if (i.state == QLatin1String("unknown") || !parseCount(i.value, &v, nullptr))
+        else if (i.state == QLatin1String("unknown") || !i.numeric)
             ++u;
     }
     if (check)
@@ -189,7 +188,8 @@ char parseLine(const QByteArray &text, Obs *o, Rec *r, Session *s)
             Island i;
             i.id = a.at(0).toString(); i.value = a.at(1).toString(); i.state = a.at(2).toString();
             i.title = a.size() > 3 ? a.at(3).toString() : QString();
-            i.counted = i.state == QLatin1String("ok") && parseCount(i.value, nullptr, nullptr);
+            i.numeric = parseCount(i.value, nullptr, nullptr);
+            i.counted = i.numeric && i.state == QLatin1String("ok");
             o->islands.append(i);
         }
         for (const QJsonValue &v : j.value(QStringLiteral("a")).toArray())
@@ -426,14 +426,22 @@ void Analytics::trim()
     m_obs.erase(m_obs.begin(), o);
     auto r = std::find_if(m_recs.begin(), m_recs.end(), [cutoff](const Rec &x) { return x.ts >= cutoff; });
     m_recs.erase(m_recs.begin(), r);
+    auto l = std::find_if(m_links.begin(), m_links.end(), [cutoff](const Rec &x) { return x.ts >= cutoff; });
+    m_links.erase(m_links.begin(), l);
     for (auto it = m_sessions.begin(); it != m_sessions.end();)
         it = (!it->open() && it->end < cutoff) ? m_sessions.erase(it) : std::next(it);
 }
 
+int Analytics::firstObs(qint64 ts) const
+{
+    return int(std::lower_bound(m_obs.cbegin(), m_obs.cend(), ts, [](const Obs &o, qint64 t) { return o.ts < t; }) - m_obs.cbegin());
+}
+
 void Analytics::add(const Rec &r)
 {
-    auto pos = std::upper_bound(m_recs.begin(), m_recs.end(), r.ts, [](qint64 ts, const Rec &x) { return ts < x.ts; });
-    m_recs.insert(pos, r);
+    QList<Rec> &into = r.k == QLatin1String("l") ? m_links : m_recs;
+    auto pos = std::upper_bound(into.begin(), into.end(), r.ts, [](qint64 ts, const Rec &x) { return ts < x.ts; });
+    into.insert(pos, r);
     enqueue(r.ts, toLine(r));
     ++m_rev;
     emit changed();
@@ -473,6 +481,8 @@ void Analytics::observe(Obs o)
         f.meas = o.ts;                                              // a heartbeat repeats the last completed result: not a new measurement
     o.meas = f.meas;
     m_latest.insert(o.feed, o);                                     // the Stats tab's "latest" and a count point's snapshot
+    if (!m_feedsSeen.contains(o.feed))
+        m_feedsSeen << o.feed;
     detectChanges(o);
     const QString key = o.key();
     const bool differs = key != f.key;
@@ -496,7 +506,7 @@ void Analytics::detectChanges(const Obs &o)
         m_lastObsFeed = o.feed;
     }
     for (const Island &i : o.islands) {
-        if (!i.counted)                                             // only completed, readable estimates are compared
+        if (!i.island || !i.counted)                                // only completed, readable island estimates are compared
             continue;
         const QString key = o.feed + QLatin1Char('|') + o.epoch + QLatin1Char('|') + i.id;
         auto it = m_base.find(key);
@@ -754,7 +764,17 @@ void Analytics::onLoaded(const Loaded &l)
     QList<Obs> obs = l.obs;
     obs += m_obs;
     m_obs = obs;
-    QList<Rec> recs = l.recs;
+    for (const Obs &o : l.obs)
+        if (!m_feedsSeen.contains(o.feed))
+            m_feedsSeen << o.feed;
+    QList<Rec> recs;
+    for (const Rec &r : l.recs) {
+        if (r.k == QLatin1String("l"))
+            m_links.append(r);
+        else
+            recs.append(r);
+    }
+    std::stable_sort(m_links.begin(), m_links.end(), [](const Rec &a, const Rec &b) { return a.ts < b.ts; });
     QHash<QString, int> point;                                      // a count point and its confirmation are one: the later line wins
     QList<Rec> merged;
     for (const Rec &r : std::as_const(recs)) {
@@ -830,6 +850,9 @@ void Analytics::exportCsv(qint64 from, qint64 to, const QString &sid, const QStr
     for (const Rec &r : std::as_const(m_recs))
         if (inRange(r.ts, r.sid) || (r.k == QLatin1String("t") && sid.isEmpty() && inRange(r.ts, QString())))
             snap.recs.append(r);
+    for (const Rec &r : std::as_const(m_links))
+        if (inRange(r.ts, r.sid))
+            snap.recs.append(r);
     for (const Session &s : sessions())
         if (sid.isEmpty() ? (s.start <= to && (s.end == 0 || s.end >= from)) : s.id == sid)
             snap.sessions.append(s);
@@ -841,6 +864,8 @@ void Analytics::clearAll()
     m_pending.clear();
     m_obs.clear();
     m_recs.clear();
+    m_links.clear();
+    m_feedsSeen.clear();
     m_sessions.clear();
     m_latest.clear();
     m_feeds.clear();
