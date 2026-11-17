@@ -215,6 +215,17 @@ Backend::Backend(QObject *parent)
         m_inkJobs.erase(std::remove_if(m_inkJobs.begin(), m_inkJobs.end(), [](const InkJob &j) { return j.state == InkJob::Confirmed; }), m_inkJobs.end());
         refreshInkLayer();
     });
+    m_inkWatchdog = new QTimer(this);
+    m_inkWatchdog->setSingleShot(true);
+    connect(m_inkWatchdog, &QTimer::timeout, this, [this] {      // the server answers within a second; 8 s is a lost command
+        const auto sent = [](const InkJob &j) { return j.state == InkJob::Sent; };
+        if (std::any_of(m_inkJobs.cbegin(), m_inkJobs.cend(), sent)) {
+            m_inkJobs.erase(std::remove_if(m_inkJobs.begin(), m_inkJobs.end(), sent), m_inkJobs.end());
+            toast(QStringLiteral("The server did not answer a drawing command"), vm::WARN);
+            refreshInkLayer();
+            pumpInk();
+        }
+    });
     m_boxTimer->setSingleShot(true);
     connect(m_boxTimer, &QTimer::timeout, this, [this] { if (m_circle) m_circle->hideBox(); });
     connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, &Backend::onAppState);
@@ -1389,6 +1400,7 @@ void Backend::pumpInk()
             j.state = InkJob::Sent;
             j.cmd = id;
             j.rev = m_ink.rev;
+            m_inkWatchdog->start(8000);
         } else if (m_replaying) {                        // --replay: nothing answers; a stroke stays as drawn
             if (j.what == QLatin1String("add")) {
                 j.state = InkJob::Confirmed;
@@ -1411,6 +1423,7 @@ bool Backend::inkReply(int id, bool ok)
         if (j.state != InkJob::Sent || j.cmd != id)
             continue;
         const bool add = j.what == QLatin1String("add");
+        m_inkWatchdog->stop();
         if (!ok || !add || m_ink.rev != j.rev) {         // refused; or an undo / clear; or the server's ink has already moved on
             m_inkJobs.removeAt(i);
         } else {
@@ -1429,6 +1442,7 @@ void Backend::dropInkJobs()
 {
     m_inkJobs.clear();
     m_inkTimer->stop();
+    m_inkWatchdog->stop();
     refreshInkLayer();
 }
 

@@ -225,6 +225,7 @@ private:
     bool m_drawEligible = false;                            // ink on, the ink is for the feed shown, online, not Glance
     QList<InkJob> m_inkJobs;                                // in the order made; Confirmed ones wait for the server's ink to show them
     QTimer *m_inkTimer = nullptr;                           // drops Confirmed jobs the server's ink never replaced
+    QTimer *m_inkWatchdog = nullptr;                        // a command nobody answered must not stall the queue behind it
     bool m_actionLocal = false;                             // the action sheet holds one of the tablet's own confirms (Clear ink)                                // the pad opened with an existing note: the first digit replaces it
     bool m_ptzEligible = false;                             // the 20x feed is shown, PTZ enabled, online, not Glance
     qint64 m_strokeSeq = -1;                                // the server frame on screen when the stroke began
