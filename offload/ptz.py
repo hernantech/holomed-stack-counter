@@ -1,0 +1,576 @@
+"""Circle mode, Thor side: ONVIF PTZ for the 20x camera with hard limits, and a simulated camera for development.
+
+The H100's servo (offload.ptz_servo) closes the loop from the video and sends `ptz` commands over the worker link
+({do: velocity|stop|back, pan, tilt, zoom, ttl_ms}). This module turns them into ONVIF SOAP calls, nothing else:
+
+* The camera URL comes only from the portal flag `--ptz FEED=URL[,profile=TOKEN][,home_preset=N][,hold_s=N][,invert=...]`,
+  never from a message. Only feed ptz20x can be configured; a URL on the 5x camera's address is refused.
+* No preset is ever written: `back` is a GotoPreset of the camera's own home preset (the full-tray view, preset 1).
+* Auto return: when a move ends (Stop) while the camera is away from home, this module sends GotoPreset home itself
+  after hold_s seconds (default 90, under the camera's own 120 s idle return). The camera has no position feedback, so
+  our own timer firing first is what tells the H100 when the view changed and when counts may resume. A new move cancels
+  the timer; the next Stop starts it again. While ptz.lock exists it waits (that is a move too).
+* Kill switch: while `<state dir>/ptz.lock` exists every move is refused (stop is always allowed).
+* Limits: speed capped at 0.3, at most 10 commands a second, a move session of at most 30 s and then a forced Stop.
+* Every move is a ContinuousMove with Timeout = ttl_ms (at most 1 s), so the camera stops itself if anything dies, and a
+  watchdog sends a Stop shortly after the last command's time runs out in case the camera ignores Timeout. When the
+  worker link drops, a Stop is sent at once.
+* `invert=pan+tilt+zoom` on the flag flips those axes on the wire, for a camera mounted or wired the other way round: the
+  servo always speaks ONVIF signs (+pan right, +tilt up, +zoom in) and never needs to know.
+
+`--ptz-dry-run` logs the exact SOAP and sends nothing. `--ptz-sim IMAGE` (SimPtzSource below) replaces the ptz20x camera by
+frames cropped from a large still, moved by the same commands: always dry-run for SOAP, so no camera is ever contacted.
+Standard library only, except the simulator (OpenCV, NumPy), imported when it is used.
+"""
+import collections
+import json
+import os
+from pathlib import Path
+import re
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+from . import protocol as P
+
+MAX_SPEED = .3
+MAX_RATE_HZ = 10
+MAX_SESSION_S = 30.
+SOAP_TIMEOUT_S = 1.5
+WATCHDOG_MARGIN_S = .2
+HOME_RETRY_S = 10.
+HOME_AGE_REPORT_S = 60.
+DEFAULT_HOME_PRESET = 1
+DEFAULT_HOLD_S = 90
+HOLD_RANGE_S = (3, 3600)
+FORBIDDEN_HOSTS = ('192.168.1.102',)         # the 5x camera: never moved
+AXES = ('pan', 'tilt', 'zoom')
+TOKEN = re.compile(r'[A-Za-z0-9_.-]{1,64}')
+NS = ('xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" '
+      'xmlns:tt="http://www.onvif.org/ver10/schema"')
+
+
+def log(message):
+    print(time.strftime('%H:%M:%S') + ' ptz ' + message, flush=True)
+
+
+def parse_spec(text):
+    """`FEED=URL[,profile=TOKEN][,home_preset=N][,hold_s=N][,invert=pan+tilt+zoom]` -> dict(feed, url, profile, home_preset, hold_s, invert)."""
+    feed, sep, rest = text.partition('=')
+    if not sep or feed not in P.PTZ_FEEDS:
+        raise ValueError('--ptz requires ptz20x=URL: only the 20x camera can be moved')
+    parts = rest.split(',')
+    url, options = parts[0], {}
+    for part in parts[1:]:
+        key, sep, value = part.partition('=')
+        if not sep or key not in ('profile', 'home_preset', 'hold_s', 'invert') or key in options:
+            raise ValueError('--ptz options are profile=TOKEN, home_preset=N, hold_s=N and invert=pan+tilt+zoom')
+        options[key] = value
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != 'http' or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError('--ptz URL must be http://HOST[:PORT]/PATH without credentials')
+    if parsed.hostname in FORBIDDEN_HOSTS:
+        raise ValueError('--ptz: the 5x camera is never moved')
+    profile = options.get('profile', '0001')
+    if not TOKEN.fullmatch(profile):
+        raise ValueError('--ptz profile must be a short token')
+    preset = options.get('home_preset', str(DEFAULT_HOME_PRESET))
+    if not preset.isdigit() or not 1 <= int(preset) <= 255:
+        raise ValueError('--ptz home_preset must be 1 to 255')
+    hold = options.get('hold_s', str(DEFAULT_HOLD_S))
+    if not hold.isdigit() or not HOLD_RANGE_S[0] <= int(hold) <= HOLD_RANGE_S[1]:
+        raise ValueError('--ptz hold_s must be %d to %d' % HOLD_RANGE_S)
+    invert = tuple(a for a in options.get('invert', '').split('+') if a)
+    if any(a not in AXES for a in invert):
+        raise ValueError('--ptz invert is a list of pan, tilt, zoom joined with +')
+    return dict(feed=feed, url=url, profile=profile, home_preset=str(int(preset)), hold_s=int(hold), invert=invert)
+
+
+def _fault(body):
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError:
+        return None
+    for node in root.iter():
+        if node.tag.split('}')[-1] == 'Fault':
+            texts = [n.text for n in node.iter() if n.tag.split('}')[-1] in ('Text', 'faultstring') and n.text]
+            return (texts[0] if texts else 'SOAP fault')[:200]
+    return None
+
+
+class OnvifBackend:
+    """The three ONVIF PTZ calls this feature needs, as plain SOAP 1.2 over urllib (no dependency, no proxy)."""
+    dry_run = False
+
+    def __init__(self, url, profile, dry_run=False):
+        self.url, self.profile, self.dry_run = url, profile, bool(dry_run)
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _post(self, operation, inner):
+        xml = ('<?xml version="1.0" encoding="utf-8"?><s:Envelope ' + NS + '><s:Body><tptz:' + operation + '>' + inner +
+               '</tptz:' + operation + '></s:Body></s:Envelope>')
+        if self.dry_run:
+            log('DRY-RUN (not sent) ' + operation + ' ' + xml)
+            return
+        request = urllib.request.Request(self.url, xml.encode(), headers={
+            'Content-Type': 'application/soap+xml; charset=utf-8; action="http://www.onvif.org/ver20/ptz/wsdl/' + operation + '"'})
+        try:
+            with self.opener.open(request, timeout=SOAP_TIMEOUT_S) as response:
+                status, body = response.status, response.read(65536)
+        except urllib.error.HTTPError as exc:
+            status, body = exc.code, exc.read(65536)
+        except (urllib.error.URLError, OSError) as exc:
+            log('SOAP ' + operation + ' failed: ' + type(exc).__name__)
+            raise ValueError('the camera did not answer') from None
+        fault = _fault(body)
+        log('SOAP ' + operation + ' ' + re.sub(r'<[^>]*>', ' ', inner).strip() + ' -> HTTP ' + str(status) + (' fault: ' + fault if fault else ''))
+        if status != 200 or fault:
+            raise ValueError('the camera refused ' + operation + (': ' + fault if fault else ' (HTTP ' + str(status) + ')'))
+
+    def continuous_move(self, pan, tilt, zoom, timeout_s):
+        self._post('ContinuousMove', '<tptz:ProfileToken>' + self.profile + '</tptz:ProfileToken><tptz:Velocity>'
+                   '<tt:PanTilt x="%.4f" y="%.4f"/><tt:Zoom x="%.4f"/></tptz:Velocity><tptz:Timeout>PT%.3fS</tptz:Timeout>'
+                   % (pan, tilt, zoom, timeout_s))
+
+    def stop(self):
+        self._post('Stop', '<tptz:ProfileToken>' + self.profile + '</tptz:ProfileToken>'
+                   '<tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom>')
+
+    def goto_preset(self, token):
+        self._post('GotoPreset', '<tptz:ProfileToken>' + self.profile + '</tptz:ProfileToken><tptz:PresetToken>' + token +
+                   '</tptz:PresetToken>')
+
+    def close(self):
+        pass
+
+
+class PtzController:
+    """One camera: the limits, the kill switch and the auto return around a backend. Safe to call from any thread."""
+
+    def __init__(self, spec, backend, state_dir, mode='live'):
+        self.feed, self.backend, self.mode = spec['feed'], backend, mode
+        self.home = spec['home_preset']
+        self.hold_s = spec['hold_s']
+        self.invert = tuple(spec.get('invert', ()))
+        self.state_dir = Path(state_dir)
+        self.lock = threading.RLock()
+        self.io_lock = threading.Lock()               # one SOAP call at a time; stop waits for the one in flight
+        self.cv = threading.Condition(self.lock)
+        self.mailbox, self.epoch = None, 0            # latest velocity, dropped by a stop
+        self.deadline = None                          # when the last ContinuousMove's time runs out (None: not moving)
+        self.session_start = None
+        self.away = self._load_away()                 # the camera is (or may be) off its home view because of us
+        self.return_at = time.monotonic() + self.hold_s if self.away else None    # a restart while away: home after hold_s
+        self.home_sent = None                         # when the last GotoPreset went out
+        self.error = None
+        self.sent = collections.deque(maxlen=MAX_RATE_HZ)
+        self.stopped = False
+        self.notify = lambda: None                    # called (no lock held) when away / the return timer changes
+        self.thread = threading.Thread(target=self._run, daemon=True, name='ptz-' + self.feed)
+        self.thread.start()
+
+    # ---- state
+    @property
+    def lock_path(self):
+        return self.state_dir / 'ptz.lock'
+
+    @property
+    def away_path(self):
+        return self.state_dir / ('ptz_%s.json' % self.feed)
+
+    def locked(self):
+        return self.lock_path.exists()
+
+    def _load_away(self):
+        try:
+            return bool(json.loads(self.away_path.read_text()).get('away'))
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def _store_away(self, away):
+        try:
+            if away:
+                self.away_path.parent.mkdir(parents=True, exist_ok=True)
+                self.away_path.write_text(json.dumps(dict(away=True, since=time.time())))
+            else:
+                self.away_path.unlink(missing_ok=True)
+        except OSError as exc:
+            log('cannot write ' + str(self.away_path) + ': ' + type(exc).__name__)
+
+    def status(self):
+        now = time.monotonic()
+        with self.lock:
+            status = dict(enabled=True, away=self.away, moving=self.deadline is not None, locked=self.locked(),
+                          error=self.error, mode=self.mode, home_preset=int(self.home), hold_s=self.hold_s)
+            if self.away and self.return_at is not None and self.deadline is None:
+                status['return_in_s'] = max(0, int(self.return_at - now + .999))
+            if self.home_sent is not None and now - self.home_sent < HOME_AGE_REPORT_S:
+                status['home_age_s'] = round(now - self.home_sent, 1)
+            return status
+
+    # ---- commands (the worker link; offload.portal.PortalController.command)
+    def command(self, args):
+        P.validate_ptz_command(self.feed, args)
+        do = args['do']
+        if do == 'stop':
+            self.stop('stop command')
+            return dict(message='stopped')
+        if self.locked():
+            self.stop('locked')
+            raise ValueError('PTZ is locked (ptz.lock)')
+        self._rate_limit()
+        if do == 'back':
+            return self._back()
+        return self._velocity(args)
+
+    def _rate_limit(self):
+        now = time.monotonic()
+        with self.lock:
+            if len(self.sent) == MAX_RATE_HZ and now - self.sent[0] < 1.:
+                raise ValueError('too many PTZ commands (at most %d a second)' % MAX_RATE_HZ)
+            self.sent.append(now)
+
+    def _call(self, fn, *args):
+        with self.io_lock:
+            try:
+                fn(*args)
+            except ValueError as exc:
+                with self.lock:
+                    self.error = str(exc)[:200]
+                raise
+            else:
+                with self.lock:
+                    self.error = None
+
+    def _go_home(self, why):
+        """GotoPreset home: the one way back (the tablet's Back and the auto return). Ends the away state."""
+        with self.lock:
+            self.epoch += 1
+            self.mailbox, self.deadline, self.session_start = None, None, None
+        log('going home, preset %s (%s)' % (self.home, why))
+        self._call(self.backend.goto_preset, self.home)
+        with self.lock:
+            self.away, self.return_at, self.home_sent = False, None, time.monotonic()
+        self._store_away(False)
+        self.notify()
+
+    def _back(self):
+        self._go_home('back')
+        return dict(message='returning')
+
+    def _velocity(self, args):
+        now = time.monotonic()
+        pan, tilt, zoom = (max(-MAX_SPEED, min(MAX_SPEED, float(args.get(k, 0)))) * (-1 if k in self.invert else 1)
+                           for k in AXES)
+        with self.lock:
+            if self.session_start is None:
+                self.session_start = now
+            expired = now - self.session_start > MAX_SESSION_S
+        if expired:
+            self.stop('session limit of %d s' % MAX_SESSION_S, keep_session=True)
+            raise ValueError('PTZ session limit reached; stop first')
+        if pan == tilt == zoom == 0:
+            self.stop('zero velocity', keep_session=True)
+            return dict(message='stopped')
+        with self.cv:
+            first = not self.away
+            self.away, self.return_at = True, None    # a move: the camera leaves home, and no return is due until it ends
+            self.mailbox = (self.epoch, pan, tilt, zoom, args['ttl_ms'] / 1000.)
+            self.deadline = now + args['ttl_ms'] / 1000. + WATCHDOG_MARGIN_S
+            self.cv.notify_all()
+        if first:
+            self._store_away(True)
+            self.notify()
+        return dict(message='moving')
+
+    def stop(self, why='stop', keep_session=False):
+        """A Stop, always allowed: drops the pending velocity, then sends after any call in flight. If the camera is away
+        from home the return timer starts: hold_s from now."""
+        with self.cv:
+            self.epoch += 1
+            self.mailbox, self.deadline = None, None
+            if not keep_session:
+                self.session_start = None
+            arm = self.away and not self.stopped
+            if arm:
+                self.return_at = time.monotonic() + self.hold_s
+        log('stop (' + why + ')' + (', back home in %d s unless moved again' % self.hold_s if arm else ''))
+        try:
+            self._call(self.backend.stop)
+        except ValueError:
+            pass                                       # recorded in status; the camera's own Timeout still ends the move
+        if arm:
+            self.notify()
+
+    # ---- sender, watchdog and the return timer
+    def _run(self):
+        while True:
+            with self.cv:
+                if self.stopped:
+                    return
+                self.cv.wait_for(lambda: self.stopped or self.mailbox is not None, .1)
+                if self.stopped:
+                    return
+                item, self.mailbox = self.mailbox, None
+                now = time.monotonic()
+                overdue = self.deadline is not None and item is None and now > self.deadline
+                over = (self.session_start is not None and self.deadline is not None
+                        and now - self.session_start > MAX_SESSION_S)
+                due = (self.return_at is not None and self.deadline is None and item is None and now >= self.return_at)
+            if item is not None:
+                epoch, pan, tilt, zoom, ttl = item
+                try:
+                    with self.io_lock:
+                        with self.lock:
+                            current = epoch == self.epoch
+                        if current:
+                            self.backend.continuous_move(pan, tilt, zoom, ttl)
+                    with self.lock:
+                        self.error = None
+                except ValueError as exc:
+                    with self.lock:
+                        self.error = str(exc)[:200]
+            elif overdue:
+                self.stop('no new command: the last one ran out', keep_session=True)
+            elif over:
+                self.stop('session limit of %d s' % MAX_SESSION_S, keep_session=True)
+            elif due and not self.locked():
+                try:
+                    self._go_home('auto return after %d s' % self.hold_s)
+                except ValueError:
+                    with self.lock:
+                        self.return_at = time.monotonic() + HOME_RETRY_S    # the camera did not take it: try again
+                    self.notify()
+
+    def close(self):
+        with self.cv:
+            self.stopped = True                        # no return timer from the final Stop
+            self.cv.notify_all()
+        self.stop('portal stopping')
+        self.thread.join(timeout=2)
+        self.backend.close()
+
+
+# ---------------------------------------------------------------------------------------------- the simulated camera
+class SimCamera:
+    """A virtual PTZ camera over a large still: a crop (centre cx, cy and width fw, in still units) moved by ContinuousMove.
+
+    ONVIF signs: +pan looks right, +tilt looks up, +zoom zooms in. Speed is an angular rate: pan kp still-widths per second
+    per unit velocity at any zoom, zoom kz in ln(1/fw) per second per unit; a velocity is applied `latency` after it was
+    sent, runs for its Timeout, and the real velocity follows the commanded one through a first-order lag. GotoPreset slews
+    to the home pose. Truth for every frame is appended to `truth_path` (index, time, cx, cy, fw).
+    """
+
+    def __init__(self, image, out=(1280, 720), kp=.25, kz=1., latency=.3, lag=.15, start=(.5, .5, .8), truth_path=None):
+        import cv2
+        self.cv2 = cv2
+        self.img = cv2.imread(str(image))
+        if self.img is None:
+            raise ValueError('--ptz-sim: cannot read the image')
+        self.H, self.W = self.img.shape[:2]
+        self.out = out
+        self.kp, self.kz, self.latency, self.lag = kp, kz, latency, lag
+        self.fw_max = min(1., self.H * out[0] / (self.W * out[1]))
+        self.fw_min = self.fw_max / 20
+        self.lock = threading.Lock()
+        self.events, self.now_t = [], time.monotonic()
+        self.cx, self.cy, self.fw = start[0], start[1], min(start[2], self.fw_max)
+        self.target = (0., 0., 0.)                    # commanded pan, tilt, zoom
+        self.expire = 0.
+        self.u = [0., 0., 0.]                         # actual velocity
+        self.goto, self.presets = None, {}            # presets: token -> pose; set_home() makes the start pose the home preset
+        self.truth = open(truth_path, 'w', buffering=1) if truth_path else None
+        self.frames = 0
+
+    def set_home(self, token):
+        self.presets[str(token)] = (self.cx, self.cy, self.fw)
+
+    def _crop_h(self, fw):                            # crop height in still-height units
+        return fw * self.W * self.out[1] / (self.out[0] * self.H)
+
+    def _clamp(self):
+        self.fw = min(self.fw_max, max(self.fw_min, self.fw))
+        self.cx = min(1 - self.fw / 2, max(self.fw / 2, self.cx))
+        half = self._crop_h(self.fw) / 2
+        self.cy = min(1 - half, max(half, self.cy))
+
+    def _apply(self, t, kind, args):
+        if kind == 'move':
+            self.target, self.expire, self.goto = args[:3], t + args[3], None
+        elif kind == 'stop':
+            self.target, self.goto = (0., 0., 0.), None
+        elif kind == 'goto' and args[0] in self.presets:
+            self.goto, self.target = self.presets[args[0]], (0., 0., 0.)
+
+    def _integrate(self, t0, t1):
+        t = t0
+        while t < t1 - 1e-9:
+            dt = min(.02, t1 - t)
+            t += dt
+            target = self.target if t < self.expire else (0., 0., 0.)
+            for i in range(3):
+                self.u[i] += (target[i] - self.u[i]) * min(1., dt / self.lag)
+            if self.goto:
+                gx, gy, gf = self.goto
+                step = lambda a, b, limit: a + max(-limit * dt, min(limit * dt, b - a))
+                self.cx, self.cy = step(self.cx, gx, .3), step(self.cy, gy, .3)
+                self.fw = step(self.fw, gf, .6 * self.fw)
+                if abs(self.cx - gx) + abs(self.cy - gy) + abs(self.fw - gf) < 1e-4:
+                    self.goto = None
+            else:
+                self.cx += self.kp * self.u[0] * dt
+                self.cy -= self.kp * self.u[1] * dt * self.W / self.H
+                self.fw *= 2.718281828 ** (-self.kz * self.u[2] * dt)
+            self._clamp()
+
+    def _advance(self, now):
+        while self.events and self.events[0][0] <= now:
+            t, kind, args = self.events.pop(0)
+            self._integrate(self.now_t, max(t, self.now_t))
+            self.now_t = max(t, self.now_t)
+            self._apply(t, kind, args)
+        self._integrate(self.now_t, max(now, self.now_t))
+        self.now_t = max(now, self.now_t)
+
+    def command(self, kind, *args):
+        with self.lock:
+            now = time.monotonic()
+            self._advance(now)
+            self.events.append((now + self.latency, kind, args))
+            self.events.sort(key=lambda e: e[0])
+
+    def pose(self, now=None):
+        with self.lock:
+            self._advance(time.monotonic() if now is None else now)
+            return self.cx, self.cy, self.fw
+
+    def frame(self):
+        with self.lock:
+            now = time.monotonic()
+            self._advance(now)
+            cx, cy, fw = self.cx, self.cy, self.fw
+            self.frames += 1
+            if self.truth:
+                self.truth.write(json.dumps(dict(i=self.frames, t=round(now, 4), cx=round(cx, 5), cy=round(cy, 5),
+                                                 fw=round(fw, 5), u=[round(v, 4) for v in self.u])) + '\n')
+        cw = fw * self.W
+        ch = self._crop_h(fw) * self.H
+        x0, y0 = int(round(cx * self.W - cw / 2)), int(round(cy * self.H - ch / 2))
+        x0, y0 = max(0, min(self.W - int(cw), x0)), max(0, min(self.H - int(ch), y0))
+        crop = self.img[y0:y0 + int(ch), x0:x0 + int(cw)]
+        return self.cv2.resize(crop, self.out, interpolation=self.cv2.INTER_AREA if cw > self.out[0] else self.cv2.INTER_LINEAR)
+
+    def close(self):
+        if self.truth:
+            self.truth.close()
+            self.truth = None
+
+
+class SimBackend(OnvifBackend):
+    """Logs the exact SOAP like a dry run, then moves the simulated camera. Never opens a connection."""
+    dry_run = True
+
+    def __init__(self, url, profile, camera):
+        super().__init__(url, profile, dry_run=True)
+        self.camera = camera
+
+    def continuous_move(self, pan, tilt, zoom, timeout_s):
+        super().continuous_move(pan, tilt, zoom, timeout_s)
+        self.camera.command('move', pan, tilt, zoom, timeout_s)
+
+    def stop(self):
+        super().stop()
+        self.camera.command('stop')
+
+    def goto_preset(self, token):
+        super().goto_preset(token)
+        self.camera.command('goto', token)
+
+    def close(self):
+        self.camera.close()
+
+
+class SimPtzSource:
+    """The ptz20x source in --ptz-sim: frames of the simulated camera, H.264 by ffmpeg, shared like SyntheticSource."""
+    passthrough_codec = 'h264'
+    label = 'simulated 20x camera'
+    status, error, seq = 'starting', None, 0
+    passthrough = None
+
+    def __init__(self, camera, fps=12):
+        self.camera, self.nominal_fps = camera, fps
+        self.stream = dict(width=camera.out[0], height=camera.out[1])
+        self.on_frame = None
+        self.stop_ev = threading.Event()
+        self.lock = threading.Lock()
+        self.frame, self.frame_time, self.proc = None, 0, None
+        self.thread = threading.Thread(target=self._run, daemon=True, name='ptz-sim-source')
+
+    def start(self):
+        self.thread.start()
+        return self
+
+    def latest(self):
+        with self.lock:
+            return self.frame, self.seq, self.frame_time
+
+    def ref_of(self, seq):
+        return dict(synthetic=True, index=seq)
+
+    def _run(self):
+        import shutil
+        import subprocess
+        from .edge import tablet_module
+        try:
+            def emit(au):
+                self.seq += 1
+                self.passthrough.au(self.seq, au)
+            split = tablet_module().AUSplitter('h264', emit)
+            self.passthrough.restart(1)
+            w, h = self.camera.out
+            cmd = [shutil.which('ffmpeg') or 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24',
+                   '-s', f'{w}x{h}', '-r', str(self.nominal_fps), '-i', '-', '-an', '-c:v', 'libx264', '-threads', '2',
+                   '-preset', 'ultrafast', '-tune', 'zerolatency', '-g', str(self.nominal_fps), '-bf', '0',
+                   '-bsf:v', 'h264_metadata=aud=insert', '-f', 'h264', '-']
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+            def reader():
+                while not self.stop_ev.is_set():
+                    data = os.read(self.proc.stdout.fileno(), 65536)
+                    if not data:
+                        break
+                    split.feed(data)
+            threading.Thread(target=reader, daemon=True, name='ptz-sim-reader').start()
+            self.status = 'running'
+            started, n = time.monotonic(), 0
+            while not self.stop_ev.is_set():
+                image = self.camera.frame()
+                with self.lock:
+                    self.frame, self.frame_time = image, time.monotonic()
+                self.proc.stdin.write(image.tobytes())
+                if self.on_frame:
+                    self.on_frame(image, self.frame_time, self)
+                n += 1
+                self.stop_ev.wait(max(0., started + n / self.nominal_fps - time.monotonic()))
+        except Exception as exc:
+            if not self.stop_ev.is_set():
+                self.status, self.error = 'error', str(exc)[:300]
+        finally:
+            if self.proc:
+                try:
+                    self.proc.stdin.close()
+                except OSError:
+                    pass
+                if self.proc.poll() is None:
+                    self.proc.kill()
+                    self.proc.wait(timeout=3)
+                if self.proc.stdout:
+                    self.proc.stdout.close()
+
+    def close(self):
+        self.stop_ev.set()
+        if self.thread.is_alive() and self.thread is not threading.current_thread():
+            self.thread.join(timeout=4)

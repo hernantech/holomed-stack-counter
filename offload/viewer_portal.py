@@ -113,6 +113,11 @@ class MultiViewerLink:
         display = source() if source else None
         if display is not None:
             state['display'] = copy.deepcopy(display)
+        state.pop('ptz', None)
+        ptz = getattr(self.controller, 'ptz_state', None)      # circle mode (cloud portal): absent where no feed has PTZ
+        ptz = ptz() if ptz else None
+        if ptz:
+            state['ptz'] = ptz
         return state
 
     def _welcome(self, c, video=None):

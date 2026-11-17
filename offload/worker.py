@@ -549,6 +549,11 @@ def run(args, engine=None, stop=None, engine_factory=None):
             if portal.on_message(message):outbox.emit(message)
     runtime = MultiWorkerRuntime(factory, emit)
     runtime.on_action = portal.clear_results
+    # Circle mode: the servo needs frames and the worker link's `ptz` command; the engines are reset after Back.
+    from .ptz_servo import PtzServo
+    servo = PtzServo(portal, lambda feed, args: outbox.request(feed, 'ptz', args, timeout=1.5))
+    portal.ptz, portal.ptz_reset = servo, runtime.reset_feed
+    servo.start()
     from .display import GlobalDisplay
     publisher = GlobalPublisher(GlobalDisplay(os.environ.get('HOLOMED_GLOBAL_DISPLAY_FILE')).get, outbox.emit)
     def health():
@@ -613,7 +618,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
                             if notes is not None:
                                 for feed in changed:notes.expire_feed(feed)   # new islands: the notes end with the old ones
                             for feed in changed:
-                                decoders.pop(feed,None);decode_errors.discard(feed)
+                                decoders.pop(feed,None);decode_errors.discard(feed);servo.stream_changed(feed)
                                 if feed in new and new[feed].get('inference_enabled',True):
                                     decoders[feed]=AccessUnitDecoder(new[feed]['codec'])
                             streams=new
@@ -630,6 +635,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
                         decoder=decoders.get(meta['stream_id'])
                         if decoder is None:
                             portal.publish_video(meta,au)
+                            servo.on_video(meta['stream_id'],meta,au,stream['codec'])   # only a PTZ feed: decoded small, for the servo
                             continue  # preview/video-only feeds are never decoded or modeled
                         previous_reset = decoder.reset_count
                         error=None;frames=[]
@@ -648,9 +654,11 @@ def run(args, engine=None, stop=None, engine_factory=None):
                             portal.publish_video(meta,au)
                             if error:runtime.set_error(meta['stream_id'],error)
                             else:
+                                held=portal.ptz_held(meta['stream_id'])   # no inference while the camera moves or is zoomed in
                                 for metadata, bgr in frames:
-                                    runtime.submit(metadata,bgr)
+                                    if not held:runtime.submit(metadata,bgr)
                                     if notes is not None:notes.remember(meta['stream_id'],metadata['seq'],bgr)   # stills of ink adds
+                        servo.on_frames(meta['stream_id'],frames)
             except (OSError, ValueError, ConnectionError) as exc:
                 # Exception text can contain credentials or source URLs. A class
                 # distinguishes timeouts, TLS failures and framing errors safely.
@@ -671,6 +679,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
             if deadline and time.monotonic() >= deadline: break
             stop.wait(backoff); backoff = min(backoff*2, 10.)
     finally:
+        servo.close()
         runtime.close()
         if portal.link:portal.link.stop()
         if notes is not None:notes.close()

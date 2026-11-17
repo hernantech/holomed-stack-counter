@@ -871,3 +871,47 @@ Only send the new envelopes when the peer has advertised that capability:
 
 The last message clears the global display. The camera-side relay omits
 `state.display` when cleared. It relays only the active worker's global display.
+
+## Circle mode: PTZ on the 20x camera
+
+The operator circles a region on the tablet. The 20x camera (feed `ptz20x`) centres on it and zooms in slowly until it fills the frame. **Back** sends it to its home preset, the full-tray view (preset 1 on the camera; we never write a preset). The 5x camera is never moved: every other feed is refused. The cloud portal answers these commands itself; nothing is forwarded raw.
+
+**(a) Tablet to server**, on the viewer link (any feed may be the selected one; `args.feed` names the camera):
+
+```json
+{"t":"cmd","id":50,"op":"ptz","args":{"feed":"ptz20x","do":"circle","box":[0.54,0.14,0.76,0.36],"duration_s":8,"seq":1234}}
+{"t":"cmd","id":51,"op":"ptz","args":{"feed":"ptz20x","do":"back"}}
+{"t":"cmd","id":52,"op":"ptz","args":{"feed":"ptz20x","do":"stop"}}
+{"t":"reply","id":50,"ok":true,"message":"Zooming in"}
+{"t":"reply","id":50,"ok":false,"error":"could not find that region in the video; circle it again"}
+```
+
+| Key | Value |
+|---|---|
+| `box` | `[x0, y0, x1, y1]` normalized to the source frame, inside [0, 1], `x1 > x0`, `y1 > y0`, at least 0.03 wide. The tablet fits it to the frame aspect; a box that is not is zoomed to fit whole. |
+| `duration_s` | 4, 8 or 15 offered (`ptz.durations`); 3 to 30 accepted. How long the zoom takes. If the camera cannot zoom that fast the zoom takes longer. |
+| `seq` | the server frame number (the `seq` of the video frame) shown when the pen went down; the server looks the box up in that frame and tracks it to the newest. Optional: without it the newest frame is used. |
+
+`circle` starts a move (a new circle replaces a running one; at most one a second). `stop` ends the move where it is. `back` goes home at any time. The reply is the usual command reply: `ok` with a short `message`, or `error` (not enabled, locked, no video, region not found, too small, rate limit, camera refused). The reply comes within 3 s; the move itself runs afterwards and is followed in the state below.
+
+**(b) Server to tablet**: a top-level `ptz` object of the `t:"state"` message, keyed by feed. Feeds without PTZ are absent; when PTZ is not configured anywhere the whole key is absent.
+
+```json
+{"ptz":{"ptz20x":{"enabled":true,"state":"zoomed","back_saved":true,"durations":[4,8,15],"msg":"Back to full tray in 62 s","home_preset":1,"return_in_s":62}}}
+```
+
+| Key | Value |
+|---|---|
+| `enabled` | the controls work now. False with a reason in `msg` when the camera link is down, the feed is not forwarded, or the kill switch (`ptz.lock` on the camera box) is on. |
+| `state` | `idle` (home), `moving` (centring and zooming), `settling` (zoom plan done, fine adjustment), `zoomed` (stopped, away from home), `returning` (on its way home), `error` (stopped where it is; `msg` says why, for example "lost the region"). |
+| `back_saved` | always true while a home preset is configured (the tablet's Back chip logic keeps working). |
+| `durations` | the zoom times to offer. |
+| `msg` | a short line for the user. While `zoomed`: "Back to full tray in N s". |
+| `home_preset` | the camera preset Back and the auto return go to. |
+| `return_in_s` | only while `zoomed`: whole seconds until the camera goes home by itself. |
+
+**Auto return.** After a move ends the camera is sent home by the Thor after `hold_s` seconds (90 by default, under the camera's own 120 s idle return), unless the operator moves it again (the timer restarts at the next stop) or presses Back. The camera reports no position, so this timer firing first is what keeps the counts-paused state correct. While the kill switch is on, the return waits.
+
+**Counts while the camera is away.** From the first move until the camera is home and has settled: the feed's state reports `power: {"state":"paused","reason":"camera moving"}` (the tablet's existing paused banner and greyed counts), empty labels are published at once, results are dropped and no inference runs. When home is reached (plus 5 s for the move to finish) the engines are reset and results from the first 1.5 s after that (autofocus) are dropped too, then counts resume. `error` states keep counts paused while the camera is away.
+
+**(c) Worker link, H100 to Thor** (not seen by tablets): `{"type":"command","id":"..","op":"ptz","feed_id":"ptz20x","args":{"do":"velocity|stop|back","pan":p,"tilt":t,"zoom":z,"ttl_ms":500}}`. `velocity` takes `pan`, `tilt`, `zoom` in [-1, 1] and `ttl_ms` 1..1000 (ONVIF signs: +pan right, +tilt up, +zoom in); `stop` and `back` take nothing else; unknown keys, other feeds and out-of-range values are rejected. The reply is the usual command `reply`. The Thor's `portal` state carries per feed `ptz: {enabled, away, moving, locked, error, mode, home_preset, hold_s, return_in_s?, home_age_s?}`, which the servo follows.

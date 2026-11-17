@@ -9,6 +9,7 @@ import threading
 import time
 
 from . import protocol as P
+from . import ptz
 from .edge import ALIASES, DEFAULT_FEEDS, EdgeGateway, SyntheticSource, tablet_module
 from .policy import FEED_IDS, forwarded_feeds, normalize_policy, profile_for, profile_settings
 from .uplink import UplinkRendition
@@ -251,14 +252,17 @@ class PortalFeed(EdgeGateway):
             count = None if r is None else dict(seq=r['seq'], age_s=max(0, time.monotonic() - self.result_time),
                 n_inst=r.get('n_inst'), stacks=[{k: row.get(k) for k in ('track', 'shown', 'count_raw', 'occluded')}
                                               for row in r.get('stacks', [])])
-            return sanitize_diagnostics(dict(id=self.feed_id, label=self.spec.get('label', self.feed_id), configured=bool(self.spec.get('configured')),
+            row = dict(id=self.feed_id, label=self.spec.get('label', self.feed_id), configured=bool(self.spec.get('configured')),
                         forwarded=self.feed_id in self.portal.active_descriptors,
                         inference=self.feed_id in self.portal.active_descriptors and self.feed_id in applied['inference_feeds'],
                         profile=profile_for(applied, self.feed_id) if self.feed_id in forwarded_feeds(applied) else None,
                         source=source_info, video=video, local_reduced=local_reduced,
                         status=getattr(source, 'status', 'stopped'), error=error, result=count,
                         toggles=dict(self.display, counter=self.settings['counter'], masks=self.settings['masks']),
-                        recording=self.rec.status(), last_snapshot=self.last_snapshot), self.spec)
+                        recording=self.rec.status(), last_snapshot=self.last_snapshot)
+            controller = self.portal.ptz.get(self.feed_id)
+            if controller is not None: row['ptz'] = controller.status()    # circle mode: offload.ptz; the worker's servo reads it
+            return sanitize_diagnostics(row, self.spec)
 
 
 class FeedView:
@@ -306,6 +310,7 @@ class PortalController:
         self._global_display = None
         self.gateways = {f: PortalFeed(self, f, self.config.get(f, {'configured': False, 'label': f})) for f in FEED_IDS}
         self.feeds = {f: FeedView(g) for f, g in self.gateways.items()}
+        self.ptz = {}                                    # feed id -> offload.ptz.PtzController (circle mode); empty = off
         self.thread = threading.Thread(target=self._run, daemon=True, name='portal-orchestrator')
         self.request_started = time.monotonic()
         self.last_telemetry = 0
@@ -591,6 +596,8 @@ class PortalController:
 
     def on_state(self, state):
         if 'connected' in state:
+            if not state['connected']:
+                for controller in self.ptz.values(): controller.stop('worker link lost')   # the servo that drove the move is gone
             for feed in self.gateways.values(): feed.on_worker_state(state)
         else:
             feed = self.gateways.get(state.get('stream_id'))
@@ -617,6 +624,11 @@ class PortalController:
         fid = ALIASES.get(feed_id, feed_id)
         feed = self.gateways.get(fid)
         if feed is None: raise ValueError('unknown feed')
+        if op == 'ptz':
+            # Worker-link form only (velocity/stop/save/back); the tablet's circle/back/stop is handled by the cloud portal.
+            controller = self.ptz.get(fid)
+            if controller is None: raise ValueError('PTZ is not configured for this feed')
+            return controller.command(P.validate_ptz_command(fid, args))
         if op == 'state': return dict(state=self.feeds[fid].state())
         if feed.src is None: raise ValueError('feed is not currently forwarded/active')
         before_epoch = feed.config_epoch
@@ -640,6 +652,7 @@ class PortalController:
         if self.thread.is_alive(): self.thread.join(timeout=15)
         if self.thread.is_alive(): raise RuntimeError('portal orchestrator did not stop')
         self.active_descriptors = {}
+        for controller in self.ptz.values(): controller.close()   # a last Stop
         for feed in self.gateways.values():
             feed.discard_preparation(); feed.close_rendition(); feed.close_viewer_rendition()
             if feed.retiring_source: feed.retiring_source.close()
@@ -657,6 +670,11 @@ def parser():
     ap.add_argument('--infer-feed', action='append', choices=FEED_IDS, default=None)
     ap.add_argument('--no-inference', action='store_true', help='forward video without cloud model compute')
     ap.add_argument('--uplink-encoder', choices=('auto', 'gst', 'software'), default='auto')
+    ap.add_argument('--ptz', action='append', default=[], metavar='ptz20x=URL[,profile=0001][,home_preset=1][,hold_s=90][,invert=pan+tilt+zoom]',
+                    help='circle mode: let the cloud move this ONVIF PTZ camera (only ptz20x; off unless given; see offload/ptz.py)')
+    ap.add_argument('--ptz-dry-run', action='store_true', help='log the exact PTZ SOAP and send nothing')
+    ap.add_argument('--ptz-sim', metavar='IMAGE[,kp=.25][,kz=1][,latency=.3][,lag=.15]', help='development: the ptz20x source is frames cropped from this large still, '
+                    'moved by the PTZ commands (never contacts a camera)')
     return ap
 
 
@@ -691,9 +709,32 @@ def main(argv=None):
     if args.infer_feed is not None: policy['inference_feeds'] = args.infer_feed
     if args.no_inference: policy['inference_feeds'] = []
     factory = (lambda feed, spec: SyntheticSource(args.duration or 10, width=960, height=540, fps=12)) if args.synthetic else None
+    ptz_specs = [ptz.parse_spec(text) for text in args.ptz]
+    sim_camera = None
+    if args.ptz_sim:
+        if not ptz_specs: ptz_specs = [ptz.parse_spec('ptz20x=http://192.0.2.129/onvif/PTZ,hold_s=10')]   # TEST-NET: logged, never sent
+        Path(args.folder).mkdir(parents=True, exist_ok=True)
+        image, *options = args.ptz_sim.split(',')                  # IMAGE[,kp=..][,kz=..][,latency=..][,lag=..]: sim dynamics
+        sim_camera = ptz.SimCamera(image, truth_path=Path(args.folder) / 'ptz_sim_truth.jsonl',
+                                   **{k: float(v) for k, _, v in (o.partition('=') for o in options)})
+        config['ptz20x'].update(adapter='sim', configured=True)
+        other = factory
+        factory = lambda feed, spec: (ptz.SimPtzSource(sim_camera) if feed == 'ptz20x' else
+                                      other(feed, spec) if other else (_ for _ in ()).throw(ValueError('no source for ' + feed)))
+    if len({spec['feed'] for spec in ptz_specs}) != len(ptz_specs): raise ValueError('--ptz given twice for one feed')
     controller = PortalController(config, folder=args.folder, stale_after=args.stale_after,
         source_factory=factory, initial_policy=policy, encoder_mode=args.uplink_encoder,
         source_overrides=source_overrides)
+    for spec in ptz_specs:
+        if sim_camera is not None: backend, mode = ptz.SimBackend(spec['url'], spec['profile'], sim_camera), 'sim'
+        else:
+            backend = ptz.OnvifBackend(spec['url'], spec['profile'], dry_run=args.ptz_dry_run)
+            mode = 'dry-run' if args.ptz_dry_run else 'live'
+        if sim_camera is not None: sim_camera.set_home(spec['home_preset'])
+        controller.ptz[spec['feed']] = ptz.PtzController(spec, backend, args.folder, mode)
+        controller.ptz[spec['feed']].notify = controller._send_state     # the worker hears of away / return changes at once
+        print(f"ptz: {spec['feed']} enabled ({mode}), home preset {spec['home_preset']}, auto return {spec['hold_s']} s after a move, "
+              f"kill switch {Path(args.folder) / 'ptz.lock'}", flush=True)
     viewer = MultiViewerLink(controller.feeds, controller, host=args.viewer_host, port=args.viewer_port,
                               folder=str(Path(args.folder) / 'viewers'), max_clients=args.max_viewers)
     worker = WorkerServer(args.worker_host, args.worker_port, viewer.trust.context(),
