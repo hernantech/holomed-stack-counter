@@ -239,6 +239,14 @@ Item {
                                 Text { text: backend.ui.headlineValue; textFormat: Text.PlainText; color: backend.ui.headlineTint; font.strikeout: backend.ui.headlineStruck; font.pixelSize: 40; font.weight: Font.DemiBold; Layout.fillWidth: true }
                                 Text { text: backend.ui.headlineNote; visible: backend.ui.headlineNote; textFormat: Text.PlainText; color: backend.ui.headlineTint; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
                             }
+                            ColumnLayout {                                  // TOTAL over the islands' counts (TrayVision), above them
+                                visible: backend.ui.totalVisible
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Text { text: "TOTAL"; color: Theme.muted; font.pixelSize: 18; font.weight: Font.DemiBold; font.letterSpacing: 1.5; Layout.fillWidth: true }
+                                Text { text: backend.ui.totalValue; textFormat: Text.PlainText; color: backend.ui.totalTint; font.strikeout: backend.ui.totalStruck; font.pixelSize: 40; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                Text { text: backend.ui.totalNote; visible: backend.ui.totalNote; textFormat: Text.PlainText; color: backend.ui.totalTint; font.pixelSize: 14; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                            }
                             Repeater {
                                 model: backend.stacksModel
                                 delegate: RowLayout {

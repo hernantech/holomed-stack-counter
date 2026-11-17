@@ -1,6 +1,7 @@
 #include "backend.h"
 
 #include "circlecapture.h"
+#include "islandtotal.h"
 #include "linkclient.h"
 #include "overlay.h"
 #include "peninput.h"
@@ -129,6 +130,11 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("glance"), false);
     m_ui->insert(QStringLiteral("notGlance"), true);
     m_ui->insert(QStringLiteral("zoomText"), QStringLiteral("1×"));
+    m_ui->insert(QStringLiteral("totalVisible"), false);                  // TOTAL over TrayVision's island rows
+    m_ui->insert(QStringLiteral("totalValue"), QString());
+    m_ui->insert(QStringLiteral("totalNote"), QString());
+    m_ui->insert(QStringLiteral("totalTint"), QString::fromLatin1(vm::TEXT));
+    m_ui->insert(QStringLiteral("totalStruck"), false);
     m_ui->insert(QStringLiteral("ptzEnabled"), false);                    // the 20x PTZ camera (state.ptz.ptz20x), absent on old servers
     m_ui->insert(QStringLiteral("ptzState"), QString());
     m_ui->insert(QStringLiteral("ptzBackSaved"), false);
@@ -1245,6 +1251,13 @@ void Backend::applyDisplay()
     setUi(QStringLiteral("headlineTint"), struck ? QString::fromLatin1(vm::FAINT)
         : h.state == QLatin1String("ok") ? QString::fromLatin1(vm::TEXT) : disp::color(h.state).name());
     setUi(QStringLiteral("headlineStruck"), headline && struck);
+    const islands::Total total = islands::total(m_display);      // TOTAL over the island rows, above them (the freshness styling of the other counts)
+    setUi(QStringLiteral("totalVisible"), total.present);
+    setUi(QStringLiteral("totalValue"), total.present ? total.value : QString());
+    setUi(QStringLiteral("totalNote"), total.present ? total.note : QString());
+    setUi(QStringLiteral("totalTint"), struck ? QString::fromLatin1(vm::FAINT)
+        : total.state == QLatin1String("ok") ? QString::fromLatin1(vm::TEXT) : disp::color(total.state).name());
+    setUi(QStringLiteral("totalStruck"), total.present && struck);
     setUi(QStringLiteral("legacyLayersVisible"), !m_display.present);
     setUi(QStringLiteral("emptyVisible"), !m_ui->value(QStringLiteral("emptyNote")).toString().isEmpty() && !m_display.present);
     setUi(QStringLiteral("bannerTop"), m_ui->value(QStringLiteral("bannerVisible")).toBool() ? 64 : 8);

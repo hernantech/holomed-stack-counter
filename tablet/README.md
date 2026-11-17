@@ -203,6 +203,14 @@ dashed box and its fade, a tap doing nothing, the box with the tablet zoomed 1.5
 Back and Stop commands, the zoom time and its persistence, Glance leaving circle mode. Finger and Pencil event handling
 (second finger, finger after the Pencil) was driven through Qt's real event pipeline with synthetic touch and tablet events.
 
+**TOTAL line** (Count tab; unrelated to the camera, added on this branch): above the island rows (the display rows whose id is
+`t<digits>`, as TrayVision builds them), in the headline's style: the label "TOTAL" and the value large. The value is the sum
+of the rows that have a number; if some have none it reads "≥S" with a small note "N not read", and "–" when none has one.
+The tint is the ok colour when every island is ok, else the unknown tint (an island with no number or unknown), else the check
+tint. It is greyed and struck through with the other counts when they are not fresh. Shown only with at least two island
+rows: with none or one, and for other models such as the needle displays, it is hidden (their headline already says it). The
+logic is `islands::total` (`app/islandtotal.cpp`, kept out of the model-agnostic `display.cpp`); the QML only binds `ui.total*`. No server change.
+
 **Check on a device:** the Circle chip appears only on the 20x feed with PTZ on, and not in Glance; a Pencil loop draws under the
 tip with no lag and a palm resting on the glass draws nothing; a finger loop works before the Pencil is used and not after; a
 second finger cancels; a tablet pinch-zoomed in before entering circle mode still sends the box that is on screen; the dashed
@@ -294,8 +302,8 @@ only for `--after`, not for video; bad input or failure to save exits nonzero. F
 
 | Fixture | Expected view |
 |---|---|
-| `tv_final.labels.json` | Values 4, 8, 9, –; third row Check with reads in Details, fourth unreadable; unknown total; four pills. |
-| `tv_provisional.labels.json` | Total 12, settling; Read 1 of 3; two settling rows. |
+| `tv_final.labels.json` | Values 4, 8, 9, –; third row Check with reads in Details, fourth unreadable; unknown total; four pills; a TOTAL "≥21" with "1 not read" above the rows. |
+| `tv_provisional.labels.json` | Total 12, settling; Read 1 of 3; two settling rows; a TOTAL 12 above them. |
 | `needle.labels.json` | Held 34, dashed box, cell dots and labels, two alert/warning banners, three layer switches, New box confirmation. |
 | `needle_v135.labels.json` | Visible needles 2 with the note "6 of 40 cells not detected", solid box outline labelled 2, two cell dots, one teal notice banner (and one notification for it), two layer switches, no action button. |
 | `legacy.labels.json` | Existing stack estimate 8, legacy layer controls, no display headline/banners/actions. |
