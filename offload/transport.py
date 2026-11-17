@@ -266,6 +266,7 @@ class WorkerServer:
     def _serve(self, raw):
         sock, conn = raw, None
         try:
+            P.limit_unsent(raw)   # replies to the worker's commands must not queue behind a long video backlog in the kernel
             raw.settimeout(5.)
             sock = self.context.wrap_socket(raw, server_side=True)
             sock = P.serialize_tls(sock)  # reader here + worker-writer thread on one SSL socket

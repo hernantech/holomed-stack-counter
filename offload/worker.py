@@ -36,6 +36,7 @@ def pinned_connect(host, port, fingerprint):
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     raw = socket.create_connection((host, port), timeout=5.)
+    P.limit_unsent(raw)
     sock = raw
     try:
         sock = context.wrap_socket(raw, server_hostname=host)

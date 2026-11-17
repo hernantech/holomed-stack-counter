@@ -10,6 +10,7 @@ import socket
 import ssl
 import stat
 import struct
+import sys
 import threading
 import time
 import uuid
@@ -115,6 +116,30 @@ class SerializedTLS:
     def close(self):
         with self.lock:
             self.sock.close()
+
+
+# TCP_NOTSENT_LOWAT: the kernel accepts new data into a socket's send queue only while less than this much is still unsent. On
+# the worker link the Thor sends 4K video and the replies to the H100's commands on one connection; without a limit the kernel
+# queues hundreds of KB of video (it autotunes the send buffer to the path) and a reply, written after it, waits behind all of
+# it. With the limit the unsent part stays short and a reply waits for at most the access unit being written plus this much.
+# Linux only; elsewhere, or when the option is refused, nothing changes. HOLOMED_LINK_NOTSENT_LOWAT overrides it (0 = off).
+NOTSENT_LOWAT_BYTES = 128 * 1024
+
+
+def limit_unsent(sock):
+    """Set TCP_NOTSENT_LOWAT on a worker-link socket (before or after the TLS wrap: same descriptor). Harmless when unsupported."""
+    option = getattr(socket, 'TCP_NOTSENT_LOWAT', 25 if sys.platform.startswith('linux') else None)   # 25 on Linux
+    try:
+        size = int(os.environ.get('HOLOMED_LINK_NOTSENT_LOWAT', NOTSENT_LOWAT_BYTES))
+    except ValueError:
+        size = NOTSENT_LOWAT_BYTES
+    if option is None or size <= 0:
+        return False
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, option, size)
+    except (OSError, AttributeError, ValueError):
+        return False
+    return True
 
 
 def serialize_tls(sock):
