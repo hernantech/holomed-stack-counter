@@ -32,6 +32,9 @@ qt_add_executable(HoloTablet
     app/viewmodel.cpp app/viewmodel.h
     app/snapshot.cpp app/snapshot.h
     app/peninput.cpp app/peninput.h
+    app/circlecapture.cpp app/circlecapture.h
+    app/islandtotal.cpp app/islandtotal.h
+    app/ptz.cpp app/ptz.h
     app/platform.h
 )
 
@@ -55,6 +58,7 @@ qt_add_qml_module(HoloTablet
         app/qml/Field.qml
         app/qml/Select.qml
         app/qml/Overlay.qml
+        app/qml/Circle.qml
 )
 
 qt_add_shaders(HoloTablet "holotablet_shaders"
