@@ -16,12 +16,14 @@
 #include <QObject>
 #include <QPointF>
 #include <QPointer>
+#include <QPolygonF>
 #include <QSettings>
 #include <QSize>
 #include <QThread>
 #include <atomic>
 #include <memory>
 
+class CircleCapture;
 class LinkClient;
 class Overlay;
 class PenInput;
@@ -93,6 +95,9 @@ public:
     void pencilDoubleTap();
     // The 20x PTZ camera (cmd op "ptz"): do = "circle" (extra: box, duration_s, seq), "back" or "stop". The feed is always ptz20x.
     void sendPtz(const QString &what, const QVariantMap &extra = {});
+    // Circle mode: the video's own gestures are off and one stroke around a region is taken (circlecapture.h). Only while the
+    // 20x feed is shown with PTZ enabled; leaves by itself when that stops being true.
+    void setCircleMode(bool on);
 
     quint64 framesShown() const { return m_frames; }
     quint64 labelsSeen() const { return m_labels; }
@@ -140,6 +145,14 @@ private:
     void applyPortal(const QJsonObject &st);
     void applyPtz(const QJsonObject &st);                   // the optional state.ptz record -> ui.ptz*
     QString viewFeed() const;                               // the feed this tablet shows: ptz5x, ptz20x, realsense ...
+    void updatePtzUi();                                     // what the circle controls show; leaves circle mode when it cannot be on
+    void updatePanUi();                                     // the pan gesture: zoomed in and not in circle mode
+    void onCircleStarted();                                 // a stroke began: which server frame is on screen
+    void onCircleStroke(const QPolygonF &stroke);           // the stroke ended: box, command, dashed outline
+    // A point of the video's viewport (screen px) <-> the source frame (0..1 on both axes), through the tablet's own zoom and
+    // pan (zoomRoot) and the picture's rectangle in it (the frame the labels use: ovX / ovY / ovW / ovH). Unclamped.
+    QPointF viewToSource(const QPointF &p) const;
+    QPointF sourceToView(const QPointF &uv) const;
     void setUi(const QString &k, const QVariant &v);
     void toast(const QString &text, const char *tint = nullptr);
     void on(const char *name, const char *signal, std::function<void()> fn);
@@ -153,6 +166,11 @@ private:
     FrameSlot m_slot;
     QPointer<VideoItem> m_video;
     QPointer<QObject> m_zoomRoot;
+    QPointer<CircleCapture> m_circle;                       // the stroke layer over the video (circlecapture.h)
+    QTimer *m_boxTimer;                                     // the dashed region fades 2 s after it was sent
+    bool m_circleOn = false;
+    bool m_ptzEligible = false;                             // the 20x feed is shown, PTZ enabled, online, not Glance
+    qint64 m_strokeSeq = -1;                                // the server frame on screen when the stroke began
     PenInput *m_pen = nullptr;                              // iOS / Android: the Pencil as a finger (peninput.h)
     bool m_clamping = false;
     QQmlPropertyMap *m_ui;

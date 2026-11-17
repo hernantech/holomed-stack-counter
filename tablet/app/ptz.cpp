@@ -73,4 +73,17 @@ int pickDuration(int wanted, const QList<int> &choices)
     return best;
 }
 
+QRectF bounds(const QPolygonF &stroke)
+{
+    return stroke.isEmpty() ? QRectF() : stroke.boundingRect();
+}
+
+QRectF fitToFrame(const QRectF &r)
+{
+    const double side = std::min(1.0, std::max(r.width(), r.height()));
+    const QPointF c = r.center();
+    const double x0 = std::clamp(c.x() - side / 2, 0.0, 1.0 - side), y0 = std::clamp(c.y() - side / 2, 0.0, 1.0 - side);
+    return QRectF(x0, y0, side, side);
+}
+
 } // namespace ptz

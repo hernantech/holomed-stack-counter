@@ -74,16 +74,18 @@ Item {
                     VideoItem { objectName: "video"; anchors.fill: parent }
                     Overlay { x: backend.ui.ovX; y: backend.ui.ovY; width: backend.ui.ovW; height: backend.ui.ovH }
                 }
+                // the video's own gestures are off in circle mode (20x PTZ): the one stroke around a region is taken instead
                 PinchHandler {
                     objectName: "pinch"
+                    enabled: backend.ui.circleOff
                     target: zoomRoot
                     rotationAxis.enabled: false
                     scaleAxis.minimum: 1
                     scaleAxis.maximum: 8
                 }
-                DragHandler { objectName: "pan"; target: zoomRoot; enabled: backend.ui.zoomed }
-                WheelHandler { target: zoomRoot; property: "scale" }
-                TapHandler { objectName: "zoomTap" }
+                DragHandler { objectName: "pan"; target: zoomRoot; enabled: backend.ui.panEnabled }
+                WheelHandler { enabled: backend.ui.circleOff; target: zoomRoot; property: "scale" }
+                TapHandler { objectName: "zoomTap"; enabled: backend.ui.circleOff }
                 Rectangle {                                     // the takeover: counts that are not fresh say so
                     visible: backend.ui.bannerVisible
                     anchors.left: parent.left
@@ -133,6 +135,7 @@ Item {
                     color: Theme.muted
                     font.pixelSize: 18
                 }
+                Circle { objectName: "circle"; anchors.fill: parent }       // circle mode: the stroke layer, under the chips
                 Row {                                           // zoom chips, 56 px for a Pencil tip or a finger; not in Glance
                     visible: backend.ui.notGlance
                     anchors.right: parent.right

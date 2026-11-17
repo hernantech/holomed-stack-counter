@@ -5,6 +5,8 @@
 
 #include <QJsonObject>
 #include <QList>
+#include <QPolygonF>
+#include <QRectF>
 #include <QString>
 
 namespace ptz {
@@ -37,5 +39,13 @@ QList<int> durationChoices(const Camera &c);
 // The choice to use for a wanted time: itself if offered, else the nearest one (the shorter on a tie).
 int pickDuration(int wanted, const QList<int> &choices);
 constexpr int kDefaultDuration = 8;
+
+// The stroke's bounding box (empty for no points).
+QRectF bounds(const QPolygonF &stroke);
+// The region to send. `r` is a box in the source frame, 0..1 on both axes (the stroke's bounding box). The result is the box
+// grown about its centre to the frame's own aspect, then kept inside the frame (shrunk if need be). A box has the frame's
+// aspect when its width in pixels over its height equals W/H; in 0..1 units that is width == height whatever the frame, so
+// on the 16:9 frame this is the 16:9 box the server wants, and the result is a square in 0..1 units.
+QRectF fitToFrame(const QRectF &r);
 
 } // namespace ptz

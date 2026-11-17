@@ -1,5 +1,6 @@
 #include "backend.h"
 
+#include "circlecapture.h"
 #include "linkclient.h"
 #include "overlay.h"
 #include "peninput.h"
@@ -10,10 +11,12 @@
 #include "viewmodel.h"
 
 #include <QDateTime>
+#include <QDebug>
 #include <QEvent>
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QInputMethod>
 #include <QKeyEvent>
 #include <QQmlPropertyMap>
@@ -46,6 +49,8 @@ private:
 };
 
 constexpr double kZoomChip = 1.5;                // one press of the + / - chips
+constexpr double kCircleMinPx = 24;              // a stroke whose bounding box is smaller than this on screen is a tap
+constexpr int kCircleBoxMs = 2000;               // the dashed region stays this long unless the camera starts moving first
 
 const char *const kMinp[] = {"0.05", "0.1", "0.2", "0.3", "0.5"};
 
@@ -63,6 +68,7 @@ QVariantMap kv(const QString &label, const QString &value, const char *tint = vm
 
 Backend::Backend(QObject *parent)
     : QObject(parent),
+      m_boxTimer(new QTimer(this)),
       m_ui(new UiMap(this)),
       m_overlay(new Overlay(this)),
       m_stacks(new RowsModel({"number", "numberTint", "struck", "title", "detail", "note", "noteTint", "noteBg", "noteVisible",
@@ -128,6 +134,10 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("ptzBackSaved"), false);
     m_ui->insert(QStringLiteral("ptzMsg"), QString());
     m_ui->insert(QStringLiteral("ptzDurations"), QVariantList());
+    m_ui->insert(QStringLiteral("circleVisible"), false);                 // circle mode: the chip, the mode, the pan gesture
+    m_ui->insert(QStringLiteral("circleOn"), false);
+    m_ui->insert(QStringLiteral("circleOff"), true);
+    m_ui->insert(QStringLiteral("panEnabled"), false);
     for (const char *k : {"ovX", "ovY", "ovW", "ovH"})
         m_ui->insert(QLatin1String(k), 0.0);
 #ifdef Q_OS_DARWIN
@@ -164,6 +174,8 @@ Backend::Backend(QObject *parent)
 
     connect(m_statsTimer, &QTimer::timeout, this, &Backend::onStats);
     m_statsTimer->start(1000);
+    m_boxTimer->setSingleShot(true);
+    connect(m_boxTimer, &QTimer::timeout, this, [this] { if (m_circle) m_circle->hideBox(); });
     connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, &Backend::onAppState);
 
     m_host = m_settings.value(QStringLiteral("last/host")).toString();
@@ -293,6 +305,12 @@ void Backend::bind(QObject *root)
         qGuiApp->installEventFilter(m_pen);
     }
 #endif
+    m_circle = qobject_cast<CircleCapture *>(m_controls.value(QStringLiteral("circle")));
+    if (m_circle) {
+        m_circle->setPen(m_pen);                                            // null on the desktop: the item sees stylus mouse events itself
+        connect(m_circle, &CircleCapture::strokeStarted, this, &Backend::onCircleStarted);
+        connect(m_circle, &CircleCapture::strokeFinished, this, &Backend::onCircleStroke);
+    }
 
     on("pwRun", SIGNAL(clicked()), [this] { command(QStringLiteral("power"), {{QStringLiteral("state"), QStringLiteral("running")}}); });
     on("pwPause", SIGNAL(clicked()), [this] { command(QStringLiteral("power"), {{QStringLiteral("state"), QStringLiteral("paused")}}); });
@@ -471,12 +489,15 @@ void Backend::start(const QString &host, int port, const QString &code)
 
 void Backend::command(const QString &op, const QVariantMap &args)
 {
+    const QVariantMap msg{{QStringLiteral("t"), QStringLiteral("cmd")}, {QStringLiteral("id"), m_cmdId + 1},
+                          {QStringLiteral("op"), op}, {QStringLiteral("args"), args}};
     if (m_linkState != QLatin1String("online")) {
+        if (m_replaying)                                     // --replay never sends: print what a live link would
+            qInfo().noquote() << "replay: would send" << QJsonDocument(QJsonObject::fromVariantMap(msg)).toJson(QJsonDocument::Compact);
         toast(QStringLiteral("Not connected to a server"), vm::WARN);
         return;
     }
-    const QVariantMap msg{{QStringLiteral("t"), QStringLiteral("cmd")}, {QStringLiteral("id"), ++m_cmdId},
-                          {QStringLiteral("op"), op}, {QStringLiteral("args"), args}};
+    ++m_cmdId;
     QMetaObject::invokeMethod(m_link, "send", Qt::QueuedConnection, Q_ARG(QVariantMap, msg));
 }
 
@@ -547,6 +568,7 @@ void Backend::onLinkStatus(const QString &state, const QString &detail)
     }
     updateKeepAlive();
     refreshServers();
+    updatePtzUi();
     if (state != QLatin1String("online")) {
         m_globalDisplay = {};
         setUi(QStringLiteral("statusText"), detail);
@@ -839,6 +861,7 @@ QString Backend::viewFeed() const
 // The optional state.ptz record. Old servers never send it: everything stays at the defaults then.
 void Backend::applyPtz(const QJsonObject &st)
 {
+    const ptz::Camera prev = m_ptz;
     m_ptz = ptz::parse(st, ptz::feedId());
     setUi(QStringLiteral("ptzEnabled"), m_ptz.present && m_ptz.enabled);
     setUi(QStringLiteral("ptzState"), m_ptz.state);
@@ -848,6 +871,12 @@ void Backend::applyPtz(const QJsonObject &st)
     for (int d : m_ptz.durations)
         durations.append(d);
     setUi(QStringLiteral("ptzDurations"), durations);
+    if (m_ptz.state == QLatin1String("moving") && prev.state != QLatin1String("moving")) {   // the camera took the region: the outline has done its job
+        m_boxTimer->stop();
+        if (m_circle)
+            m_circle->hideBox();
+    }
+    updatePtzUi();
 }
 
 void Backend::sendPtz(const QString &what, const QVariantMap &extra)
@@ -856,6 +885,96 @@ void Backend::sendPtz(const QString &what, const QVariantMap &extra)
     for (auto it = extra.cbegin(); it != extra.cend(); ++it)
         args.insert(it.key(), it.value());
     command(QStringLiteral("ptz"), args);
+}
+
+void Backend::updatePtzUi()
+{
+    const bool online = m_linkState == QLatin1String("online") || m_replaying;
+    m_ptzEligible = online && !m_glance && m_ptz.present && m_ptz.enabled && viewFeed() == ptz::feedId();
+    setUi(QStringLiteral("circleVisible"), m_ptzEligible);
+    if (!m_ptzEligible && m_circleOn)
+        setCircleMode(false);
+}
+
+void Backend::updatePanUi()
+{
+    setUi(QStringLiteral("panEnabled"), m_ui->value(QStringLiteral("zoomed")).toBool() && !m_circleOn);
+}
+
+void Backend::setCircleMode(bool on)
+{
+    if (on && !m_ptzEligible)
+        return;
+    if (on == m_circleOn)
+        return;
+    m_circleOn = on;
+    if (!on) {
+        m_boxTimer->stop();
+        if (m_circle) {
+            m_circle->cancel();
+            m_circle->hideBox();
+        }
+    }
+    setUi(QStringLiteral("circleOn"), on);
+    setUi(QStringLiteral("circleOff"), !on);
+    updatePanUi();
+}
+
+QPointF Backend::viewToSource(const QPointF &p) const
+{
+    auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data());
+    QQuickItem *vp = z ? z->parentItem() : nullptr;
+    const QRectF r = m_video ? m_video->videoRect() : QRectF();
+    if (!vp || r.isEmpty())
+        return {};
+    const QPointF q = z->mapFromItem(vp, p);             // undo the tablet's own zoom and pan: the overlay's unzoomed frame
+    return {(q.x() - r.x()) / r.width(), (q.y() - r.y()) / r.height()};
+}
+
+QPointF Backend::sourceToView(const QPointF &uv) const
+{
+    auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data());
+    QQuickItem *vp = z ? z->parentItem() : nullptr;
+    const QRectF r = m_video ? m_video->videoRect() : QRectF();
+    if (!vp || r.isEmpty())
+        return {};
+    return z->mapToItem(vp, QPointF(r.x() + uv.x() * r.width(), r.y() + uv.y() * r.height()));
+}
+
+void Backend::onCircleStarted()
+{
+    const FramePtr f = m_slot.latest();                  // the newest decoded frame: the one on screen, or the next
+    m_strokeSeq = f && f->seq ? qint64(f->seq) : -1;     // 0: the decoder could not tell
+}
+
+void Backend::onCircleStroke(const QPolygonF &stroke)
+{
+    if (!m_circleOn || !m_ptzEligible)
+        return;
+    const QRectF b = ptz::bounds(stroke);                // viewport px
+    if (std::max(b.width(), b.height()) < kCircleMinPx)
+        return;                                          // a tap, not a loop
+    const QRectF vr = m_video ? m_video->videoRect() : QRectF();
+    if (vr.isEmpty())
+        return;
+    // the stroke's box on the source frame (0..1), the part that lies on the picture
+    const QRectF raw = QRectF(viewToSource(b.topLeft()), viewToSource(b.bottomRight())).normalized();
+    const QRectF on = raw.intersected(QRectF(0, 0, 1, 1));
+    if (on.width() <= 0 || on.height() <= 0)
+        return;                                          // drawn beside the picture
+    const QRectF box = ptz::fitToFrame(on);
+    QPolygonF outline;                                   // the region as the viewer sees it now, closed (the stroke layer fills the viewport)
+    for (const QPointF &c : {box.topLeft(), box.topRight(), box.bottomRight(), box.bottomLeft(), box.topLeft()})
+        outline << sourceToView(c);
+    if (m_circle)
+        m_circle->showBox(outline);
+    m_boxTimer->start(kCircleBoxMs);
+    auto r4 = [](double v) { return std::round(v * 10000) / 10000; };
+    QVariantMap extra{{QStringLiteral("box"), QVariantList{r4(box.left()), r4(box.top()), r4(box.right()), r4(box.bottom())}},
+                      {QStringLiteral("duration_s"), ptz::kDefaultDuration}};
+    if (m_strokeSeq >= 0)
+        extra.insert(QStringLiteral("seq"), m_strokeSeq);
+    sendPtz(QStringLiteral("circle"), extra);
 }
 
 // ---------------------------------------------------------------------- video
@@ -1249,6 +1368,7 @@ void Backend::setGlance(bool on)
     setUi(QStringLiteral("glance"), on);
     setUi(QStringLiteral("notGlance"), !on);
     m_overlay->setGlance(on);
+    updatePtzUi();                                       // the circle controls are not in Glance
 }
 
 bool Backend::eventFilter(QObject *obj, QEvent *ev)
@@ -1284,7 +1404,7 @@ void Backend::videoOn(bool on)
         command(QStringLiteral("video"), {{QStringLiteral("on"), on}});
 }
 
-// One step per Back: an open drop-down, then Glance mode, then the zoom. With nothing left, the app goes to the background
+// One step per Back: an open drop-down, then Glance mode, then circle mode, then the zoom. With nothing left, the app goes to the background
 // as with Home (connected, counts in the notification) instead of quitting.
 void Backend::back()
 {
@@ -1297,6 +1417,10 @@ void Backend::back()
     }
     if (m_glance) {
         setGlance(false);
+        return;
+    }
+    if (m_circleOn) {                                    // circle mode (20x PTZ)
+        setCircleMode(false);
         return;
     }
     if (auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data()); z && z->scale() > 1.01) {
@@ -1341,6 +1465,7 @@ void Backend::clampZoom()
     m_clamping = false;
     setUi(QStringLiteral("zoomed"), s > 1.01);
     setUi(QStringLiteral("zoomText"), QStringLiteral("%1× · reset").arg(s, 0, 'f', 1));
+    updatePanUi();
 }
 
 QPointF Backend::viewportCentre() const
