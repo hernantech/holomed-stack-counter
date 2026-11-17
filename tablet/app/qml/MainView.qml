@@ -58,6 +58,7 @@ Item {
 
             Rectangle {
                 id: viewport
+                objectName: "viewport"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 color: "black"

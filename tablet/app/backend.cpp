@@ -280,6 +280,7 @@ void Backend::bind(QObject *root)
     // the mouse events it makes then pass through eventFilter() like a finger's press.
     if (!m_pen) {
         m_pen = new PenInput(this);
+        m_pen->setViewport(qobject_cast<QQuickItem *>(m_controls.value(QStringLiteral("viewport"))));    // palm rejection
         qGuiApp->installEventFilter(m_pen);
     }
 #endif
