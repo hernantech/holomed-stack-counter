@@ -69,9 +69,23 @@ public:
     void clear();
     quint32 labelsSeq() const { return m_seq; }
 
+    // Which row a point on the video means (a tap in Note mode): the smallest row-linked polygon or box that contains `local`,
+    // else the nearest row-linked shape or pill within `tolPx` screen pixels, else "". `local` is in this overlay's own
+    // coordinates (the unzoomed picture, as the pills and outlines are placed); `zoom` is the screen scale of the picture, so
+    // the tolerance is the same on the glass at any zoom.
+    QString rowAt(const QPointF &local, double zoom, double tolPx = 24) const;
+    bool hasRowTargets() const;                          // a display is drawn that has at least one shape linked to a row
+
 private:
     void rebuild();
     void rebuildDisplay();
+    struct RowTarget {                                   // one row-linked shape as drawn, for rowAt()
+        QString row;
+        QPolygonF poly;                                  // a polygon or a box (closed); a single point for a point shape
+        bool area = false;                               // polygon or box: it can contain a point
+        QList<QRectF> pills;                             // the shape's label pill and note pill, as drawn
+    };
+    QList<RowTarget> m_targets;
     disp::Display m_display;
     QSet<QString> m_hiddenLayers;
 

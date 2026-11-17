@@ -157,6 +157,7 @@ private:
     // A point of the video's viewport (screen px) <-> the source frame (0..1 on both axes), through the tablet's own zoom and
     // pan (zoomRoot) and the picture's rectangle in it (the frame the labels use: ovX / ovY / ovW / ovH). Unclamped.
     QPointF viewToSource(const QPointF &p) const;
+    QString rowAtView(const QPointF &p) const;              // the display row a point of the video's viewport means ("" for none)
     QPointF sourceToView(const QPointF &uv) const;
     void setUi(const QString &k, const QVariant &v);
     void toast(const QString &text, const char *tint = nullptr);

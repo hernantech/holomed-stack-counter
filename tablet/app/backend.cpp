@@ -1016,6 +1016,17 @@ QPointF Backend::sourceToView(const QPointF &uv) const
     return z->mapToItem(vp, QPointF(r.x() + uv.x() * r.width(), r.y() + uv.y() * r.height()));
 }
 
+QString Backend::rowAtView(const QPointF &p) const
+{
+    auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data());
+    QQuickItem *vp = z ? z->parentItem() : nullptr;
+    const QRectF r = m_video ? m_video->videoRect() : QRectF();
+    if (!vp || r.isEmpty())
+        return {};
+    // the overlay sits on the picture's rectangle inside zoomRoot: its own coordinates are zoomRoot's minus the rectangle's corner
+    return m_overlay->rowAt(z->mapFromItem(vp, p) - r.topLeft(), z->scale());
+}
+
 void Backend::onCircleStarted()
 {
     const FramePtr f = m_slot.latest();                  // the newest decoded frame: the one on screen, or the next
