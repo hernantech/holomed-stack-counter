@@ -39,6 +39,7 @@ qt_add_executable(HoloTablet
     app/analytics.cpp app/analytics.h
     app/statsstore.cpp app/statsstore.h
     app/observe.cpp app/observe.h
+    app/statsview.cpp app/statsview.h
     app/ink.cpp app/ink.h
     app/platform.h
 )
@@ -67,6 +68,8 @@ qt_add_qml_module(HoloTablet
         app/qml/NumPad.qml
         app/qml/PadKey.qml
         app/qml/VideoConfirm.qml
+        app/qml/StatsPage.qml
+        app/qml/StatsChart.qml
 )
 
 qt_add_shaders(HoloTablet "holotablet_shaders"

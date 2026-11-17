@@ -12,6 +12,7 @@
 #include "ink.h"
 #include "notes.h"
 #include "ptz.h"
+#include "statsview.h"
 
 #include <QHash>
 #include <QDateTime>
@@ -57,6 +58,7 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *pulseModel READ pulseModel CONSTANT)
     Q_PROPERTY(QObject *notesModel READ notesModel CONSTANT)
     Q_PROPERTY(QObject *inkModel READ inkModel CONSTANT)
+    Q_PROPERTY(QObject *stats READ stats CONSTANT)           // the Stats tab (statsview.h)
 
 public:
     void replay(const QJsonArray &messages);
@@ -83,6 +85,7 @@ public:
     QObject *pulseModel() const;
     QObject *notesModel() const;
     QObject *inkModel() const;
+    QObject *stats() const { return m_statsView; }
     Overlay *overlay() const { return m_overlay; }
 
     // Find the controls (objectName) under root and connect them. Call once after the QML is loaded.
@@ -274,6 +277,7 @@ private:
     QSettings m_settings;
     QTimer *m_statsTimer;
     Analytics *m_analytics = nullptr;                       // the Stats collector (analytics.h)
+    StatsView *m_statsView = nullptr;                       // what the Stats tab shows of it
     std::atomic<quint64> m_decResets{0};                    // decoder resets this app asked for (a new connection, the video back on)
     qint64 m_rttMs = -1;                                    // the last ping's round trip, -1 before the first
     int m_statTicks = 0;

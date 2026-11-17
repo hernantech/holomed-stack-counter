@@ -55,6 +55,7 @@ constexpr double kCircleMinPx = 24;              // a stroke whose bounding box 
 constexpr double kTapPx = 24;                    // note mode: a stroke whose bounding box is smaller than this on screen is a tap
 constexpr qint64 kBlinkMs = 1500;                // a display that is missing for less than this is a blink (a state message
                                                  // clears it for a frame when the model names differ), not a change
+constexpr int kStatsTab = 4;                     // the Stats tab's index in the side panel's tab bar
 constexpr int kCircleBoxMs = 2000;               // the dashed region stays this long unless the camera starts moving first
 
 const char *const kMinp[] = {"0.05", "0.1", "0.2", "0.3", "0.5"};
@@ -218,6 +219,8 @@ Backend::Backend(QObject *parent)
 #endif
 
     m_analytics = new Analytics({}, this);
+    m_statsView = new StatsView(m_analytics, this);
+    connect(m_statsView, &StatsView::toast, this, [this](const QString &text, bool bad) { toast(text, bad ? vm::BAD : vm::ACCENT); });
     m_dec = createVideoDecoder();
     m_decoderName = m_dec->name();
     m_dec->onFrame = [this](FramePtr f) {                   // the decoder's thread
@@ -581,10 +584,13 @@ void Backend::bind(QObject *root)
         }
         command(QStringLiteral("sam3_prompt"), {{QStringLiteral("text"), prompt}});
     });
+    m_statsView->bind(root);
     if (QObject *o = m_controls.value(QStringLiteral("tabs"))) {        // the tab shown last time
         o->setProperty("currentIndex", m_settings.value(QStringLiteral("ui/tab"), 0).toInt());
+        m_statsView->setOpen(o->property("currentIndex").toInt() == kStatsTab);
         QObject::connect(o, SIGNAL(currentIndexChanged()), new Relay([this, o] {
             m_settings.setValue(QStringLiteral("ui/tab"), o->property("currentIndex").toInt());
+            m_statsView->setOpen(o->property("currentIndex").toInt() == kStatsTab);
         }, this), SLOT(fire()));
     }
     if (QObject *o = m_controls.value(QStringLiteral("hostField")))
@@ -1596,6 +1602,9 @@ void Backend::onStats()
     m_analytics->tick(obsT, tierReason);
     if (++m_statTicks % 5 == 0 && m_linkState == QLatin1String("online"))
         statsLinkSample();
+    m_statsView->setShownFeed(viewFeed());
+    if (m_statsView->isOpen() && !m_inBackground)
+        m_statsView->refresh();
     if (m_autoGlance && !m_glance && m_linkState == QLatin1String("online") && !m_labelsRec.isEmpty()
         && QDateTime::currentMSecsSinceEpoch() - m_lastInputMs > 20000)
         setGlance(true);                                 // 20 s without a touch: big digits for reading across the room
