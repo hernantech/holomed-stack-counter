@@ -1,6 +1,8 @@
 // iOS services. Compiled with ARC (CMakeLists).
 #include "platform.h"
 
+#include <QWindow>
+
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
@@ -17,6 +19,36 @@
     (void)center;
     (void)notification;
     completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound);
+}
+@end
+
+// The Apple Pencil's double tap. UIPencilInteraction holds its delegate weakly; attachPencilInteraction keeps one for the
+// app lifetime. The tap arrives through pencilInteractionDidTap: on iOS 17.0 to 17.4 and through
+// pencilInteraction:didReceiveTap: from 17.5 (the old method is deprecated there and is skipped, so a tap counts once).
+@interface HoloPencilDelegate : NSObject <UIPencilInteractionDelegate>
+@property (nonatomic, copy) void (^onTap)(void);
+@end
+@implementation HoloPencilDelegate
+- (void)deliverTap
+{
+    // Settings > Apple Pencil > double-tap set to Off: the user does not want the app to act on it
+    if (UIPencilInteraction.preferredTapAction == UIPencilPreferredActionIgnore)
+        return;
+    if (self.onTap)
+        self.onTap();
+}
+- (void)pencilInteractionDidTap:(UIPencilInteraction *)interaction
+{
+    (void)interaction;
+    if (@available(iOS 17.5, *))
+        return;
+    [self deliverTap];
+}
+- (void)pencilInteraction:(UIPencilInteraction *)interaction didReceiveTap:(UIPencilInteractionTap *)tap API_AVAILABLE(ios(17.5))
+{
+    (void)interaction;
+    (void)tap;
+    [self deliverTap];
 }
 @end
 
@@ -141,6 +173,26 @@ void alert(const QString &title, const QString &text)
             }];
         }];
     });
+}
+
+void attachPencilInteraction(QWindow *window, std::function<void()> onDoubleTap)
+{
+    if (!window || !onDoubleTap)
+        return;
+    UIView *view = (__bridge UIView *)reinterpret_cast<void *>(window->winId());   // Qt's QUIView; winId() creates the window if need be
+    if (!view)
+        return;
+    static HoloPencilDelegate *delegate;
+    static UIPencilInteraction *interaction;
+    delegate = [[HoloPencilDelegate alloc] init];
+    delegate.onTap = ^{ onDoubleTap(); };
+    if (@available(iOS 17.5, *)) {
+        interaction = [[UIPencilInteraction alloc] initWithDelegate:delegate];
+    } else {
+        interaction = [[UIPencilInteraction alloc] init];
+        interaction.delegate = delegate;
+    }
+    [view addInteraction:interaction];
 }
 
 void keepAliveText(const QString &) {}

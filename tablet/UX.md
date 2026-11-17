@@ -45,6 +45,7 @@ This came from a UX review (Fable) of the app as it is today: the README, DESIGN
   | stale | grey, a bar through the digit, "as of hh:mm:ss" |
 
 - Touch targets at least 60 px; Mark and Run / Pause 88 px. No swipe gestures; prefer automatic behaviours.
+- **Apple Pencil / S Pen** (2026-11-17) acts as a finger: a press exits Glance and resets the idle clock, and the zoom chips (+, -, reset; 56 px, top right of the video, not in Glance) work with it. While the Pencil is down, or within 1.5 s of its last event (hover counts), a finger that lands on the video is ignored (a resting palm); fingers on buttons and the panel always work. On iPad a double tap on the Pencil cycles the zoom 1x, 2x, 4x about where it last touched the video.
 
 ## Safety and trust
 

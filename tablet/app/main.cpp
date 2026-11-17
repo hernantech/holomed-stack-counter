@@ -6,6 +6,7 @@
 //   HoloTablet --snapshot out.png --connect ...   desktop test: render offscreen after --after seconds, save, exit
 #include "backend.h"
 #include "overlay.h"
+#include "platform.h"
 #include "snapshot.h"
 
 #include <QCommandLineParser>
@@ -86,6 +87,8 @@ int main(int argc, char **argv)
     if (engine.rootObjects().isEmpty())
         return 1;
     backend.bind(engine.rootObjects().first());
+    if (auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first()))        // iPad: the Pencil's double tap cycles the zoom
+        platform::attachPencilInteraction(win, [&backend] { backend.pencilDoubleTap(); });
 #ifdef Q_OS_ANDROID
     // The iPad hides the status bar. On Android 15+ an app targeting API 35 draws under the system bars, so the header and
     // footer would sit beneath them. Full screen hides the bars (a swipe brings them back) and gives a 16:10 tablet its height.
