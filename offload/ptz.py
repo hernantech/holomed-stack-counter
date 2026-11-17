@@ -3,7 +3,7 @@
 The H100's servo (offload.ptz_servo) closes the loop from the video and sends `ptz` commands over the worker link
 ({do: velocity|stop|back, pan, tilt, zoom, ttl_ms}). This module turns them into ONVIF SOAP calls, nothing else:
 
-* The camera URL comes only from the portal flag `--ptz FEED=URL[,profile=TOKEN][,home_preset=N][,hold_s=N][,invert=...]`,
+* The camera URL comes only from the portal flag `--ptz FEED=URL[,profile=TOKEN][,home_preset=N][,hold_s=N][,invert=...][,split=0|1][,zoom_min=F][,zoom_max=F]`,
   never from a message. Only feed ptz20x can be configured; a URL on the 5x camera's address is refused.
 * No preset is ever written: `back` is a GotoPreset of the camera's own home preset (the full-tray view, preset 1).
 * Auto return: when a move ends (Stop) while the camera is away from home, this module sends GotoPreset home itself
