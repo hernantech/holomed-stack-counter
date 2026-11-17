@@ -98,6 +98,11 @@ class MultiViewerLink:
         state['feed_id'] = fid
         state['portal'] = copy.deepcopy(self.controller.portal_state())
         state['link'] = self.status(public=True)
+        state.pop('notes', None)
+        notes = getattr(self.controller, 'notes_state', None)
+        notes = notes(fid) if notes else None
+        if notes is not None:
+            state['notes'] = notes            # only this (the H100 portal's) link: a tablet without it offers no Note control
         state.pop('display', None)
         source = getattr(self.controller, 'global_display', None)
         display = source() if source else None
@@ -292,6 +297,12 @@ class MultiViewerLink:
                 self._sync_reduced({self._selected(c)})
             elif op == 'state':
                 reply['state'] = self._state(c)
+            elif op == 'annotate':
+                annotate = getattr(self.controller, 'annotate', None)
+                if annotate is None:
+                    raise ValueError('notes are not available')
+                dev = getattr(c, 'device', None) or {}
+                reply.update(annotate(args, dict(id=dev.get('id'), name=dev.get('name'), kind=dev.get('device')), m.get('id')))
             else:
                 result = self.controller.command(self._selected(c), op, args)
                 if not isinstance(result, dict):

@@ -542,8 +542,10 @@ def run(args, engine=None, stop=None, engine_factory=None):
             if supplied:raise ValueError('injected multi-feed inference requires engine_factory')
             supplied.append(True);return engine
         return InferenceEngine(args.synthetic,args.threads)
+    notes=None                                           # the NoteBook, once viewers are served (below)
     def emit(message):
         with portal.dispatch_lock:
+            if notes is not None and message['type']=='result':notes.decorate(message['result'])   # operator notes: the edge and every viewer get them
             if portal.on_message(message):outbox.emit(message)
     runtime = MultiWorkerRuntime(factory, emit)
     runtime.on_action = portal.clear_results
@@ -557,7 +559,10 @@ def run(args, engine=None, stop=None, engine_factory=None):
     viewers=getattr(args,'viewers',0)
     if viewers:
         from .viewer_portal import MultiViewerLink
+        from .notes import NoteBook
+        from .cloud_portal import canonical
         validate_viewer_host(getattr(args,'viewer_host','127.0.0.1'))
+        notes=portal.notes=NoteBook(canonical=canonical,log=lambda line:print(line,flush=True))
         portal.link=MultiViewerLink(portal.feeds,portal,host=getattr(args,'viewer_host','127.0.0.1'),port=viewers,
             folder=getattr(args,'viewer_folder',None),max_clients=getattr(args,'max_viewers',8),server_name='Holomed cloud portal').start()
     if deadline:
@@ -604,6 +609,8 @@ def run(args, engine=None, stop=None, engine_factory=None):
                             changed={feed for feed in streams.keys()|new.keys() if streams.get(feed)!=new.get(feed)}
                             outbox.set_streams(new);portal.set_streams(new,policy)
                             runtime.set_streams(new)
+                            if notes is not None:
+                                for feed in changed:notes.expire_feed(feed)   # new islands: the notes end with the old ones
                             for feed in changed:
                                 decoders.pop(feed,None);decode_errors.discard(feed)
                                 if feed in new and new[feed].get('inference_enabled',True):
@@ -649,6 +656,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
                 outbox.connected = False
                 publisher.connected(())
                 runtime.set_streams({});outbox.invalidate();portal.set_connected(False)
+                if notes is not None:notes.expire_all()
                 session_stop.set()
                 with outbox.cv: outbox.cv.notify_all()
                 if sock:
@@ -662,6 +670,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
     finally:
         runtime.close()
         if portal.link:portal.link.stop()
+        if notes is not None:notes.close()
         if deadline: timer.cancel()
         write_status(False,health())
 

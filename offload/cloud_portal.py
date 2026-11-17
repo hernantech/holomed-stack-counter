@@ -184,6 +184,7 @@ class CloudPortal:
         self.link=None
         self.command_proxy=command_proxy
         self.on_reset=lambda feed:None
+        self.notes=None                                  # offload.notes.NoteBook, set by the worker when it serves viewers
 
     def set_global_display(self, display):
         with self.lock:
@@ -254,6 +255,28 @@ class CloudPortal:
         result=self.command_proxy(actual,op,args)
         return {k:v for k,v in result.items() if k not in ('t','id','ok','error')}
 
+    # ---- operator notes (offload.notes, docs/display.md (e)): answered here, never forwarded
+    def notes_state(self,feed):
+        notes=self.notes
+        return notes.state(canonical(feed)) if notes is not None else None
+
+    @_serialized
+    def annotate(self,args,device=None,cmd_id=None):
+        notes=self.notes
+        if notes is None or not notes.enabled:raise ValueError('notes are not available')
+        args=P.validate_annotate_args(args)
+        fid=canonical(args['feed'])
+        with self.lock:view=self.feeds.get(fid)
+        if view is None:raise ValueError(f"unknown feed {args['feed']!r}")
+        with view.lock:labels=copy.deepcopy(view.labels)
+        if labels is None:raise ValueError('no current read on this feed')
+        message=notes.annotate(fid,labels,args['island'],args['value'],seq=args['seq'],device=device,cmd_id=cmd_id)
+        notes.decorate(labels,observe=False)
+        with view.lock:                                  # the cached labels carry the note too (a viewer that joins now); freshness is untouched
+            if view.labels is not None and view.labels.get('uid')==labels.get('uid'):view.labels=copy.deepcopy(labels)
+        if self.link:self.link.publish_labels(fid,labels)
+        return dict(message=message)
+
     @_serialized
     def on_message(self,message):
         kind=message['type']
@@ -303,6 +326,7 @@ class CloudPortal:
             # makes this conservative even with delayed ACKs and unrelated host clocks.
             deadline=min(ingress+window,queued+min(window,ack['remaining_seconds']))
             if time.monotonic()>=deadline:return False
+            if self.notes is not None:self.notes.decorate(value,observe=False)   # a note set while this result was in flight
             view.labels=copy.deepcopy(value);view.labels_deadline=deadline;view.error=None
             view.last_result_seq=value['seq']
             for seq in list(view.pending_results):
