@@ -133,13 +133,15 @@ Item {
                     color: Theme.muted
                     font.pixelSize: 18
                 }
-                Chip {
-                    objectName: "btnZoomReset"
-                    visible: backend.ui.zoomed
-                    text: backend.ui.zoomText
+                Row {                                           // zoom chips, 56 px for a Pencil tip or a finger; not in Glance
+                    visible: backend.ui.notGlance
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.margins: 12
+                    spacing: 8
+                    Chip { objectName: "btnZoomOut"; visible: backend.ui.zoomed; text: "−"; implicitWidth: 56; implicitHeight: 56; fontPx: 28; fill: "#99000000" }
+                    Chip { objectName: "btnZoomReset"; visible: backend.ui.zoomed; text: backend.ui.zoomText; implicitHeight: 56; fontPx: 16; fill: "#99000000" }
+                    Chip { objectName: "btnZoomIn"; text: "+"; implicitWidth: 56; implicitHeight: 56; fontPx: 28; fill: "#99000000" }
                 }
                 Text {
                     visible: backend.ui.noVideo

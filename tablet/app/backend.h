@@ -13,6 +13,7 @@
 #include <QDateTime>
 #include <QJsonObject>
 #include <QObject>
+#include <QPointF>
 #include <QPointer>
 #include <QSettings>
 #include <QSize>
@@ -83,6 +84,9 @@ public:
     // byUser: the Disconnect button (the app then stays disconnected at the next start); else a pause (background, no keep-alive)
     void disconnectServer(bool byUser = true);
     void setGlance(bool on);                                 // Glance mode (also the --glance test option)
+    // Zoom by `factor` (the scale stays within 1 to 8) with the picture point under `anchor` (viewport coordinates) held in
+    // place; the labels are redrawn at the new zoom as after a pinch. The zoom chips and the Pencil's double tap use it.
+    void zoomStep(double factor, const QPointF &anchor);
 
     quint64 framesShown() const { return m_frames; }
     quint64 labelsSeen() const { return m_labels; }
@@ -124,6 +128,7 @@ private:
     void pickWorker(int i);
     void pickModel(const QString &kind, int i);   // kind: mask | counter | device -> the server's mask_model / counter / device
     void clampZoom();
+    QPointF viewportCentre() const;                         // the centre of the video viewport, in its own coordinates
     void resetZoom();
     void applyState(const QJsonObject &st);
     void applyPortal(const QJsonObject &st);

@@ -45,6 +45,8 @@ private:
     std::function<void(int)> m_fn;
 };
 
+constexpr double kZoomChip = 1.5;                // one press of the + / - chips
+
 const char *const kMinp[] = {"0.05", "0.1", "0.2", "0.3", "0.5"};
 
 class UiMap : public QQmlPropertyMap {          // the (non-deprecated) derived-type constructor
@@ -261,6 +263,8 @@ void Backend::bind(QObject *root)
     if (QObject *tap = m_controls.value(QStringLiteral("zoomTap")))
         QObject::connect(tap, SIGNAL(doubleTapped(QEventPoint,Qt::MouseButton)), new Relay([this] { resetZoom(); }, this), SLOT(fire()));
     on("btnZoomReset", SIGNAL(clicked()), [this] { resetZoom(); });
+    on("btnZoomIn", SIGNAL(clicked()), [this] { zoomStep(kZoomChip, viewportCentre()); });
+    on("btnZoomOut", SIGNAL(clicked()), [this] { zoomStep(1.0 / kZoomChip, viewportCentre()); });
     on("btnDetails", SIGNAL(clicked()), [this] {
         m_showDetails = !m_showDetails;
         setUi(QStringLiteral("showDetails"), m_showDetails);
@@ -1302,6 +1306,31 @@ void Backend::clampZoom()
     m_clamping = false;
     setUi(QStringLiteral("zoomed"), s > 1.01);
     setUi(QStringLiteral("zoomText"), QStringLiteral("%1× · reset").arg(s, 0, 'f', 1));
+}
+
+QPointF Backend::viewportCentre() const
+{
+    auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data());
+    const QQuickItem *vp = z ? z->parentItem() : nullptr;
+    return vp ? QPointF(vp->width() / 2, vp->height() / 2) : QPointF();
+}
+
+void Backend::zoomStep(double factor, const QPointF &anchor)
+{
+    auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data());
+    QQuickItem *vp = z ? z->parentItem() : nullptr;
+    if (!vp || !(factor > 0))
+        return;
+    const qreal s0 = z->scale(), s1 = std::clamp<qreal>(s0 * factor, 1.0, 8.0);
+    if (qFuzzyCompare(s0, s1))
+        return;
+    const QPointF under = z->mapFromItem(vp, anchor);    // the picture point now under the anchor
+    m_clamping = true;                                   // scale and position are one step: clampZoom() runs once, after both
+    z->setScale(s1);
+    z->setPosition(z->position() + anchor - z->mapToItem(vp, under));
+    m_clamping = false;
+    clampZoom();                                         // keeps the picture covering the viewport; zoom state for the chips
+    m_overlay->setZoom(z->scale());                      // crisp labels at the new zoom, as when a pinch ends
 }
 
 void Backend::resetZoom()
