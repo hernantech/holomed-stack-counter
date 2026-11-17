@@ -150,6 +150,8 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("ptzStatusTint"), QString::fromLatin1(vm::TEXT));
     for (const char *k : {"ptzDur0Label", "ptzDur1Label", "ptzDur2Label"})
         m_ui->insert(QString::fromLatin1(k), QString());
+    m_ui->insert(QStringLiteral("notesOn"), false);                       // island notes and ink (H100 viewer link only)
+    m_ui->insert(QStringLiteral("inkOn"), false);
     for (const char *k : {"ovX", "ovY", "ovW", "ovH"})
         m_ui->insert(QLatin1String(k), 0.0);
 #ifdef Q_OS_DARWIN
@@ -726,6 +728,8 @@ void Backend::applyState(const QJsonObject &st)
         setUi(it.key(), it.value());
     applyPortal(st);
     applyPtz(st);
+    applyNotes(st);
+    applyInk(st);
     refreshCounts();
     const QString empty = vm::emptyNote(st);
     setUi(QStringLiteral("emptyNote"), empty);
@@ -902,6 +906,19 @@ void Backend::applyPtz(const QJsonObject &st)
             m_circle->hideBox();
     }
     updatePtzUi();
+}
+
+// The optional state.notes and state.ink records: absent on every link but the H100's viewer link, then nothing is offered.
+void Backend::applyNotes(const QJsonObject &st)
+{
+    m_notes = notes::parse(st);
+    setUi(QStringLiteral("notesOn"), m_notes.present && m_notes.on);
+}
+
+void Backend::applyInk(const QJsonObject &st)
+{
+    m_ink = ink::parse(st);
+    setUi(QStringLiteral("inkOn"), m_ink.present && m_ink.on);
 }
 
 void Backend::sendPtz(const QString &what, const QVariantMap &extra)

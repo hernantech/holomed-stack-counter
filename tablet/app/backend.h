@@ -8,6 +8,8 @@
 #include "estimates.h"
 #include "display.h"
 #include "frames.h"
+#include "ink.h"
+#include "notes.h"
 #include "ptz.h"
 
 #include <QHash>
@@ -144,6 +146,8 @@ private:
     void applyState(const QJsonObject &st);
     void applyPortal(const QJsonObject &st);
     void applyPtz(const QJsonObject &st);                   // the optional state.ptz record -> ui.ptz*
+    void applyNotes(const QJsonObject &st);                 // the optional state.notes record (island notes)
+    void applyInk(const QJsonObject &st);                   // the optional state.ink record (freehand ink)
     QString viewFeed() const;                               // the feed this tablet shows: ptz5x, ptz20x, realsense ...
     void updatePtzUi();                                     // what the circle controls show; leaves circle mode when it cannot be on
     int ptzDuration() const;                                // the zoom time to send: the saved choice, as the server's list allows
@@ -207,6 +211,8 @@ private:
     QHash<QString, QPointer<QObject>> m_controls;
     QJsonObject m_state;
     ptz::Camera m_ptz;                                      // state.ptz.ptz20x
+    notes::State m_notes;                                   // state.notes: present only on an H100 viewer link
+    ink::State m_ink;                                       // state.ink: likewise
     QSettings m_settings;
     QTimer *m_statsTimer;
 

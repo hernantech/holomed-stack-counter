@@ -35,6 +35,8 @@ qt_add_executable(HoloTablet
     app/circlecapture.cpp app/circlecapture.h
     app/islandtotal.cpp app/islandtotal.h
     app/ptz.cpp app/ptz.h
+    app/notes.cpp app/notes.h
+    app/ink.cpp app/ink.h
     app/platform.h
 )
 
