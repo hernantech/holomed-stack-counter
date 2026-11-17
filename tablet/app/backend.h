@@ -157,7 +157,17 @@ private:
     int ptzDuration() const;                                // the zoom time to send: the saved choice, as the server's list allows
     void updatePanUi();                                     // the pan gesture: zoomed in and not in circle mode
     void onCircleStarted();                                 // a stroke began: which server frame is on screen
-    void onCircleStroke(const QPolygonF &stroke);           // the stroke ended: box, command, dashed outline
+    void onCaptureStroke(const QPolygonF &stroke);          // the stroke layer reported a stroke or a tap: for the mode that is on
+    void onCircleStroke(const QPolygonF &stroke);           // circle mode: box, command, dashed outline
+    void noteTap(const QPolygonF &tap);                     // note mode: the island under the tap -> the number pad
+    void openNotePad(const QString &row);
+    void closeNotePad();
+    void padKey(int digit);
+    void padSend(bool remove);                              // Send (the typed number) or Remove note (null)
+    void updatePadUi();
+    void updateModeHint();                                  // the small status pill for note and draw mode
+    const disp::Row *rowById(const QString &id) const;
+    QString noteOfRow(const QString &id) const;             // the operator note the row's outlines carry, "" for none
     // A point of the video's viewport (screen px) <-> the source frame (0..1 on both axes), through the tablet's own zoom and
     // pan (zoomRoot) and the picture's rectangle in it (the frame the labels use: ovX / ovY / ovW / ovH). Unclamped.
     QPointF viewToSource(const QPointF &p) const;
@@ -179,6 +189,10 @@ private:
     QPointer<CircleCapture> m_circle;                       // the stroke layer over the video (circlecapture.h)
     QTimer *m_boxTimer;                                     // the dashed region fades 2 s after it was sent
     QString m_videoMode;                                    // "", circle, note or draw (ui.videoMode)
+    bool m_noteEligible = false;                            // notes on, the display has row-linked shapes, online, not Glance
+    QString m_padRow, m_padFeed, m_padDigits;               // the open number pad: the row, the feed it was opened on, the typed digits
+    bool m_padHadNote = false;
+    bool m_padFresh = false;                                // the pad opened with an existing note: the first digit replaces it
     bool m_ptzEligible = false;                             // the 20x feed is shown, PTZ enabled, online, not Glance
     qint64 m_strokeSeq = -1;                                // the server frame on screen when the stroke began
     PenInput *m_pen = nullptr;                              // iOS / Android: the Pencil as a finger (peninput.h)

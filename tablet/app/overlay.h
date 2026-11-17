@@ -75,6 +75,7 @@ public:
     // the tolerance is the same on the glass at any zoom.
     QString rowAt(const QPointF &local, double zoom, double tolPx = 24) const;
     bool hasRowTargets() const;                          // a display is drawn that has at least one shape linked to a row
+    QRectF rowBounds(const QString &row) const;          // where that row's outlines and pills are (overlay coordinates); empty if none
 
 private:
     void rebuild();

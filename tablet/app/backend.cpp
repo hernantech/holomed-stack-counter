@@ -51,6 +51,7 @@ private:
 
 constexpr double kZoomChip = 1.5;                // one press of the + / - chips
 constexpr double kCircleMinPx = 24;              // a stroke whose bounding box is smaller than this on screen is a tap
+constexpr double kTapPx = 24;                    // note mode: a stroke whose bounding box is smaller than this on screen is a tap
 constexpr int kCircleBoxMs = 2000;               // the dashed region stays this long unless the camera starts moving first
 
 const char *const kMinp[] = {"0.05", "0.1", "0.2", "0.3", "0.5"};
@@ -153,6 +154,17 @@ Backend::Backend(QObject *parent)
         m_ui->insert(QString::fromLatin1(k), QString());
     m_ui->insert(QStringLiteral("notesOn"), false);                       // island notes and ink (H100 viewer link only)
     m_ui->insert(QStringLiteral("inkOn"), false);
+    m_ui->insert(QStringLiteral("noteVisible"), false);                   // the Note chip, the mode, the number pad
+    m_ui->insert(QStringLiteral("noteModeOn"), false);
+    m_ui->insert(QStringLiteral("strokeLayerOn"), false);                 // the stroke layer over the video (circle and note modes)
+    m_ui->insert(QStringLiteral("padVisible"), false);
+    m_ui->insert(QStringLiteral("padOnRight"), true);
+    m_ui->insert(QStringLiteral("padHasNote"), false);
+    m_ui->insert(QStringLiteral("padCanSend"), false);
+    m_ui->insert(QStringLiteral("padTitle"), QString());
+    m_ui->insert(QStringLiteral("padReadout"), QString());
+    m_ui->insert(QStringLiteral("modeHintVisible"), false);               // a small status pill for note and draw mode
+    m_ui->insert(QStringLiteral("modeHintText"), QString());
     for (const char *k : {"ovX", "ovY", "ovW", "ovH"})
         m_ui->insert(QLatin1String(k), 0.0);
 #ifdef Q_OS_DARWIN
@@ -298,6 +310,15 @@ void Backend::bind(QObject *root)
     on("btnZoomIn", SIGNAL(clicked()), [this] { zoomStep(kZoomChip, viewportCentre()); });
     on("btnZoomOut", SIGNAL(clicked()), [this] { zoomStep(1.0 / kZoomChip, viewportCentre()); });
     on("btnCircle", SIGNAL(clicked()), [this] { setVideoMode(m_videoMode == QLatin1String("circle") ? QString() : QStringLiteral("circle")); });
+    on("btnNote", SIGNAL(clicked()), [this] { setVideoMode(m_videoMode == QLatin1String("note") ? QString() : QStringLiteral("note")); });
+    for (int i = 0; i < 10; ++i) {                                          // the number pad of a note
+        const QString name = QStringLiteral("padKey%1").arg(i);
+        on(name.toLatin1().constData(), SIGNAL(clicked()), [this, i] { padKey(i); });
+    }
+    on("padClear", SIGNAL(clicked()), [this] { m_padDigits.clear(); m_padFresh = false; updatePadUi(); });
+    on("padSend", SIGNAL(clicked()), [this] { padSend(false); });
+    on("padRemove", SIGNAL(clicked()), [this] { padSend(true); });
+    on("padCancel", SIGNAL(clicked()), [this] { closeNotePad(); });
     on("btnPtzBack", SIGNAL(clicked()), [this] { sendPtz(QStringLiteral("back")); });
     on("btnPtzStop", SIGNAL(clicked()), [this] { sendPtz(QStringLiteral("stop")); });
     for (int i = 0; i < 3; ++i) {                                           // the zoom time: a setting, kept like the others
@@ -337,7 +358,7 @@ void Backend::bind(QObject *root)
     if (m_circle) {
         m_circle->setPen(m_pen);                                            // null on the desktop: the item sees stylus mouse events itself
         connect(m_circle, &CircleCapture::strokeStarted, this, &Backend::onCircleStarted);
-        connect(m_circle, &CircleCapture::strokeFinished, this, &Backend::onCircleStroke);
+        connect(m_circle, &CircleCapture::strokeFinished, this, &Backend::onCaptureStroke);
     }
 
     on("pwRun", SIGNAL(clicked()), [this] { command(QStringLiteral("power"), {{QStringLiteral("state"), QStringLiteral("running")}}); });
@@ -787,6 +808,7 @@ void Backend::applyState(const QJsonObject &st)
     o.heat = tg.value(QStringLiteral("heat")).toBool(false);
     o.minp = tg.value(QStringLiteral("minp")).toDouble(0.2);
     m_overlay->setOptions(o);
+    updateVideoModes();                                  // the overlay was just rebuilt: do the display's rows still have shapes
 }
 
 void Backend::applyPortal(const QJsonObject &st)
@@ -982,11 +1004,16 @@ bool Backend::modeAvailable(const QString &mode) const
 {
     if (mode == QLatin1String("circle"))
         return m_ptzEligible;
+    if (mode == QLatin1String("note"))
+        return m_noteEligible;
     return false;
 }
 
 void Backend::updateVideoModes()
 {
+    const bool online = m_linkState == QLatin1String("online") || m_replaying;
+    m_noteEligible = online && !m_glance && m_notes.present && m_notes.on && m_overlay->hasRowTargets();
+    setUi(QStringLiteral("noteVisible"), m_noteEligible);
     if (!m_videoMode.isEmpty() && !modeAvailable(m_videoMode))
         setVideoMode(QString());
 }
@@ -1005,12 +1032,137 @@ void Backend::setVideoMode(const QString &mode)
             m_circle->cancel();
             m_circle->hideBox();
         }
+    } else if (old == QLatin1String("note")) {
+        closeNotePad();
+    }
+    if (m_circle) {
+        m_circle->cancel();
+        m_circle->setTapMode(mode == QLatin1String("note"));
     }
     setUi(QStringLiteral("videoMode"), mode);
     setUi(QStringLiteral("videoModeOff"), mode.isEmpty());
     setUi(QStringLiteral("circleOn"), mode == QLatin1String("circle"));
+    setUi(QStringLiteral("noteModeOn"), mode == QLatin1String("note"));
+    setUi(QStringLiteral("strokeLayerOn"), mode == QLatin1String("circle") || mode == QLatin1String("note"));
     updatePanUi();
+    updateModeHint();
     updatePtzUi();                                                           // the status word says how to use circle mode
+}
+
+void Backend::updateModeHint()
+{
+    QString text;
+    if (m_videoMode == QLatin1String("note"))
+        text = QStringLiteral("Tap an island to note its count");
+    setUi(QStringLiteral("modeHintVisible"), !text.isEmpty());
+    setUi(QStringLiteral("modeHintText"), text);
+}
+
+// ---------------------------------------------------------------------- island notes
+const disp::Row *Backend::rowById(const QString &id) const
+{
+    for (const disp::Row &r : m_display.rows)
+        if (r.id == id)
+            return &r;
+    return nullptr;
+}
+
+QString Backend::noteOfRow(const QString &id) const
+{
+    for (const disp::Shape &s : m_display.shapes)
+        if (s.row == id && !s.note.isEmpty())
+            return s.note;
+    return {};
+}
+
+void Backend::noteTap(const QPolygonF &tap)
+{
+    const QRectF b = ptz::bounds(tap);
+    if (std::max(b.width(), b.height()) >= kTapPx)
+        return;                                          // a drag, not a tap
+    const QString row = rowAtView(b.center());
+    if (row.isEmpty() || !rowById(row)) {
+        toast(QStringLiteral("Tap inside an island"), vm::WARN);
+        return;
+    }
+    openNotePad(row);
+}
+
+void Backend::openNotePad(const QString &row)
+{
+    const disp::Row *r = rowById(row);
+    if (!r)
+        return;
+    m_padRow = row;
+    m_padFeed = m_displayFeed;
+    const QString had = noteOfRow(row);                  // an island that has a note opens with it, and can drop it
+    m_padHadNote = !had.isEmpty();
+    m_padFresh = m_padHadNote;
+    m_padDigits = had;
+    // the pad goes to the side of the video away from the island
+    bool right = true;
+    auto *z = qobject_cast<QQuickItem *>(m_zoomRoot.data());
+    QQuickItem *vp = z ? z->parentItem() : nullptr;
+    const QRectF vr = m_video ? m_video->videoRect() : QRectF();
+    const QRectF where = m_overlay->rowBounds(row);
+    if (vp && !vr.isEmpty() && !where.isEmpty())
+        right = z->mapToItem(vp, vr.topLeft() + where.center()).x() < vp->width() / 2;
+    setUi(QStringLiteral("padOnRight"), right);
+    setUi(QStringLiteral("padTitle"), notes::padTitle(r->title, r->value));
+    setUi(QStringLiteral("padHasNote"), m_padHadNote);
+    updatePadUi();
+    setUi(QStringLiteral("padVisible"), true);
+}
+
+void Backend::closeNotePad()
+{
+    m_padRow.clear();
+    m_padFeed.clear();
+    m_padDigits.clear();
+    m_padHadNote = false;
+    m_padFresh = false;
+    setUi(QStringLiteral("padVisible"), false);
+    setUi(QStringLiteral("padTitle"), QString());
+    setUi(QStringLiteral("padHasNote"), false);
+    updatePadUi();
+}
+
+void Backend::updatePadUi()
+{
+    setUi(QStringLiteral("padReadout"), m_padDigits);
+    setUi(QStringLiteral("padCanSend"), !m_padRow.isEmpty() && !m_padDigits.isEmpty());
+}
+
+void Backend::padKey(int digit)
+{
+    if (m_padRow.isEmpty() || digit < 0 || digit > 9)
+        return;
+    QString n = m_padFresh || m_padDigits == QLatin1String("0") ? QString() : m_padDigits;    // typing over a note replaces it; no leading zero
+    n += QChar('0' + digit);
+    if (n.toInt() > m_notes.max)
+        return;                                          // 0 to 999 (or what the server says)
+    m_padDigits = n;
+    m_padFresh = false;
+    updatePadUi();
+}
+
+void Backend::padSend(bool remove)
+{
+    if (m_padRow.isEmpty())
+        return;
+    if (!remove && m_padDigits.isEmpty()) {
+        toast(QStringLiteral("Type a number first"), vm::WARN);
+        return;
+    }
+    const QString feed = m_labelsRec.value(QStringLiteral("feed_id")).toString();
+    if (!rowById(m_padRow) || feed.isEmpty() || feed != m_padFeed) {      // the picture changed under the pad
+        closeNotePad();
+        return;
+    }
+    const double seq = m_labelsRec.value(QStringLiteral("seq")).toDouble(-1);
+    command(QStringLiteral("annotate"), notes::annotateArgs(feed, m_padRow, remove ? QVariant() : QVariant(m_padDigits.toInt()),
+                                                            seq >= 0 ? qint64(seq) : -1));
+    closeNotePad();                                      // no pill until the server's record carries the note
 }
 
 QPointF Backend::viewToSource(const QPointF &p) const
@@ -1049,6 +1201,14 @@ void Backend::onCircleStarted()
 {
     const FramePtr f = m_slot.latest();                  // the newest decoded frame: the one on screen, or the next
     m_strokeSeq = f && f->seq ? qint64(f->seq) : -1;     // 0: the decoder could not tell
+}
+
+void Backend::onCaptureStroke(const QPolygonF &stroke)
+{
+    if (m_videoMode == QLatin1String("circle"))
+        onCircleStroke(stroke);
+    else if (m_videoMode == QLatin1String("note"))
+        noteTap(stroke);
 }
 
 void Backend::onCircleStroke(const QPolygonF &stroke)
@@ -1343,6 +1503,9 @@ void Backend::applyDisplay()
         setUi(QStringLiteral("gAct%1Label").arg(i), visible ? a.label : QString());
         setUi(QStringLiteral("gAct%1Enabled").arg(i), visible && a.enabled);
     }
+    if (!m_padRow.isEmpty() && (!rowById(m_padRow) || m_displayFeed != m_padFeed))
+        closeNotePad();                                  // the island is gone, or the picture is another feed's
+    updateVideoModes();                                  // the display's rows may have gained or lost their shapes
     if (!m_actionId.isEmpty()) {
         const auto &actions = m_actionGlobal ? m_globalDisplay.actions : m_display.actions;
         const bool exists = std::any_of(actions.cbegin(), actions.cend(), [this](const disp::Action &a) { return a.id == m_actionId && a.enabled && disp::sameAction(a, m_presentedAction); });
@@ -1515,7 +1678,7 @@ void Backend::videoOn(bool on)
         command(QStringLiteral("video"), {{QStringLiteral("on"), on}});
 }
 
-// One step per Back: an open drop-down, then Glance mode, then the video mode (circle, note or draw), then the zoom. With nothing left, the app goes to the background
+// One step per Back: an open drop-down, then Glance mode, then the note's number pad, then the video mode (circle, note or draw), then the zoom. With nothing left, the app goes to the background
 // as with Home (connected, counts in the notification) instead of quitting.
 void Backend::back()
 {
@@ -1528,6 +1691,10 @@ void Backend::back()
     }
     if (m_glance) {
         setGlance(false);
+        return;
+    }
+    if (!m_padRow.isEmpty()) {                           // the number pad of a note
+        closeNotePad();
         return;
     }
     if (!m_videoMode.isEmpty()) {                        // circle, note or draw mode

@@ -156,6 +156,20 @@ double distToRect(const QPointF &p, const QRectF &r)
 }
 }
 
+QRectF Overlay::rowBounds(const QString &row) const
+{
+    QRectF r;
+    if (!hasRowTargets())
+        return r;
+    for (const RowTarget &t : m_targets)
+        if (t.row == row) {
+            r = r.united(t.poly.boundingRect());
+            for (const QRectF &p : t.pills)
+                r = r.united(p);
+        }
+    return r;
+}
+
 QString Overlay::rowAt(const QPointF &local, double zoom, double tolPx) const
 {
     if (!hasRowTargets())

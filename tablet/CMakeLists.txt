@@ -61,6 +61,8 @@ qt_add_qml_module(HoloTablet
         app/qml/Select.qml
         app/qml/Overlay.qml
         app/qml/Circle.qml
+        app/qml/NumPad.qml
+        app/qml/PadKey.qml
 )
 
 qt_add_shaders(HoloTablet "holotablet_shaders"

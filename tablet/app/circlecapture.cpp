@@ -25,6 +25,14 @@ bool CircleCapture::penUsed() const
     return m_stylusSeen || (m_pen && m_pen->sinceLastMs() >= 0);
 }
 
+void CircleCapture::setTapMode(bool on)
+{
+    if (on == m_tapMode)
+        return;
+    m_tapMode = on;
+    emit tapModeChanged();
+}
+
 void CircleCapture::begin(Source src, const QPointF &p)
 {
     m_src = src;
@@ -138,7 +146,7 @@ void CircleCapture::touchEvent(QTouchEvent *e)
     case QEvent::TouchBegin: {
         if (m_drawing)
             cancel();
-        m_touchDead = pts.size() != 1 || penUsed();         // after the Pencil, a finger draws nothing (the palm, the other hand)
+        m_touchDead = pts.size() != 1 || (penUsed() && !m_tapMode);    // after the Pencil, a finger draws nothing (the palm, the other hand)
         if (!m_touchDead) {
             m_touchId = pts.first().id();
             begin(Source::Touch, pts.first().position());
