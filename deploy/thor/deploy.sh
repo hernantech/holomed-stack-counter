@@ -114,9 +114,9 @@ git -C "$REPO" archive --format=tar "$REV" | "${SSH[@]}" "$THOR" "mkdir -p ~/hol
 "${SSH[@]}" "$THOR" "cat > ~/.config/systemd/user/holomed-portal.service" < "$HERE/holomed-portal.service"
 
 # 2. on the Thor: box image, switch, restart, verify
-"${SSH[@]}" "$THOR" bash -s "$SHA" "$ENGINE_REV" "$NO_BOX" "$KEEP_BOOT" <<'EOF'
+"${SSH[@]}" "$THOR" bash -s "$SHA" "$NO_BOX" "$KEEP_BOOT" "${ENGINE_REV:-none}" <<'EOF'   # ssh re-splits the joined args: no empty ones
 set -euo pipefail
-SHA=$1; ENGINE_REV=$2; NO_BOX=$3; KEEP_BOOT=$4
+SHA=$1; NO_BOX=$2; KEEP_BOOT=$3; ENGINE_REV=$4; [ "$ENGINE_REV" != none ] || ENGINE_REV=
 H=~/holomed; L=$H/state/live; REL=$H/releases/$SHA
 mkdir -p "$L/box" && chmod 700 "$L"
 [ -f "$L/worker_token" ] || (umask 077 && $H/venv_app/bin/python -c 'import secrets; print(secrets.token_hex(32))' > "$L/worker_token")
