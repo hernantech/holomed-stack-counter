@@ -21,6 +21,8 @@ struct Camera {
     bool backSaved = false;        // the server holds the pre-zoom pose: Back works
     QList<int> durations;          // the zoom times (s) the server takes; empty: it states no limit
     QString msg;                   // a short sentence from the server, e.g. why it stopped
+    int returnInS = -1;            // while zoomed: seconds until the camera goes back to the full tray by itself; -1: not stated
+    int homePreset = -1;           // the camera preset Back returns to (1: the full-tray view); -1: not stated
 };
 
 // state.ptz[feed], or an empty Camera (present = false) when the record is absent or malformed.
@@ -31,6 +33,7 @@ bool canStop(const Camera &c);     // Stop chip: moving or returning
 bool isError(const Camera &c);
 
 // A plain word or two for the state ("Zooming…", "Returning…"), from the state and the server's msg; empty for a quiet idle.
+// While zoomed: the server's msg, else "Back to full tray in N s" when it states return_in_s, else "Zoomed in".
 QString statusWord(const Camera &c);
 
 // The zoom times the tablet offers: 4, 8 and 15 s, limited to the server's list when it states one (the server's own list

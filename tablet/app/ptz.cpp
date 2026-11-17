@@ -20,6 +20,11 @@ Camera parse(const QJsonObject &state, const QString &feed)
     c.state = o.value(QStringLiteral("state")).toString(QStringLiteral("idle"));
     c.backSaved = o.value(QStringLiteral("back_saved")).toBool(false);
     c.msg = o.value(QStringLiteral("msg")).toString().trimmed();
+    const QJsonValue back = o.value(QStringLiteral("return_in_s")), home = o.value(QStringLiteral("home_preset"));   // newer servers only
+    if (back.isDouble() && std::isfinite(back.toDouble()) && std::floor(back.toDouble()) == back.toDouble() && back.toDouble() >= 0 && back.toDouble() < 3600)
+        c.returnInS = int(back.toDouble());
+    if (home.isDouble() && std::isfinite(home.toDouble()) && std::floor(home.toDouble()) == home.toDouble() && home.toDouble() >= 0 && home.toDouble() < 1000)
+        c.homePreset = int(home.toDouble());
     for (const QJsonValue &v : o.value(QStringLiteral("durations")).toArray())
         if (v.isDouble() && v.toDouble() > 0 && v.toDouble() < 3600 && std::floor(v.toDouble()) == v.toDouble())
             c.durations.append(int(v.toDouble()));
@@ -40,7 +45,7 @@ QString statusWord(const Camera &c)
     if (s == QLatin1String("returning"))
         return QStringLiteral("Returning…");
     if (s == QLatin1String("zoomed"))
-        return c.msg.isEmpty() ? QStringLiteral("Zoomed in") : c.msg;
+        return !c.msg.isEmpty() ? c.msg : c.returnInS >= 0 ? QStringLiteral("Back to full tray in %1 s").arg(c.returnInS) : QStringLiteral("Zoomed in");
     if (s == QLatin1String("error"))
         return c.msg.isEmpty() ? QStringLiteral("Camera error") : c.msg;
     return c.msg;                                              // idle: the server's last word (e.g. "Lost the region"), or none
