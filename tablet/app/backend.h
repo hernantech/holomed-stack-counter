@@ -101,7 +101,7 @@ private slots:
     void onAppState(Qt::ApplicationState s);
 
 protected:
-    bool eventFilter(QObject *obj, QEvent *ev) override;     // any touch / key: the idle clock, and out of Glance mode
+    bool eventFilter(QObject *obj, QEvent *ev) override;     // any touch / Pencil press / key: the idle clock, and out of Glance mode
 
 private:
     void command(const QString &op, const QVariantMap &args = {});

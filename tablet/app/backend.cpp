@@ -1222,7 +1222,9 @@ bool Backend::eventFilter(QObject *obj, QEvent *ev)
         ev->accept();
         return true;
     }
-    if (t == QEvent::TouchBegin || t == QEvent::MouseButtonPress || t == QEvent::KeyPress) {
+    // A Pencil press counts like a finger's. On iOS / Android PenInput runs first and turns it into a MouseButtonPress; the
+    // TabletPress itself reaches here where nothing converts it (a desktop with a stylus).
+    if (t == QEvent::TouchBegin || t == QEvent::MouseButtonPress || t == QEvent::TabletPress || t == QEvent::KeyPress) {
         m_lastInputMs = QDateTime::currentMSecsSinceEpoch();
         if (m_glance) {                                  // the first touch only brings the controls back
             setGlance(false);
