@@ -165,6 +165,45 @@ displays needs no update. The first one is `needlebox-v135-visible-count` (`info
 visible in this frame. Hidden cells are not counted and no count is carried over." What that model reports is in
 `docs/engines.md`, "Needle models".
 
+## Notes and ink on the server
+
+Only the H100 worker that serves viewers (`--viewers`) holds notes and ink; the Thor relays the decorated records (so a
+Thor-paired tablet reads the row notes) but takes neither command and sends neither `state.notes` nor `state.ink`.
+
+- **Notes live as long as their islands.** A note belongs to `(feed, engine.islands_epoch, island)`. The epoch ends when
+  the feed's tracker is rebuilt: any change of the feed's stream configuration (power, model, source), a decoder reset, a
+  lost link to the Thor or a worker restart. Every note of an ended epoch gets one `expire` line, and the next record
+  carries no note. An island the tracker dropped (5 missed reads) hides its note until the epoch ends; a note is never
+  moved to another island, and island ids of a new epoch start again at `t1`. Notes held in memory are not restored after a
+  worker restart; the log keeps them.
+- **Notes never change the model's record.** Counts, `stacks[]`, row values and states, the headline and the freshness
+  tiers are the model's. The portal republishes the cached `labels` with the note at once (same `seq` and `uid`), and a
+  result that was in flight when a note changed is decorated again when it is acknowledged, so the note does not flicker.
+- **Ink** (see (f)) is kept per feed in memory until `clear`, a change of the feed's stream configuration or a lost link
+  (not a decoder reset: the camera did not move), a worker restart, or `NoteBook.clear_ink(feed, reason)`; the PTZ code calls `notes.clear_ink(feed, 'camera move')` when a move starts (it
+  returns the number of strokes removed, logs one `ink_clear` line when there were any, and updates the viewers).
+- **Log.** `notes.jsonl` in `$HOLOMED_NOTES_DIR`, default `$HOLOMED_ROOT/notes` (`~/.holomed/notes` without it). In the
+  cloud container that is `/data/notes`, on the host `$HOLOMED_DATA_DIR/notes/notes.jsonl` (the deploy README names it).
+  Append-only JSON lines, UTF-8, flushed and fsynced per line, rotated at 10 MB to `notes.jsonl.1` to `.19` (20 files, about
+  200 MB at most). No log line, no note: a failed write is an error reply and changes nothing. If the directory cannot be
+  created the feature is off (no `state.notes`, no `state.ink`) and the worker log says why on its first line.
+- **Line fields.** Always `v` (`1`), `ts` (UTC, ISO 8601 with milliseconds and `Z`), `op`, `feed` (the viewer feed id),
+  plus what the record or stream gave: `stream_id`, `session_id`, `config_epoch`, `islands_epoch`, `engine`,
+  `engine_version`. A field that is not available is left out.
+
+| `op` | Further fields |
+|---|---|
+| `set`, `clear` | `island`, `track`, `value` (integer, `null` on clear), `prev` (the note it replaced, or `null`), `model` `{value, state, title, seq, uid}` (the model's own row at that moment; `value` is `null` when unread), `seen_seq` (`args.seq`), `device` `{id, name, kind}`, `cmd_id` |
+| `expire` | `island`, `track`, `value` (the note that ended with its epoch) |
+| `ink_add` | `strokes` `[{id, color, n, points}]` (the full stored points, `n` their count), `still`, `seen_seq`, `device`, `cmd_id` |
+| `ink_undo` | `strokes` `[{id, n}]` removed, `device`, `cmd_id` |
+| `ink_clear` | `strokes` `[{id, n}]` removed, `reason` (`operator`, `feed reconfigured`, `link lost`, or what the caller of `clear_ink` gave), `device` and `cmd_id` for an operator's clear |
+
+- **Stills.** Each `ink_add` also writes `ink/<UTC ts>_<feed>_<first stroke id>.jpg` next to the log: the decoded frame the
+  worker holds nearest `args.seq` (else the latest; it keeps a few recent ones per feed) with every live stroke drawn on it;
+  the line's `still` is that path relative to the notes directory, or `null` when the worker had no frame or could not write
+  one (a still is never a reason to refuse a drawing). The folder is trimmed to 2 GB, oldest first.
+
 ## Rendering defaults and compatibility
 
 A display is present only for an object with integer `v: 1`. With it, none of the

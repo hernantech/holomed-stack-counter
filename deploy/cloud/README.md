@@ -312,6 +312,21 @@ Read the pairing code from worker startup logs; verify the complete cloud certif
 openssl x509 -in /srv/holomed-cloud/data/viewers/link_cert.pem -noout -fingerprint -sha256
 ```
 
+**Operator notes and ink** (tablets paired to the cloud viewer only; contract in `docs/display.md` (e), (f)). The worker
+keeps an append-only log of every note and drawing, and a JPEG still for every drawing, under the data volume it already
+mounts, so no setting is needed: inside the container `/data/notes/notes.jsonl` (rotated to `notes.jsonl.1`..`.19`,
+10 MB each) and `/data/notes/ink/*.jpg` (trimmed to 2 GB), on the host
+
+```
+$HOLOMED_DATA_DIR/notes/notes.jsonl      e.g. /srv/holomed-cloud/data/notes/notes.jsonl
+$HOLOMED_DATA_DIR/notes/ink/
+```
+
+It is the permanent record: copy `$HOLOMED_DATA_DIR/notes/` off the host before replacing the VM (the data volume does not
+survive a clone that does not copy it). `HOLOMED_NOTES_DIR` in `cloud.env` moves it (a path inside the container, so under
+`/data` to stay on the volume; `compose.yaml` passes it through, empty means the default). The directory is created by the
+worker (owner 10001); if it cannot be created, notes and ink are off and the worker log names the error.
+
 Cloud viewer pairing is independent of the dedicated cloud-to-edge token/pin. Do not copy edge TLS private keys into the
 cloud pairing folder. The service is still outbound-only when viewers are disabled (default).
 
