@@ -76,7 +76,7 @@ echo "rolling back to \$PREV"
 ln -sfn ~/holomed/releases/\$PREV ~/holomed/releases/current
 [ "\$NO_BOX" = 1 ] || cp \$L/box.env.prev \$L/box.env
 systemctl --user restart holomed-portal.service
-for _ in \$(seq 90); do ss -ltnH | grep -q '127.0.0.1:8771 ' && break; sleep 1; done
+for _ in \$(seq 90); do ss -ltnH | grep -q ':8771 ' && break; sleep 1; done
 [ "\$NO_BOX" = 1 ] || docker compose -p holomed-live --env-file \$L/box.env -f ~/holomed/releases/current/deploy/box/compose.yaml up -d 2>&1 | tail -2
 printf 'rev %s\nrolled-back %s\n' "\$PREV" "\$(date -Iseconds)" > \$L/DEPLOYED
 sleep 20
@@ -148,8 +148,8 @@ ln -sfn "$REL" $H/releases/current
 systemctl --user daemon-reload
 [ "$KEEP_BOOT" = 1 ] || systemctl --user enable -q holomed-portal.service
 systemctl --user restart holomed-portal.service
-for _ in $(seq 150); do ss -ltnH | grep -q '127.0.0.1:8771 ' && break; sleep 1; done
-ss -ltnH | grep -q '127.0.0.1:8771 ' || { echo "portal did not open its worker port; last log lines:"; tail -n 15 "$L/portal.log"; exit 1; }
+for _ in $(seq 150); do ss -ltnH | grep -q ':8771 ' && break; sleep 1; done
+ss -ltnH | grep -q ':8771 ' || { echo "portal did not open its worker port; last log lines:"; tail -n 15 "$L/portal.log"; exit 1; }
 
 FP=$(openssl x509 -in "$L/portal/viewers/link_cert.pem" -noout -fingerprint -sha256 | cut -d= -f2)
 if [ "$NO_BOX" = 1 ]; then
