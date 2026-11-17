@@ -14,6 +14,15 @@ here; it is never forwarded). The camera has no position feedback, so the loop c
 * Velocity commands never block the 4 Hz tick: each feed has a sender thread (_Lane) with at most one command in flight; while
   its reply is on the way the newest command waits and replaces older waiting ones. A slow link or a slow camera therefore
   makes the commands rarer, not the ticks. Stop and Back are reliable: they go out at once and the caller waits for the reply.
+* The 20x camera zooms only when Zoom is sent alone, so with the Thor's `split=1` (the default) the servo works in phases and
+  never asks for pan/tilt and zoom together: it centres the region (pan/tilt only) while it is off-centre, then zooms (zoom only),
+  going back to centring when the region drifts, with a minimum time in each phase (a phase change costs the camera a 0.4 s
+  call). Zoom speed stays within the Thor's `zoom_min`..`zoom_max` (default 0.1..0.2): fast zoom makes the autofocus hunt.
+* The autofocus blurs the picture for a few seconds after a zoom and feature tracking collapses. A sharpness measure (variance of
+  the Laplacian against the recent peak) and the match count tell blur from a lost region: while the picture is blurred, or the
+  camera zoomed a moment ago, the servo keeps following the zoom plan open loop at low speed (no pan/tilt) for BLIND_ZOOM_S, then
+  stands still while the autofocus catches up, and re-acquires the region against its last good frame as soon as the picture is
+  sharp again; only after BLIND_HOLD_S does it say "lost the region". Without blur the old rule stands (a second without a match).
 * Losing the region for a second, a wrong-way camera, a refused command or a dead link stops the camera where it is (state
   error). Home is the camera's own home preset (the full-tray view): `back` goes there, and the Thor sends the camera there
   by itself hold_s seconds after a move ends (state zoomed counts down `return_in_s`). The camera has no position feedback,
@@ -42,7 +51,8 @@ KZ = 1.                         # zoom correction, 1/s
 LAG_FREE, LAG_RANGE = .1, .2    # the plan waits for the camera when the measured zoom is behind it by more than this (ln)
 GP_NOM, GT_NOM, GZ_NOM = .25, .25, 1.   # image shift (start-frame widths) per second per unit velocity; ln zoom per second
 ADAPT_RANGE = (.5, 4.)             # never more than twice the nominal loop gain
-ADAPT_WINDOW_S, COMMAND_LAG_S = 2.5, .4
+ADAPT_WINDOW_S, COMMAND_LAG_S = 2.5, 1.     # a command shows in the video about a second later: queue + 0.4 s motor call + camera latency
+PRED_DELAY_S = 1.               # pan/tilt already commanded within this time are still on their way: the loop aims past them
 LOST_S = 1.
 MIN_INLIERS = 10
 BACK_SETTLE_S = 5.
@@ -55,6 +65,19 @@ DIVERGE_AFTER_S = 2.5
 VELOCITY_REPLY_S = 2.           # a velocity whose reply has not come by then counts as a failure (the camera ttl ends it anyway)
 STOP_REPLY_S = 2.5              # Stop and Back are waited for
 TIMEOUTS_FATAL = 3              # consecutive velocity replies that never came (a refusal counts after 2)
+ZOOM_DEAD = .02                 # a zoom command below this is no command (the camera's zoom motor does not start there)
+ZOOM_OUT_AT = -.12              # zoom out only when the box is this far (ln) beyond the plan
+CENTRE_HI, CENTRE_LO = .07, .03     # split phases: centre while the box is farther than HI from the middle, zoom when it is within LO
+CENTRE_MIN_S, CENTRE_MAX_S, ZOOM_MIN_S = 1., 4.5, 2.      # a phase lasts at least this long; centring gives way to zoom after MAX
+BLUR_RATIO = .45                # sharpness below this share of the recent peak: blurred
+BLUR_WINDOW_S = 2.5
+BLUR_TRUST_INLIERS = 40         # a blurred frame's match is believed only with this many inliers
+BLIND_HOLD_S = 4.5              # open-loop zoom, then standing still, for this long while blurred (then: lost the region)
+AUTOFOCUS_AFTER_ZOOM_S = 2.5    # the picture may be blurred this long after the last zoom command
+BLIND_ZOOM_MAX = .12            # open loop, at most this zoom speed
+ZOOM_FACTOR_MIN = .5
+BLIND_ZOOM_S = 1.5              # ... for this long, then hold still: the autofocus cannot settle while the lens moves
+REACQUIRE_SCALE = (.4, 2.6)     # the box may have grown this much since the last good frame
 
 IDLE, MOVING, SETTLING, ZOOMED, RETURNING, ERROR = 'idle', 'moving', 'settling', 'zoomed', 'returning', 'error'
 
@@ -72,11 +95,14 @@ def smoothstep_rate(u):
     return 6 * u * (1 - u)
 
 
-class Frame:
-    __slots__ = ('seq', 't', 'gray', 'kp', 'des')
+Limits = collections.namedtuple('Limits', 'split zoom_min zoom_max')
 
-    def __init__(self, seq, t, gray):
-        self.seq, self.t, self.gray, self.kp, self.des = seq, t, gray, None, None
+
+class Frame:
+    __slots__ = ('seq', 't', 'gray', 'kp', 'des', 'sharp')
+
+    def __init__(self, seq, t, gray, sharp=0.):
+        self.seq, self.t, self.gray, self.kp, self.des, self.sharp = seq, t, gray, None, None, sharp
 
 
 class Ring:
@@ -110,6 +136,10 @@ class Ring:
         with self.lock:
             return [f for f in self.items if f.seq >= seq]
 
+    def peak_sharp(self, now, window=BLUR_WINDOW_S):
+        with self.lock:
+            return max((f.sharp for f in self.items if now - f.t <= window), default=0.)
+
 
 class Tracker:
     """Frame-to-frame motion by ORB features and a RANSAC similarity fit (OpenCV, imported on first use)."""
@@ -125,6 +155,10 @@ class Tracker:
     def prepare(self, gray):
         return self.clahe.apply(gray)
 
+    def sharpness(self, gray):
+        """Variance of the Laplacian of the small grayscale picture: falls sharply when the lens is out of focus."""
+        return float(self.cv2.Laplacian(gray, self.cv2.CV_32F).var())
+
     def _features(self, frame):
         if frame.des is None:
             kps, des = self.orb.detectAndCompute(frame.gray, None)
@@ -132,8 +166,8 @@ class Tracker:
             frame.des = des if des is not None else self.np.zeros((0, 32), self.np.uint8)
         return frame.kp, frame.des
 
-    def match(self, a, b):
-        """Similarity a -> b as ((2x3 matrix), inliers), or None."""
+    def match(self, a, b, scales=(.6, 1.7)):
+        """Similarity a -> b as ((2x3 matrix), inliers), or None. scales: the scale change accepted."""
         pa, da = self._features(a)
         pb, db = self._features(b)
         if len(da) < MIN_INLIERS or len(db) < MIN_INLIERS:
@@ -149,7 +183,7 @@ class Tracker:
             return None
         count = int(inliers.sum())
         scale = math.hypot(matrix[0, 0], matrix[1, 0])
-        if count < MIN_INLIERS or count < .25 * len(good) or not .6 < scale < 1.7:
+        if count < MIN_INLIERS or count < .25 * len(good) or not scales[0] < scale < scales[1]:
             return None
         return matrix, count
 
@@ -204,6 +238,11 @@ class Session:
         self.stall_s = 0.
         self.send_failures = self.send_timeouts = 0
         self.applied = (0., 0., 0.)           # the velocity of the last command put on the link (what the camera runs, give or take delay)
+        self.phase, self.phase_t0 = None, 0.  # split mode: 'centre' or 'zoom'
+        self.zoom_t = 0.                      # when a zoom command last went out (the autofocus then needs a while)
+        self.blind = False                    # tracking is lost and the blur explains it: waiting for the autofocus
+        self.zoom_factor = 1.                 # shrinks after each blind spell: the zoom speed ceiling is zoom_max times this
+        self.anchor = None                    # (frame, cx, cy, w, fov) the last sharp frame we tracked to, for re-acquiring after a blur
 
 
 class _Feed:
@@ -340,7 +379,7 @@ class PtzServo:
             return
         tracker = self._tracker()
         if tracker is not None:
-            state.ring.add(Frame(seq, now, tracker.prepare(gray)))
+            state.ring.add(Frame(seq, now, tracker.prepare(gray), tracker.sharpness(gray)))
 
     def on_frames(self, feed, frames):
         """Frames the worker decoded for inference: [(meta, bgr)]."""
@@ -652,26 +691,49 @@ class PtzServo:
             return self._fail(feed, s, self.broken)
         dt = max(1e-3, now - s.last_tick)
         s.last_tick = now
+        limits = self._limits(feed)
+        limits = limits._replace(zoom_max=max(limits.zoom_min, limits.zoom_max * s.zoom_factor))
         cur = state.ring.latest()
-        tracked = False
-        if cur is not None and now - cur.t <= LOST_S:
+        fresh = cur is not None and now - cur.t <= LOST_S
+        tracked = blurry = False
+        if fresh:
+            peak = state.ring.peak_sharp(now)
+            blurry = peak > 0 and cur.sharp < BLUR_RATIO * peak
             if cur.seq == s.ref.seq:
                 tracked = True                                   # no newer frame yet: keep the estimate
             else:
-                found = tracker.match(s.ref, cur)
-                if found is not None:
+                lost = s.lost_since is not None
+                found = tracker.match(s.ref, cur, REACQUIRE_SCALE if lost else (.6, 1.7))
+                if found is None and lost and s.anchor is not None and s.anchor[0] is not s.ref and not blurry:
+                    # the frame we carried may itself be a blurred one: try the last sharp one, and carry on from it
+                    found = tracker.match(s.anchor[0], cur, REACQUIRE_SCALE)
+                    if found is not None:
+                        s.ref, s.cx, s.cy, s.w, s.fov = s.anchor
+                if found is not None and (not blurry or found[1] >= BLUR_TRUST_INLIERS):    # a blurred frame needs a strong match
                     self._advance(s, found, cur)
                     tracked = True
+                    if not blurry and cur.sharp >= .8 * peak:
+                        s.anchor = (cur, s.cx, s.cy, s.w, s.fov)
         if tracked:
-            s.lost_since = None
+            if s.blind:                                          # a blind spell is over: zoom slower from now on, the autofocus keeps up better
+                s.zoom_factor = max(ZOOM_FACTOR_MIN, s.zoom_factor * .75)
+            s.lost_since, s.blind = None, False
         else:
             s.lost_since = s.lost_since or now
-            if now - s.lost_since > LOST_S:
+            # blur explains it (the picture is blurred, the lens zoomed a moment ago, or this already is a blind spell): wait for the autofocus
+            s.blind = autofocus = fresh and (s.blind or blurry or now - s.zoom_t < AUTOFOCUS_AFTER_ZOOM_S)
+            if now - s.lost_since > (BLIND_HOLD_S if autofocus else LOST_S):
+                if autofocus and s.u >= 1.:                      # the zoom plan is done: the blur outlasted the tracking, the view is what we asked for
+                    return self._finish(feed, s, 'zoomed in; the picture was blurred, the centring was not checked')
                 return self._fail(feed, s, 'lost the region')
+            if autofocus:
+                return self._blind(feed, s, now, dt, limits, cur, blurry)
             return self._command(feed, s, now, 0., 0., 0.)       # hold still while the video catches up
         aspect = s.ref.gray.shape[0] / s.ref.gray.shape[1]
         ex, ey = s.cx - .5, (s.cy - .5) * aspect                 # box centre from the frame centre, in frame widths
         err = math.hypot(ex, ey)
+        px, py = self._predict(s, now, ex, ey)                   # the same after the pan/tilt already on its way has taken effect
+        perr = math.hypot(px, py)
         if s.err0 is None:
             s.err0 = err
         if not -.15 < s.cx < 1.15 or not -.15 < s.cy < 1.15:
@@ -694,15 +756,17 @@ class PtzServo:
         e_zoom = ln_plan - ln_w
         zoom_rate = feed_forward + KZ * e_zoom                   # ln width per second
         shift = max(.2, 1 / TAU_S + zoom_rate)                   # a point at the box centre drifts out as we zoom
-        v_zoom = zoom_rate / (GZ_NOM * s.adapt['zoom'])
-        v_pan = ex * shift * s.fov / (GP_NOM * s.adapt['pan'])
-        v_tilt = -ey * shift * s.fov / (GT_NOM * s.adapt['tilt'])
+        v_zoom = self._zoom_command(zoom_rate / (GZ_NOM * s.adapt['zoom']), e_zoom, limits)
+        v_pan = px * shift * s.fov / (GP_NOM * s.adapt['pan'])
+        v_tilt = -py * shift * s.fov / (GT_NOM * s.adapt['tilt'])
+        if limits.split:
+            v_pan, v_tilt, v_zoom = self._phase(s, now, perr, v_pan, v_tilt, v_zoom)
         elapsed = now - s.t0
         if elapsed > DIVERGE_AFTER_S and err > 1.5 * s.err0 + .12:
             return self._fail(feed, s, 'the camera did not follow the region; check the pan and tilt direction (invert= on the Thor)')
         if elapsed > DIVERGE_AFTER_S and s.state == MOVING and s.w < .7 * s.w0:
             return self._fail(feed, s, 'the camera zoomed the wrong way')
-        if s.state == MOVING and v_zoom > .1 and self._zoom_observed(s, now) < .02:
+        if s.state == MOVING and v_zoom > .05 and self._zoom_observed(s, now) < .02:
             s.stall_s += dt                                      # commanded to zoom in, and the picture does not change
         else:
             s.stall_s = 0.
@@ -723,9 +787,57 @@ class PtzServo:
                 s.good_since = None
             if now - s.settle_t0 > SETTLE_MAX_S:
                 return self._finish(feed, s)
-        log('tick %s dt=%.2f u=%.2f w=%.3f c=(%.3f,%.3f) e=%.3f fov=%.3f v=(%.3f,%.3f,%.3f) adapt=(%.2f,%.2f,%.2f)' % (
-            feed, dt, s.u, s.w, s.cx, s.cy, err, s.fov, v_pan, v_tilt, v_zoom, s.adapt['pan'], s.adapt['tilt'], s.adapt['zoom']))
-        self._command(feed, s, now, v_pan, v_tilt, v_zoom)
+        log('tick %s dt=%.2f u=%.2f w=%.3f c=(%.3f,%.3f) e=%.3f fov=%.3f v=(%.3f,%.3f,%.3f) adapt=(%.2f,%.2f,%.2f) ph=%s sharp=%.2f' % (
+            feed, dt, s.u, s.w, s.cx, s.cy, err, s.fov, v_pan, v_tilt, v_zoom, s.adapt['pan'], s.adapt['tilt'], s.adapt['zoom'],
+            s.phase or '-', cur.sharp / max(1e-6, state.ring.peak_sharp(now))))
+        self._command(feed, s, now, v_pan, v_tilt, v_zoom, limits)
+
+    @staticmethod
+    def _predict(s, now, ex, ey):
+        """The box-centre error once the pan and tilt commanded in the last PRED_DELAY_S have taken effect (they are not in the video yet).
+        Pan right moves the picture left; tilt up moves it down."""
+        recent = [c for c in s.commands if now - c[0] < PRED_DELAY_S]
+        shift_x = sum(c[1] for c in recent) * TICK_S * GP_NOM * s.adapt['pan'] / s.fov
+        shift_y = sum(c[2] for c in recent) * TICK_S * GT_NOM * s.adapt['tilt'] / s.fov
+        return ex - shift_x, ey + shift_y
+
+    def _limits(self, feed):
+        """What the Thor says about this camera: one action per command (split) and the zoom speed range."""
+        row = self._roster(feed)
+        return Limits(bool(row.get('split')), float(row.get('zoom_min') or 0.), float(row.get('zoom_max') or VMAX))
+
+    @staticmethod
+    def _zoom_command(v, e_zoom, limits):
+        """The zoom velocity to ask for: within the camera's range, nothing below half its minimum (the motor would not start, and the
+        Thor would raise it to the minimum), and zoom out only when well beyond the plan."""
+        v = max(-limits.zoom_max, min(limits.zoom_max, v))
+        if abs(v) < max(ZOOM_DEAD, .5 * limits.zoom_min) or (v < 0 and e_zoom > ZOOM_OUT_AT):
+            return 0.
+        return math.copysign(max(abs(v), limits.zoom_min), v)
+
+    def _phase(self, s, now, err, v_pan, v_tilt, v_zoom):
+        """split=1: centre first (pan/tilt only), then zoom (zoom only); back to centring when the box drifts out of the middle."""
+        if s.phase is None:
+            s.phase, s.phase_t0 = ('centre' if err > CENTRE_HI else 'zoom'), now
+        held = now - s.phase_t0
+        if s.phase == 'centre':
+            if held >= CENTRE_MIN_S and v_zoom and (err <= CENTRE_LO or held >= CENTRE_MAX_S):
+                s.phase, s.phase_t0 = 'zoom', now
+        elif held >= ZOOM_MIN_S and err > CENTRE_LO and (err > CENTRE_HI or not v_zoom):
+            s.phase, s.phase_t0 = 'centre', now
+        return (v_pan, v_tilt, 0.) if s.phase == 'centre' else (0., 0., v_zoom)
+
+    def _blind(self, feed, s, now, dt, limits, cur, blurry):
+        """The picture is blurred (autofocus after a zoom): follow the zoom plan open loop, slowly, no pan/tilt, for BLIND_ZOOM_S, then
+        stand still so the autofocus can catch up, until the picture is sharp again (or BLIND_HOLD_S is over)."""
+        v_zoom = 0.
+        if s.state == MOVING and now - s.lost_since < BLIND_ZOOM_S:
+            s.u = min(1., s.u + dt / s.T)
+            v = -math.log(s.w0) * smoothstep_rate(s.u) / s.T / (GZ_NOM * s.adapt['zoom'])
+            v_zoom = self._zoom_command(min(BLIND_ZOOM_MAX, v), 1., limits)
+        log('blind %s %.1fs u=%.2f sharp=%s v=(0,0,%.3f) (blurred: %s)' % (feed, now - s.lost_since, s.u, ('%.2f' % (
+            cur.sharp / max(1e-6, self.feeds[feed].ring.peak_sharp(now)))) if cur is not None else '-', v_zoom, 'yes' if blurry else 'after a zoom'))
+        self._command(feed, s, now, 0., 0., v_zoom, limits)
 
     def _advance(self, s, found, cur):
         matrix, inliers = found
@@ -764,10 +876,14 @@ class PtzServo:
                 ratio = min(ADAPT_RANGE[1], max(ADAPT_RANGE[0], measured / commanded))
                 s.adapt[name] = .7 * s.adapt[name] + .3 * ratio
 
-    def _command(self, feed, s, now, pan, tilt, zoom):
+    def _command(self, feed, s, now, pan, tilt, zoom, limits=None):
         """Queue one velocity in ONVIF signs (+pan right, +tilt up, +zoom in) and return at once; an inverted camera is the Thor's
         invert= option. The feed's sender thread puts the newest queued command on the link when the one in flight has been answered."""
-        pan, tilt, zoom = (max(-VMAX, min(VMAX, float(v))) if math.isfinite(v) else 0. for v in (pan, tilt, zoom))
+        pan, tilt = (max(-VMAX, min(VMAX, float(v))) if math.isfinite(v) else 0. for v in (pan, tilt))
+        zmax = limits.zoom_max if limits else VMAX
+        zoom = max(-zmax, min(zmax, float(zoom))) if math.isfinite(zoom) else 0.
+        if zoom:
+            s.zoom_t = now
         s.commands.append((now,) + s.applied)    # what the camera has been running up to now: the commands of the gain estimate
         self.lanes[feed].post(s, dict(do='velocity', ttl_ms=TTL_MS, pan=round(pan, 4), tilt=round(tilt, 4), zoom=round(zoom, 4)))
 
