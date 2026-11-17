@@ -11,7 +11,14 @@ The H100's servo (offload.ptz_servo) closes the loop from the video and sends `p
   our own timer firing first is what tells the H100 when the view changed and when counts may resume. A new move cancels
   the timer; the next Stop starts it again. While ptz.lock exists it waits (that is a move too).
 * Kill switch: while `<state dir>/ptz.lock` exists every move is refused (stop is always allowed).
-* Limits: speed capped at 0.3, at most 10 commands a second, a move session of at most 30 s and then a forced Stop.
+* Limits: pan and tilt capped at 0.3 and zoom at `zoom_max` (default 0.2: the camera's autofocus keeps up with a slow zoom and
+  blurs badly with a fast one), at most 10 commands a second, a move session of at most 30 s and then a forced Stop. A non-zero
+  zoom below `zoom_min` (default 0.1) is raised to `zoom_min`: the zoom motor does not start below a minimum, and a servo that
+  asks for 0.03 should get a slow zoom, not a stall.
+* `split=1` (the default): a ContinuousMove never carries PanTilt and Zoom together. The 20x camera takes one action per command
+  and ignores Zoom when PanTilt is in the same one (probed), so the H100 servo works in phases (centre, then zoom) and this
+  module enforces it: PanTilt-only or Zoom-only elements on the wire, and when a command asks for both, pan/tilt wins unless
+  it is tiny (centre first, then zoom). `split=0` sends all three together, as an ONVIF-conformant camera would take them.
 * Every move is a ContinuousMove with Timeout = ttl_ms (at most 2 s; the H100 servo asks for 1.2 s), so the camera stops itself
   if anything dies. The sender keeps the newest velocity and sends it to the camera when it changed meaningfully or half the
   ttl has passed (and at most twice a second: a motor call on this camera takes about 0.4 s); the H100 may send 4 a second.
@@ -31,6 +38,7 @@ Standard library only, except the simulator (OpenCV, NumPy), imported when it is
 import collections
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -51,6 +59,8 @@ RESEND_FRACTION = .5            # an unchanged velocity is sent again when this 
 CHANGED_BY = .02                # a velocity differs "meaningfully" when an axis moved by this much (or went to or from zero)
 HOME_RETRY_S = 10.
 HOME_AGE_REPORT_S = 60.
+DEFAULT_ZOOM_MIN, DEFAULT_ZOOM_MAX = .1, .2
+SPLIT_PAN_TILT_MIN = .03        # split=1 and both asked for: pan/tilt wins unless it is below this (then zoom)
 DEFAULT_HOME_PRESET = 1
 DEFAULT_HOLD_S = 90
 HOLD_RANGE_S = (3, 3600)
@@ -67,7 +77,8 @@ def log(message):
 
 
 def parse_spec(text):
-    """`FEED=URL[,profile=TOKEN][,home_preset=N][,hold_s=N][,invert=pan+tilt+zoom]` -> dict(feed, url, profile, home_preset, hold_s, invert)."""
+    """`FEED=URL[,profile=TOKEN][,home_preset=N][,hold_s=N][,invert=pan+tilt+zoom][,split=0|1][,zoom_min=F][,zoom_max=F]` ->
+    dict(feed, url, profile, home_preset, hold_s, invert, split, zoom_min, zoom_max)."""
     feed, sep, rest = text.partition('=')
     if not sep or feed not in P.PTZ_FEEDS:
         raise ValueError('--ptz requires ptz20x=URL: only the 20x camera can be moved')
@@ -75,8 +86,8 @@ def parse_spec(text):
     url, options = parts[0], {}
     for part in parts[1:]:
         key, sep, value = part.partition('=')
-        if not sep or key not in ('profile', 'home_preset', 'hold_s', 'invert') or key in options:
-            raise ValueError('--ptz options are profile=TOKEN, home_preset=N, hold_s=N and invert=pan+tilt+zoom')
+        if not sep or key not in ('profile', 'home_preset', 'hold_s', 'invert', 'split', 'zoom_min', 'zoom_max') or key in options:
+            raise ValueError('--ptz options are profile=TOKEN, home_preset=N, hold_s=N, invert=pan+tilt+zoom, split=0|1, zoom_min=F and zoom_max=F')
         options[key] = value
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != 'http' or not parsed.hostname or parsed.username or parsed.password:
@@ -95,7 +106,16 @@ def parse_spec(text):
     invert = tuple(a for a in options.get('invert', '').split('+') if a)
     if any(a not in AXES for a in invert):
         raise ValueError('--ptz invert is a list of pan, tilt, zoom joined with +')
-    return dict(feed=feed, url=url, profile=profile, home_preset=str(int(preset)), hold_s=int(hold), invert=invert)
+    if options.get('split', '1') not in ('0', '1'):
+        raise ValueError('--ptz split must be 0 or 1')
+    try:
+        zoom_min, zoom_max = float(options.get('zoom_min', DEFAULT_ZOOM_MIN)), float(options.get('zoom_max', DEFAULT_ZOOM_MAX))
+    except ValueError:
+        raise ValueError('--ptz zoom_min and zoom_max are numbers') from None
+    if not 0 <= zoom_min <= zoom_max <= MAX_SPEED or zoom_max <= 0:
+        raise ValueError('--ptz needs 0 <= zoom_min <= zoom_max <= %s' % MAX_SPEED)
+    return dict(feed=feed, url=url, profile=profile, home_preset=str(int(preset)), hold_s=int(hold), invert=invert,
+                split=options.get('split', '1') == '1', zoom_min=zoom_min, zoom_max=zoom_max)
 
 
 def _fault(body):
@@ -175,10 +195,17 @@ class OnvifBackend:
         if status != 200 or fault:
             raise ValueError('the camera refused ' + operation + (': ' + fault if fault else ' (HTTP ' + str(status) + ')'))
 
-    def continuous_move(self, pan, tilt, zoom, timeout_s):
-        self._post('ContinuousMove', '<tptz:ProfileToken>' + self.profile + '</tptz:ProfileToken><tptz:Velocity>'
-                   '<tt:PanTilt x="%.4f" y="%.4f"/><tt:Zoom x="%.4f"/></tptz:Velocity><tptz:Timeout>PT%.3fS</tptz:Timeout>'
-                   % (pan, tilt, zoom, timeout_s), 'pan=%.3f tilt=%.3f zoom=%.3f timeout=%.2fs' % (pan, tilt, zoom, timeout_s))
+    def continuous_move(self, pan, tilt, zoom, timeout_s, split=False):
+        """split: send only the elements that move (PanTilt unless pan and tilt are both 0, Zoom unless zoom is 0), never both."""
+        if split and (pan or tilt) and zoom:
+            raise ValueError('split: pan/tilt and zoom in one ContinuousMove')       # the controller never asks for it
+        send_pt = not split or bool(pan or tilt) or not zoom
+        send_zoom = not split or bool(zoom)
+        velocity = (('<tt:PanTilt x="%.4f" y="%.4f"/>' % (pan, tilt)) if send_pt else '') + (('<tt:Zoom x="%.4f"/>' % zoom) if send_zoom else '')
+        note = 'pan=%s tilt=%s zoom=%s timeout=%.2fs' % ('%.3f' % pan if send_pt else '-', '%.3f' % tilt if send_pt else '-',
+                                                        '%.3f' % zoom if send_zoom else '-', timeout_s)
+        self._post('ContinuousMove', '<tptz:ProfileToken>' + self.profile + '</tptz:ProfileToken><tptz:Velocity>' + velocity +
+                   '</tptz:Velocity><tptz:Timeout>PT%.3fS</tptz:Timeout>' % timeout_s, note)
 
     def stop(self):
         self._post('Stop', '<tptz:ProfileToken>' + self.profile + '</tptz:ProfileToken>'
@@ -200,6 +227,9 @@ class PtzController:
         self.home = spec['home_preset']
         self.hold_s = spec['hold_s']
         self.invert = tuple(spec.get('invert', ()))
+        self.split = bool(spec.get('split', True))
+        self.zoom_min, self.zoom_max = float(spec.get('zoom_min', DEFAULT_ZOOM_MIN)), float(spec.get('zoom_max', DEFAULT_ZOOM_MAX))
+        self.split_logged = 0.
         self.state_dir = Path(state_dir)
         self.lock = threading.RLock()
         self.io_lock = threading.Lock()               # one SOAP call at a time; stop waits for the one in flight
@@ -251,7 +281,8 @@ class PtzController:
         now = time.monotonic()
         with self.lock:
             status = dict(enabled=True, away=self.away, moving=self.want is not None or self.deadline is not None, locked=self.locked(),
-                          error=self.error, mode=self.mode, home_preset=int(self.home), hold_s=self.hold_s)
+                          error=self.error, mode=self.mode, home_preset=int(self.home), hold_s=self.hold_s,
+                          split=self.split, zoom_min=self.zoom_min, zoom_max=self.zoom_max)
             if self.away and self.return_at is not None and self.deadline is None:
                 status['return_in_s'] = max(0, int(self.return_at - now + .999))
             if self.home_sent is not None and now - self.home_sent < HOME_AGE_REPORT_S:
@@ -312,6 +343,7 @@ class PtzController:
         now = time.monotonic()
         pan, tilt, zoom = (max(-MAX_SPEED, min(MAX_SPEED, float(args.get(k, 0)))) * (-1 if k in self.invert else 1)
                            for k in AXES)
+        pan, tilt, zoom = self._shape(pan, tilt, zoom)
         with self.lock:
             if self.session_start is None:
                 self.session_start = now
@@ -331,6 +363,19 @@ class PtzController:
             self._store_away(True)
             self.notify()
         return dict(message='moving')
+
+    def _shape(self, pan, tilt, zoom):
+        """The zoom limits and the one-action rule, on the velocity as the camera will get it (invert already applied)."""
+        if zoom:
+            zoom = math.copysign(min(self.zoom_max, max(self.zoom_min, abs(zoom))), zoom)
+        if self.split and zoom and (pan or tilt):
+            keep_pan_tilt = max(abs(pan), abs(tilt)) >= SPLIT_PAN_TILT_MIN
+            now = time.monotonic()
+            if now - self.split_logged > 5.:
+                self.split_logged = now
+                log('split: pan/tilt and zoom asked for together; sending %s only' % ('pan/tilt' if keep_pan_tilt else 'zoom'))
+            pan, tilt, zoom = (pan, tilt, 0.) if keep_pan_tilt else (0., 0., zoom)
+        return pan, tilt, zoom
 
     def stop(self, why='stop', keep_session=False):
         """A Stop, always allowed: drops the pending velocity, then sends after any call in flight. If the camera is away
@@ -395,7 +440,7 @@ class PtzController:
                             if current:
                                 self.last_move = time.monotonic()
                         if current:
-                            self.backend.continuous_move(pan, tilt, zoom, ttl)
+                            self.backend.continuous_move(pan, tilt, zoom, ttl, self.split)
                             with self.lock:
                                 if epoch == self.epoch:    # a Stop that arrived during the call has cleared everything: it follows at once
                                     self.cam = (pan, tilt, zoom)
@@ -431,11 +476,15 @@ class SimCamera:
     ONVIF signs: +pan looks right, +tilt looks up, +zoom zooms in. Speed is an angular rate: pan kp still-widths per second
     per unit velocity at any zoom, zoom kz in ln(1/fw) per second per unit; a velocity is applied `latency` after its SOAP call
     finished, runs for its Timeout, and the real velocity follows the commanded one through a first-order lag. Every motor call
-    (ContinuousMove, Stop, GotoPreset) takes `call` seconds, like the real 20x (about 0.4 s), and calls are serialized by the controller. GotoPreset slews
+    (ContinuousMove, Stop, GotoPreset) takes `call` seconds, like the real 20x (about 0.4 s), and calls are serialized by the controller.
+    `blur=S` emulates the autofocus: while the lens zooms, a defocus builds up (|zoom speed| x af seconds at steady state, decaying with
+    time constant `af`, default 1.5 s, once it stops) and the frame is Gaussian-blurred by S pixels per unit of defocus (0: sharp always).
+    `exclusive=1` emulates a camera that ignores Zoom when PanTilt is in the same ContinuousMove (the real 20x does). GotoPreset slews
     to the home pose. Truth for every frame is appended to `truth_path` (index, time, cx, cy, fw).
     """
 
-    def __init__(self, image, out=(1280, 720), kp=.25, kz=1.1, latency=.3, lag=.15, call=.4, start=(.5, .5, .8), truth_path=None):
+    def __init__(self, image, out=(1280, 720), kp=.25, kz=1.1, latency=.3, lag=.15, call=.4, blur=0., exclusive=0., af=1.5, start=(.5, .5, .8),
+                 truth_path=None):
         import cv2
         self.cv2 = cv2
         self.img = cv2.imread(str(image))
@@ -444,6 +493,8 @@ class SimCamera:
         self.H, self.W = self.img.shape[:2]
         self.out = out
         self.kp, self.kz, self.latency, self.lag, self.call_s = kp, kz, latency, lag, call
+        self.blur, self.exclusive, self.af_tau = blur, bool(exclusive), af
+        self.defocus = 0.                             # autofocus error: grows with zoom speed, decays with the autofocus time constant
         self.fw_max = min(1., self.H * out[0] / (self.W * out[1]))
         self.fw_min = self.fw_max / 20
         self.lock = threading.Lock()
@@ -484,6 +535,7 @@ class SimCamera:
             target = self.target if t < self.expire else (0., 0., 0.)
             for i in range(3):
                 self.u[i] += (target[i] - self.u[i]) * min(1., dt / self.lag)
+            self.defocus += (abs(self.u[2]) - self.defocus / self.af_tau) * dt
             if self.goto:
                 gx, gy, gf = self.goto
                 step = lambda a, b, limit: a + max(-limit * dt, min(limit * dt, b - a))
@@ -523,16 +575,19 @@ class SimCamera:
             now = time.monotonic()
             self._advance(now)
             cx, cy, fw = self.cx, self.cy, self.fw
+            defocus = self.defocus
             self.frames += 1
             if self.truth:
                 self.truth.write(json.dumps(dict(i=self.frames, t=round(now, 4), cx=round(cx, 5), cy=round(cy, 5),
-                                                 fw=round(fw, 5), u=[round(v, 4) for v in self.u])) + '\n')
+                                                 fw=round(fw, 5), u=[round(v, 4) for v in self.u], af=round(defocus * self.blur, 2))) + '\n')
         cw = fw * self.W
         ch = self._crop_h(fw) * self.H
         x0, y0 = int(round(cx * self.W - cw / 2)), int(round(cy * self.H - ch / 2))
         x0, y0 = max(0, min(self.W - int(cw), x0)), max(0, min(self.H - int(ch), y0))
         crop = self.img[y0:y0 + int(ch), x0:x0 + int(cw)]
-        return self.cv2.resize(crop, self.out, interpolation=self.cv2.INTER_AREA if cw > self.out[0] else self.cv2.INTER_LINEAR)
+        image = self.cv2.resize(crop, self.out, interpolation=self.cv2.INTER_AREA if cw > self.out[0] else self.cv2.INTER_LINEAR)
+        sigma = defocus * self.blur
+        return self.cv2.GaussianBlur(image, (0, 0), sigma) if sigma > .5 else image
 
     def close(self):
         if self.truth:
@@ -551,8 +606,13 @@ class SimBackend(OnvifBackend):
     def _delay(self):
         time.sleep(self.camera.call_s)
 
-    def continuous_move(self, pan, tilt, zoom, timeout_s):
-        super().continuous_move(pan, tilt, zoom, timeout_s)
+    def continuous_move(self, pan, tilt, zoom, timeout_s, split=False):
+        super().continuous_move(pan, tilt, zoom, timeout_s, split)
+        if split:                                      # an omitted element: the new action replaces the old one, so it is 0
+            pan, tilt, zoom = (pan, tilt, 0.) if (pan or tilt) else (0., 0., zoom)
+        if self.camera.exclusive and (pan or tilt) and zoom:
+            log('sim: this camera ignores Zoom when PanTilt is in the same ContinuousMove')
+            zoom = 0.
         self.camera.command('move', pan, tilt, zoom, timeout_s)
 
     def stop(self):

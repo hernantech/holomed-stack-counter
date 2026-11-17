@@ -670,10 +670,10 @@ def parser():
     ap.add_argument('--infer-feed', action='append', choices=FEED_IDS, default=None)
     ap.add_argument('--no-inference', action='store_true', help='forward video without cloud model compute')
     ap.add_argument('--uplink-encoder', choices=('auto', 'gst', 'software'), default='auto')
-    ap.add_argument('--ptz', action='append', default=[], metavar='ptz20x=URL[,profile=0001][,home_preset=1][,hold_s=90][,invert=pan+tilt+zoom]',
+    ap.add_argument('--ptz', action='append', default=[], metavar='ptz20x=URL[,profile=0001][,home_preset=1][,hold_s=90][,invert=pan+tilt+zoom][,split=1][,zoom_min=0.1][,zoom_max=0.2]',
                     help='circle mode: let the cloud move this ONVIF PTZ camera (only ptz20x; off unless given; see offload/ptz.py)')
     ap.add_argument('--ptz-dry-run', action='store_true', help='log the exact PTZ SOAP and send nothing')
-    ap.add_argument('--ptz-sim', metavar='IMAGE[,kp=.25][,kz=1.1][,latency=.3][,lag=.15][,call=.4]', help='development: the ptz20x source is frames cropped from this large still, '
+    ap.add_argument('--ptz-sim', metavar='IMAGE[,kp=.25][,kz=1.1][,latency=.3][,lag=.15][,call=.4][,blur=0][,exclusive=0][,af=1.5]', help='development: the ptz20x source is frames cropped from this large still, '
                     'moved by the PTZ commands (never contacts a camera)')
     return ap
 
