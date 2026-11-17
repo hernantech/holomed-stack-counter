@@ -218,8 +218,8 @@ Item {
             ColumnLayout {
                 visible: backend.ui.notGlance
                 Layout.fillWidth: false
-                Layout.preferredWidth: 360
-                Layout.maximumWidth: 360
+                Layout.preferredWidth: backend.stats.ui.open ? Math.min(560, view.width * 0.5) : 360     // the Stats tab is wider: it holds charts and lists
+                Layout.maximumWidth: backend.stats.ui.open ? Math.min(560, view.width * 0.5) : 360
                 Layout.fillHeight: true
                 spacing: 0
 
@@ -232,6 +232,7 @@ Item {
                     TabBtn { objectName: "tabLayers"; text: "Layers" }
                     TabBtn { objectName: "tabConnect"; text: "Connect" }
                     TabBtn { objectName: "tabSystem"; text: "System" }
+                    TabBtn { objectName: "tabStats"; text: "Stats" }
                 }
 
                 StackLayout {
@@ -620,6 +621,9 @@ Item {
                             KV { model: backend.serverRows }
                         }
                     }
+
+                    // ---------------------------------------------------------- Stats
+                    StatsPage {}
                 }
             }
         }

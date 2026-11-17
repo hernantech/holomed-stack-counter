@@ -195,6 +195,39 @@ void attachPencilInteraction(QWindow *window, std::function<void()> onDoubleTap)
     [view addInteraction:interaction];
 }
 
+bool shareFile(const QString &path, const QString &mime, const QString &title)
+{
+    (void)mime;
+    NSURL *url = [NSURL fileURLWithPath:path.toNSString()];
+    NSString *subject = title.toNSString();
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *window = nil;
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]])
+                continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows)
+                if (w.isKeyWindow) { window = w; break; }
+            if (window)
+                break;
+        }
+        UIViewController *top = window.rootViewController;
+        while (top.presentedViewController)
+            top = top.presentedViewController;
+        if (!top)
+            return;
+        UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
+        [sheet setValue:subject forKey:@"subject"];
+        // On the iPad the sheet is a popover and crashes without an anchor: the middle of the window
+        UIPopoverPresentationController *popover = sheet.popoverPresentationController;
+        if (popover) {
+            popover.sourceView = top.view;
+            popover.sourceRect = CGRectMake(CGRectGetMidX(top.view.bounds), CGRectGetMidY(top.view.bounds), 1, 1);
+        }
+        [top presentViewController:sheet animated:YES completion:nil];
+    });
+    return true;
+}
+
 void keepAliveText(const QString &) {}
 
 void moveToBackground() {}                           // no Back on iPadOS

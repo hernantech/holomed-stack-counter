@@ -3,6 +3,7 @@
 #include "circlecapture.h"
 #include "islandtotal.h"
 #include "linkclient.h"
+#include "observe.h"
 #include "overlay.h"
 #include "peninput.h"
 #include "platform.h"
@@ -54,6 +55,7 @@ constexpr double kCircleMinPx = 24;              // a stroke whose bounding box 
 constexpr double kTapPx = 24;                    // note mode: a stroke whose bounding box is smaller than this on screen is a tap
 constexpr qint64 kBlinkMs = 1500;                // a display that is missing for less than this is a blink (a state message
                                                  // clears it for a frame when the model names differ), not a change
+constexpr int kStatsTab = 4;                     // the Stats tab's index in the side panel's tab bar
 constexpr int kCircleBoxMs = 2000;               // the dashed region stays this long unless the camera starts moving first
 
 const char *const kMinp[] = {"0.05", "0.1", "0.2", "0.3", "0.5"};
@@ -66,6 +68,41 @@ public:
 QVariantMap kv(const QString &label, const QString &value, const char *tint = vm::TEXT)
 {
     return {{QStringLiteral("label"), label}, {QStringLiteral("value"), value}, {QStringLiteral("tint"), QString::fromLatin1(tint)}};
+}
+
+// The Stats tab's words for one of this tablet's own commands: its category (counts camera notes link) and a short summary.
+std::pair<QString, QString> cmdInfo(const QString &op, const QVariantMap &a)
+{
+    auto S = [](const char *s) { return QString::fromLatin1(s); };
+    if (op == QLatin1String("ptz")) {
+        QString what = a.value(S("do")).toString();
+        if (what == QLatin1String("circle"))
+            what += QStringLiteral(" (%1 s)").arg(a.value(S("duration_s")).toInt());
+        return {S("camera"), what};
+    }
+    if (op == QLatin1String("annotate"))
+        return {S("notes"), QStringLiteral("island %1 %2").arg(a.value(S("island")).toString(),
+                                                              a.value(S("value")).isValid() && !a.value(S("value")).isNull()
+                                                                  ? QStringLiteral("= %1").arg(a.value(S("value")).toInt()) : QStringLiteral("cleared"))};
+    if (op == QLatin1String("ink")) {
+        const QString what = a.value(S("do")).toString();
+        return {S("notes"), what == QLatin1String("add") ? QStringLiteral("add (%1 stroke)").arg(a.value(S("strokes")).toList().size()) : what};
+    }
+    if (op == QLatin1String("action"))
+        return {S("counts"), a.value(S("id")).toString() + (a.contains(S("value")) ? QStringLiteral(" = ") + a.value(S("value")).toString() : QString())};
+    if (op == QLatin1String("power"))
+        return {S("counts"), a.value(S("state")).toString()};
+    if (op == QLatin1String("source") || op == QLatin1String("portal") || op == QLatin1String("configure_source"))
+        return {S("camera"), op == QLatin1String("source") ? a.value(S("kind")).toString() : QString()};
+    if (op == QLatin1String("record") || op == QLatin1String("snapshot") || op == QLatin1String("video"))
+        return {S("link"), QString()};
+    QStringList kv;
+    for (auto it = a.cbegin(); it != a.cend(); ++it)
+        if (it.value().typeId() != QMetaType::QVariantList && it.value().typeId() != QMetaType::QString)
+            kv << it.key() + QLatin1Char('=') + it.value().toString();
+        else if (it.value().typeId() == QMetaType::QString && it.key() != QLatin1String("text"))
+            kv << it.key() + QLatin1Char('=') + it.value().toString();
+    return {S("counts"), kv.join(QLatin1Char(' '))};
 }
 
 } // namespace
@@ -181,6 +218,9 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("monoFamily"), QFontDatabase::systemFont(QFontDatabase::FixedFont).family());
 #endif
 
+    m_analytics = new Analytics({}, this);
+    m_statsView = new StatsView(m_analytics, this);
+    connect(m_statsView, &StatsView::toast, this, [this](const QString &text, bool bad) { toast(text, bad ? vm::BAD : vm::ACCENT); });
     m_dec = createVideoDecoder();
     m_decoderName = m_dec->name();
     m_dec->onFrame = [this](FramePtr f) {                   // the decoder's thread
@@ -193,9 +233,11 @@ Backend::Backend(QObject *parent)
     m_link->moveToThread(&m_linkThread);
     connect(&m_linkThread, &QThread::finished, m_link, &QObject::deleteLater);
     VideoDecoder *dec = m_dec.get();
-    m_link->onWelcome = [dec](const QJsonObject &w) {        // the link thread, before this connection's first video
+    std::atomic<quint64> *resets = &m_decResets;
+    m_link->onWelcome = [dec, resets](const QJsonObject &w) {        // the link thread, before this connection's first video
         const QJsonObject v = w.value(QStringLiteral("video")).toObject();
         dec->reset();
+        ++*resets;
         dec->open(v.value(QStringLiteral("codec")).toString(QStringLiteral("h264")),
                   QSize(v.value(QStringLiteral("w")).toInt(), v.value(QStringLiteral("h")).toInt()));
     };
@@ -243,6 +285,7 @@ Backend::Backend(QObject *parent)
 
 Backend::~Backend()
 {
+    m_analytics->shutdown();
     QMetaObject::invokeMethod(m_link, &LinkClient::close, Qt::BlockingQueuedConnection);
     m_linkThread.quit();
     m_linkThread.wait();
@@ -541,10 +584,13 @@ void Backend::bind(QObject *root)
         }
         command(QStringLiteral("sam3_prompt"), {{QStringLiteral("text"), prompt}});
     });
+    m_statsView->bind(root);
     if (QObject *o = m_controls.value(QStringLiteral("tabs"))) {        // the tab shown last time
         o->setProperty("currentIndex", m_settings.value(QStringLiteral("ui/tab"), 0).toInt());
+        m_statsView->setOpen(o->property("currentIndex").toInt() == kStatsTab);
         QObject::connect(o, SIGNAL(currentIndexChanged()), new Relay([this, o] {
             m_settings.setValue(QStringLiteral("ui/tab"), o->property("currentIndex").toInt());
+            m_statsView->setOpen(o->property("currentIndex").toInt() == kStatsTab);
         }, this), SLOT(fire()));
     }
     if (QObject *o = m_controls.value(QStringLiteral("hostField")))
@@ -572,13 +618,17 @@ int Backend::command(const QString &op, const QVariantMap &args)
 {
     const QVariantMap msg{{QStringLiteral("t"), QStringLiteral("cmd")}, {QStringLiteral("id"), m_cmdId + 1},
                           {QStringLiteral("op"), op}, {QStringLiteral("args"), args}};
+    const auto [cat, summary] = cmdInfo(op, args);
+    m_analytics->touch();
     if (m_linkState != QLatin1String("online")) {
+        m_analytics->command(0, op, summary, cat, false);
         if (m_replaying)                                     // --replay never sends: print what a live link would
             qInfo().noquote() << "replay: would send" << QJsonDocument(QJsonObject::fromVariantMap(msg)).toJson(QJsonDocument::Compact);
         toast(QStringLiteral("Not connected to a server"), vm::WARN);
         return 0;
     }
     ++m_cmdId;
+    m_analytics->command(m_cmdId, op, summary, cat, true);
     QMetaObject::invokeMethod(m_link, "send", Qt::QueuedConnection, Q_ARG(QVariantMap, msg));
     return m_cmdId;
 }
@@ -593,6 +643,7 @@ void Backend::connectServer(const QString &host, int port, const QString &code)
     }
     m_host = host;
     m_port = port;
+    m_analytics->setServer(host, QString());
     m_sourceSetupInitialized = false;
     if (QObject *o = m_controls.value(QStringLiteral("hostField")))      // show what we connect to (also when started with --connect)
         o->setProperty("text", host);
@@ -636,6 +687,18 @@ void Backend::disconnectServer(bool byUser)
 
 void Backend::onLinkStatus(const QString &state, const QString &detail)
 {
+    if (state != m_prevLinkState) {                      // the Stats tab's link events: connect, reconnect, lost, disconnect, error
+        if (state == QLatin1String("online")) {
+            m_analytics->event(QStringLiteral("link"), m_everOnline ? QStringLiteral("reconnect") : QStringLiteral("connect"),
+                               detail + (m_host.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(m_host)));
+            m_everOnline = true;
+        } else if (m_prevLinkState == QLatin1String("online")) {
+            m_analytics->event(QStringLiteral("link"), state == QLatin1String("offline") ? QStringLiteral("disconnect") : QStringLiteral("lost"), detail);
+        } else if (state == QLatin1String("error")) {
+            m_analytics->event(QStringLiteral("link"), QStringLiteral("error"), detail);
+        }
+        m_prevLinkState = state;
+    }
     m_linkState = state;
     const char *tint = state == QLatin1String("online") ? vm::ACCENT : state == QLatin1String("connecting") ? vm::WARN
                        : state == QLatin1String("error") ? vm::BAD : vm::FAINT;
@@ -686,6 +749,8 @@ void Backend::onPaired(const QString &token, const QString &fp, const QString &s
     m_settings.setValue(serverKey() + QStringLiteral("/fingerprint"), fp);
     m_settings.setValue(serverKey() + QStringLiteral("/server"), server);
     m_settings.sync();
+    m_analytics->setServer(m_host, server);
+    m_analytics->event(QStringLiteral("link"), QStringLiteral("paired"), QStringLiteral("Paired with %1 (%2)").arg(server, m_host));
     if (QObject *o = m_controls.value(QStringLiteral("codeField")))
         o->setProperty("text", QString());
     setUi(QStringLiteral("pairedNote"), QStringLiteral("Paired with %1 (%2)").arg(m_host, server));
@@ -719,6 +784,7 @@ void Backend::onMessage(const QJsonObject &m)
                           .arg(W).arg(H).arg(w).arg(h), vm::BAD);
         }
         setUi(QStringLiteral("serverName"), m.value(QStringLiteral("server")).toString());
+        m_analytics->setServer(m_host, m.value(QStringLiteral("server")).toString());
         if (m_video) {
             m_video->setColor(v.value(QStringLiteral("matrix")).toString(), v.value(QStringLiteral("range")).toString());
             m_video->setFrameSize(m_videoSize);
@@ -751,6 +817,8 @@ void Backend::onMessage(const QJsonObject &m)
     } else if (t == QLatin1String("reply")) {
         const bool ok = m.value(QStringLiteral("ok")).toBool();
         const bool stroke = inkReply(m.value(QStringLiteral("id")).toInt(), ok);    // a stroke's own feedback is the stroke: no toast for it
+        m_analytics->reply(m.value(QStringLiteral("id")).toInt(), ok,
+                           ok ? m.value(QStringLiteral("message")).toString() : m.value(QStringLiteral("error")).toString(m.value(QStringLiteral("msg")).toString()));
         if (!ok)
             toast(m.value(QStringLiteral("error")).toString(m.value(QStringLiteral("msg")).toString()), vm::BAD);
         else if (!stroke) {
@@ -761,6 +829,10 @@ void Backend::onMessage(const QJsonObject &m)
             else if (m.contains(QStringLiteral("snapshot")))
                 toast(QStringLiteral("Snapshot saved on the server"), vm::ACCENT);
         }
+    } else if (t == QLatin1String("pong")) {              // the answer to the link's ping: its round trip, for the Stats tab
+        const qint64 at = qint64(m.value(QStringLiteral("at")).toDouble(-1));
+        if (at > 0)
+            m_rttMs = std::max<qint64>(0, QDateTime::currentMSecsSinceEpoch() - at);
     } else if (t == QLatin1String("event") || t == QLatin1String("error")) {
         toast(m.value(QStringLiteral("error")).toString(m.value(QStringLiteral("type")).toString()), t == QLatin1String("error") ? vm::BAD : vm::MUTED);
     }
@@ -784,6 +856,7 @@ void Backend::applyState(const QJsonObject &st)
     }
     if (changedFeed)
         setVideoMode(QString());                         // a mode belongs to the picture it was entered on
+    const QJsonObject prevState = m_state;
     m_state = st;
     const QVariantMap c = vm::chrome(st);
     for (auto it = c.cbegin(); it != c.cend(); ++it)
@@ -792,6 +865,7 @@ void Backend::applyState(const QJsonObject &st)
     applyPtz(st);
     applyNotes(st);
     applyInk(st);
+    statsOnState(prevState, st);
     refreshCounts();
     const QString empty = vm::emptyNote(st);
     setUi(QStringLiteral("emptyNote"), empty);
@@ -955,6 +1029,9 @@ void Backend::applyPtz(const QJsonObject &st)
 {
     const ptz::Camera prev = m_ptz;
     m_ptz = ptz::parse(st, ptz::feedId());
+    if (prev.present && m_ptz.present && prev.state != m_ptz.state)
+        m_analytics->event(QStringLiteral("camera"), QStringLiteral("ptz"), QStringLiteral("%1: %2 \u2192 %3%4").arg(ptz::feedId(), prev.state, m_ptz.state,
+                           m_ptz.msg.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(m_ptz.msg)), ptz::feedId());
     setUi(QStringLiteral("ptzEnabled"), m_ptz.present && m_ptz.enabled);
     setUi(QStringLiteral("ptzState"), m_ptz.state);
     setUi(QStringLiteral("ptzBackSaved"), m_ptz.backSaved);
@@ -1520,6 +1597,14 @@ void Backend::onStats()
     rows << kv(QStringLiteral("This tablet"), platform::deviceName(), vm::MUTED);
     m_linkRows->setRows(rows);
     refreshCounts();
+    QString tierReason;
+    const QString obsT = obsTier(&tierReason);
+    m_analytics->tick(obsT, tierReason);
+    if (++m_statTicks % 5 == 0 && m_linkState == QLatin1String("online"))
+        statsLinkSample();
+    m_statsView->setShownFeed(viewFeed());
+    if (m_statsView->isOpen() && !m_inBackground)
+        m_statsView->refresh();
     if (m_autoGlance && !m_glance && m_linkState == QLatin1String("online") && !m_labelsRec.isEmpty()
         && QDateTime::currentMSecsSinceEpoch() - m_lastInputMs > 20000)
         setGlance(true);                                 // 20 s without a touch: big digits for reading across the room
@@ -1531,6 +1616,8 @@ void Backend::onStats()
 
 void Backend::onAppState(Qt::ApplicationState s)
 {
+    if (s != Qt::ApplicationActive)
+        m_analytics->flush();                            // the OS may stop the app next: what the Stats tab has goes to the file now
     if (s == Qt::ApplicationSuspended || s == Qt::ApplicationHidden) {
         if (!m_wantConnected)
             return;
@@ -1583,6 +1670,7 @@ void Backend::onLabels(const QJsonObject &m)
     m_overlay->setDisplay(m_display);
     m_labelsRec = m;
     m_labelsAt = QDateTime::currentDateTime();
+    m_analytics->observe(stats::observe(m, m_display, m_labelsAt.toMSecsSinceEpoch(), stats::monoMs()));
     if (m_display.present) {
         m_prevShown.clear();
         m_names.clear();
@@ -1737,6 +1825,107 @@ void Backend::applyDisplay()
     }
 }
 
+// The tier the Stats tab keeps: tierNow() plus the camera being away, and "off" / "wait" for the times that are not observation
+// time (not connected by choice, connected but no estimate yet). Priority: lost, camera away, paused, stale, fresh.
+QString Backend::obsTier(QString *reason) const
+{
+    auto why = [reason](const QString &s) { if (reason) *reason = s; };
+    if (!m_replaying) {
+        if (!m_wantConnected) { why(QStringLiteral("not connected")); return QStringLiteral("off"); }
+        if (m_linkState != QLatin1String("online")) { why(m_ui->value(QStringLiteral("linkText")).toString()); return QStringLiteral("lost"); }
+    }
+    if (!m_labelsAt.isValid()) { why(QStringLiteral("waiting for the first estimate")); return QStringLiteral("wait"); }
+    const QJsonObject power = m_state.value(QStringLiteral("power")).toObject();
+    const QString ps = power.value(QStringLiteral("state")).toString(), pr = power.value(QStringLiteral("reason")).toString();
+    const bool away = (viewFeed() == ptz::feedId() && m_ptz.present && !m_ptz.state.isEmpty() && m_ptz.state != QLatin1String("idle"))
+                      || (ps == QLatin1String("paused") && pr.contains(QLatin1String("camera"), Qt::CaseInsensitive));
+    if (away) {
+        why(QStringLiteral("camera %1").arg(m_ptz.state.isEmpty() || m_ptz.state == QLatin1String("idle") ? pr : m_ptz.state));
+        return QStringLiteral("ptz");
+    }
+    const QString tier = tierNow();
+    if (tier == QLatin1String("paused"))
+        why(pr.isEmpty() ? (ps == QLatin1String("off") ? QStringLiteral("models off") : QStringLiteral("paused by the operator")) : pr);
+    else if (tier == QLatin1String("stale"))
+        why(QStringLiteral("no new estimate for %1 s").arg(m_labelsAt.secsTo(QDateTime::currentDateTime())));
+    else
+        why(QString());
+    return tier;
+}
+
+// What state says that the Stats tab logs as events: which model, counter and device run, the counter switch, power (with its
+// reason), the feed shown, and the operators' notes (those of other devices as events of their own, all as the notes-vs-model list).
+void Backend::statsOnState(const QJsonObject &prev, const QJsonObject &st)
+{
+    (void)prev;
+    auto seen = [this](const QString &key, const QString &now, const QString &label, const QString &cat, const QString &type) {
+        const bool known = m_statsSeen.contains(key);
+        const QString before = m_statsSeen.value(key);
+        if (known && before == now)
+            return;
+        m_statsSeen.insert(key, now);
+        if (!known && now.isEmpty())
+            return;
+        m_analytics->event(cat, type, known ? QStringLiteral("%1: %2 \u2192 %3").arg(label, before.isEmpty() ? QStringLiteral("none") : before,
+                                                                                   now.isEmpty() ? QStringLiteral("none") : now)
+                                            : QStringLiteral("%1: %2").arg(label, now));
+    };
+    const QJsonObject models = st.value(QStringLiteral("models")).toObject();
+    for (const char *kind : {"mask", "counter", "device"})
+        seen(QString::fromLatin1(kind), models.value(QLatin1String(kind)).toObject().value(QStringLiteral("selected")).toString(),
+             QString::fromLatin1(kind) + QStringLiteral(" model"), QStringLiteral("counts"), QStringLiteral("model"));
+    const QJsonValue counterOn = st.value(QStringLiteral("toggles")).toObject().value(QStringLiteral("counter"));
+    if (counterOn.isBool())
+        seen(QStringLiteral("counter_on"), counterOn.toBool() ? QStringLiteral("on") : QStringLiteral("off"), QStringLiteral("counter"),
+             QStringLiteral("counts"), QStringLiteral("model"));
+    const QJsonObject power = st.value(QStringLiteral("power")).toObject();
+    if (power.value(QStringLiteral("state")).isString()) {
+        const QString ps = power.value(QStringLiteral("state")).toString(), pr = power.value(QStringLiteral("reason")).toString();
+        seen(QStringLiteral("power"), pr.isEmpty() ? ps : QStringLiteral("%1 (%2)").arg(ps, pr), QStringLiteral("power"),
+             QStringLiteral("counts"), QStringLiteral("power"));
+    }
+    const QString feed = viewFeed();
+    if (!feed.isEmpty())
+        seen(QStringLiteral("feed"), feed, QStringLiteral("picture"), QStringLiteral("camera"), QStringLiteral("feed"));
+    if (m_notes.present && m_notes.on) {
+        const QString me = platform::deviceName();
+        for (const notes::Entry &e : std::as_const(m_notes.recent))
+            m_analytics->note(e.ts, e.island, e.title, e.by, e.hasValue, e.value, e.hasModel, e.model, e.by == me);
+    }
+}
+
+// One link sample: the decoder's and the link's counters over the last 5 s. Frames dropped = access units the decoder skipped
+// or failed on, plus frames decoded but replaced before they were drawn (the one-slot hand-off).
+void Backend::statsLinkSample()
+{
+    const qint64 mono = stats::monoMs();
+    const quint64 dec = m_dec->decoded, rx = m_link->rxBytes, video = m_link->rxVideo, lost = m_dec->skipped + m_dec->errors;
+    const double dt = m_sampleMono ? double(mono - m_sampleMono) / 1000.0 : 0;
+    if (dt > 0) {
+        const quint64 dDec = dec - m_sampleDec, dShown = m_frames - m_sampleShown;
+        const quint64 overwritten = dDec > dShown ? dDec - dShown : 0;
+        const double fps = double(dDec) / dt;
+        double lagMs = -1;
+        const FramePtr f = m_slot.latest();
+        const double seq = m_labelsRec.value(QStringLiteral("seq")).toDouble(-1);
+        if (f && f->seq && seq >= 0 && fps > 0.5)
+            lagMs = std::max(0.0, (double(f->seq) - seq) / fps * 1000.0);       // how far the overlay is behind the picture
+        const qint64 age = m_labelsAt.isValid() ? m_labelsAt.msecsTo(QDateTime::currentDateTime()) : -1;
+        m_analytics->link({{QStringLiteral("fps"), std::round(fps * 10) / 10}, {QStringLiteral("rx"), std::round(double(video - m_sampleVideo) / dt * 10) / 10},
+                           {QStringLiteral("drop"), qulonglong(lost - m_sampleLost + overwritten)},
+                           {QStringLiteral("kbps"), qlonglong(std::lround(double(rx - m_sampleRx) * 8 / 1000.0 / dt))},
+                           {QStringLiteral("rtt"), qlonglong(m_rttMs)}, {QStringLiteral("age"), qlonglong(age)},
+                           {QStringLiteral("lag"), qlonglong(std::lround(lagMs))}, {QStringLiteral("resets"), qulonglong(m_decResets.load())},
+                           {QStringLiteral("errs"), qulonglong(m_dec->errors.load())}});
+    }
+    m_sampleMono = mono;
+    m_sampleDec = dec;
+    m_sampleRx = rx;
+    m_sampleVideo = video;
+    m_sampleShown = m_frames;
+    m_sampleLost = lost;
+}
+
 void Backend::pickWorker(int i)
 {
     const auto workers = disp::workers(m_state.value(QStringLiteral("portal")).toObject());
@@ -1753,6 +1942,12 @@ void Backend::notifyBanners()
     for (const bool global : {true, false}) {
         const auto &display = global ? m_globalDisplay : m_display;
         const QString scope = global ? QStringLiteral("global") : m_displayFeed;
+        if (!scope.isEmpty()) {
+            QList<stats::BannerIn> showing;
+            for (const auto &b : display.banners)
+                showing.append({b.id, b.level, b.text});
+            m_analytics->banners(scope, showing);
+        }
         for (const auto &b : display.banners)
             if (b.notify && m_notified.first(scope.toStdString(), b.id.toStdString()))
                 platform::alert(title, b.text);
@@ -1884,6 +2079,7 @@ bool Backend::eventFilter(QObject *obj, QEvent *ev)
     if ((t == QEvent::KeyPress || t == QEvent::KeyRelease) && static_cast<QKeyEvent *>(ev)->key() == Qt::Key_Back) {
         // Android Back, taken here whatever has focus: Qt closes the window, so quits the app, on a Back that nobody accepts.
         m_lastInputMs = QDateTime::currentMSecsSinceEpoch();
+        m_analytics->touch();
         if (t == QEvent::KeyRelease && !static_cast<QKeyEvent *>(ev)->isAutoRepeat())
             back();
         ev->accept();
@@ -1893,6 +2089,7 @@ bool Backend::eventFilter(QObject *obj, QEvent *ev)
     // TabletPress itself reaches here where nothing converts it (a desktop with a stylus).
     if (t == QEvent::TouchBegin || t == QEvent::MouseButtonPress || t == QEvent::TabletPress || t == QEvent::KeyPress) {
         m_lastInputMs = QDateTime::currentMSecsSinceEpoch();
+        m_analytics->touch();
         if (m_glance) {                                  // the first touch only brings the controls back
             setGlance(false);
             return true;
@@ -1905,6 +2102,7 @@ void Backend::videoOn(bool on)
 {
     if (on) {                                  // a decoder from before the background may be dead (iOS): start clean at the keyframe
         VideoDecoder *dec = m_dec.get();
+        ++m_decResets;
         QMetaObject::invokeMethod(m_link, [dec] { dec->reset(); }, Qt::QueuedConnection);
     }
     if (m_linkState == QLatin1String("online"))

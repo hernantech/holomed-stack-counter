@@ -18,4 +18,10 @@ struct Total {
 
 Total total(const disp::Display &d);
 
+// Island rows are the display rows whose id is t1, t2, ...: `isIsland` tells one, `track` gives its number (-1 when it is not
+// one), `hasIslands` whether the display has any. The stats keep their per-island series by these ids.
+bool isIsland(const QString &rowId);
+int track(const QString &rowId);
+bool hasIslands(const disp::Display &d);
+
 } // namespace islands

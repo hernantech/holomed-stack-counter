@@ -27,5 +27,8 @@ QVariantMap videoDecodeLimits();
 // `onDoubleTap` on the main thread, unless the user set the double-tap action to Off. Call once, after the window exists.
 // No-op on Android and the desktop (an S Pen has no such gesture here).
 void attachPencilInteraction(QWindow *window, std::function<void()> onDoubleTap);
+// Open the system share sheet for a file the app wrote (the Stats tab's CSV): UIActivityViewController on iOS (a popover on the
+// iPad), an ACTION_SEND chooser through a FileProvider on Android. false: this platform has none (the desktop), nothing opened.
+bool shareFile(const QString &path, const QString &mime, const QString &title);
 
 } // namespace platform
