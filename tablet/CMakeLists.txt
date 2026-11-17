@@ -32,6 +32,7 @@ qt_add_executable(HoloTablet
     app/viewmodel.cpp app/viewmodel.h
     app/snapshot.cpp app/snapshot.h
     app/peninput.cpp app/peninput.h
+    app/ptz.cpp app/ptz.h
     app/platform.h
 )
 

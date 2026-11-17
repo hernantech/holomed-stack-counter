@@ -8,6 +8,7 @@
 #include "estimates.h"
 #include "display.h"
 #include "frames.h"
+#include "ptz.h"
 
 #include <QHash>
 #include <QDateTime>
@@ -90,6 +91,8 @@ public:
     // The Apple Pencil's double tap (iOS): zoom 1x -> 2x -> 4x -> 1x about where the Pencil last touched the video, else the
     // centre of the viewport. Not in Glance (it shows the whole tray).
     void pencilDoubleTap();
+    // The 20x PTZ camera (cmd op "ptz"): do = "circle" (extra: box, duration_s, seq), "back" or "stop". The feed is always ptz20x.
+    void sendPtz(const QString &what, const QVariantMap &extra = {});
 
     quint64 framesShown() const { return m_frames; }
     quint64 labelsSeen() const { return m_labels; }
@@ -135,6 +138,8 @@ private:
     void resetZoom();
     void applyState(const QJsonObject &st);
     void applyPortal(const QJsonObject &st);
+    void applyPtz(const QJsonObject &st);                   // the optional state.ptz record -> ui.ptz*
+    QString viewFeed() const;                               // the feed this tablet shows: ptz5x, ptz20x, realsense ...
     void setUi(const QString &k, const QVariant &v);
     void toast(const QString &text, const char *tint = nullptr);
     void on(const char *name, const char *signal, std::function<void()> fn);
@@ -182,6 +187,7 @@ private:
     qint64 m_lastInputMs = 0;
     QHash<QString, QPointer<QObject>> m_controls;
     QJsonObject m_state;
+    ptz::Camera m_ptz;                                      // state.ptz.ptz20x
     QSettings m_settings;
     QTimer *m_statsTimer;
 

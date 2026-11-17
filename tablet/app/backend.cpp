@@ -123,6 +123,11 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("glance"), false);
     m_ui->insert(QStringLiteral("notGlance"), true);
     m_ui->insert(QStringLiteral("zoomText"), QStringLiteral("1×"));
+    m_ui->insert(QStringLiteral("ptzEnabled"), false);                    // the 20x PTZ camera (state.ptz.ptz20x), absent on old servers
+    m_ui->insert(QStringLiteral("ptzState"), QString());
+    m_ui->insert(QStringLiteral("ptzBackSaved"), false);
+    m_ui->insert(QStringLiteral("ptzMsg"), QString());
+    m_ui->insert(QStringLiteral("ptzDurations"), QVariantList());
     for (const char *k : {"ovX", "ovY", "ovW", "ovH"})
         m_ui->insert(QLatin1String(k), 0.0);
 #ifdef Q_OS_DARWIN
@@ -640,7 +645,7 @@ void Backend::onMessage(const QJsonObject &m)
         }
     } else if (t == QLatin1String("reply")) {
         if (!m.value(QStringLiteral("ok")).toBool())
-            toast(m.value(QStringLiteral("error")).toString(), vm::BAD);
+            toast(m.value(QStringLiteral("error")).toString(m.value(QStringLiteral("msg")).toString()), vm::BAD);
         else if (m.value(QStringLiteral("message")).isString())
             toast(m.value(QStringLiteral("message")).toString(), vm::ACCENT);
         else if (m.value(QStringLiteral("pending")).toBool())
@@ -673,6 +678,7 @@ void Backend::applyState(const QJsonObject &st)
     for (auto it = c.cbegin(); it != c.cend(); ++it)
         setUi(it.key(), it.value());
     applyPortal(st);
+    applyPtz(st);
     refreshCounts();
     const QString empty = vm::emptyNote(st);
     setUi(QStringLiteral("emptyNote"), empty);
@@ -795,9 +801,7 @@ void Backend::applyPortal(const QJsonObject &st)
     }
     setUi(QStringLiteral("portalFeeds"), descriptions.join(QLatin1Char('\n')));
     const auto inference = policy.value(QStringLiteral("inference_feeds")).toArray();
-    QString selected = st.value(QStringLiteral("feed_id")).toString(st.value(QStringLiteral("source")).toObject().value(QStringLiteral("kind")).toString());
-    if (selected == QLatin1String("cam102")) selected = QStringLiteral("ptz5x");
-    if (selected == QLatin1String("cam129")) selected = QStringLiteral("ptz20x");
+    const QString selected = viewFeed();
     struct Choice { const char *name; const char *field; const char *value; };
     const Choice choices[] = {
         {"viewRealSense", "view", "realsense"}, {"viewPtz5x", "view", "ptz5x"}, {"viewPtz20x", "view", "ptz20x"},
@@ -821,6 +825,37 @@ void Backend::applyPortal(const QJsonObject &st)
             o->setProperty("enabled", present && !pending && configured.value(fid) && forwarded.value(fid));
         }
     }
+}
+
+QString Backend::viewFeed() const
+{
+    QString selected = m_state.value(QStringLiteral("feed_id")).toString(
+        m_state.value(QStringLiteral("source")).toObject().value(QStringLiteral("kind")).toString());
+    if (selected == QLatin1String("cam102")) selected = QStringLiteral("ptz5x");
+    if (selected == QLatin1String("cam129")) selected = QStringLiteral("ptz20x");
+    return selected;
+}
+
+// The optional state.ptz record. Old servers never send it: everything stays at the defaults then.
+void Backend::applyPtz(const QJsonObject &st)
+{
+    m_ptz = ptz::parse(st, ptz::feedId());
+    setUi(QStringLiteral("ptzEnabled"), m_ptz.present && m_ptz.enabled);
+    setUi(QStringLiteral("ptzState"), m_ptz.state);
+    setUi(QStringLiteral("ptzBackSaved"), m_ptz.backSaved);
+    setUi(QStringLiteral("ptzMsg"), m_ptz.msg);
+    QVariantList durations;
+    for (int d : m_ptz.durations)
+        durations.append(d);
+    setUi(QStringLiteral("ptzDurations"), durations);
+}
+
+void Backend::sendPtz(const QString &what, const QVariantMap &extra)
+{
+    QVariantMap args{{QStringLiteral("feed"), ptz::feedId()}, {QStringLiteral("do"), what}};
+    for (auto it = extra.cbegin(); it != extra.cend(); ++it)
+        args.insert(it.key(), it.value());
+    command(QStringLiteral("ptz"), args);
 }
 
 // ---------------------------------------------------------------------- video
