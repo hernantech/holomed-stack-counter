@@ -66,6 +66,35 @@ This uses host networking with the API bound only to `127.0.0.1:8781`, read-only
 root and model mounts, dropped capabilities, and no-new-privileges. It does not
 start or modify the cloud worker.
 
+### A second instance beside the first (2026-11-17)
+
+The H100 runs two instances of the same model, so that both stay on the worker's menu:
+
+| | First | Second |
+|---|---|---|
+| Menu id | `engine_trayvision_tv_h229a` | `engine_trayvision1117_tv_h229a` |
+| Engine name, version | `trayvision`, `tv_20261109` | `trayvision1117`, `tv_20261117` |
+| Port, container | 8781, `tvbox-engine-amd64` | 8782, `tvbox-engine-amd64-1117` |
+| Tray window | `tray_polygon.json` (5x camera, 2026-11-09) | `tray_polygon_full_frame.json` (Sean's `full_frame_polygon.json`: no tray filter) |
+| State folder | `/data/holomed/tvbox-amd64/state` | `/data/holomed/tvbox-amd64/state-1117` |
+
+`compose.amd64.yaml` takes all of this from the environment (the comment at its top has the full line); the defaults
+are the first instance. The worker needs `trayvision1117=http://127.0.0.1:8782` in `HOLOMED_ENGINES`, and code that
+gives every `trayvision*` engine the "Tray total" wording (`offload/display.py`).
+
+`Dockerfile.amd64.refresh` puts the adapter and the vendored tree of a commit on top of an existing engine image
+(`--build-arg TVBOX_BASE=holomed-tvbox-amd64:<commit>`), reusing its environments and compiled kernel. At build time
+it checks the vendored checksums and that a thin mask fragment still gives a valid outline.
+
+**Outlines.** `server.py` `polygons()` only sends outlines the engine contract accepts: 3 to 4096 points each, at most
+256 per instance. A thin fragment that `cv2.approxPolyDP` would reduce to a line keeps its own contour. Before
+2026-11-17 such a fragment was sent as a 2-point polygon and the worker rejected the whole answer
+(`tests/test_trayvision_polygons.py`).
+
+**Parity, 2026-11-17.** With Sean's own tray window, eight frames his app had just counted on the Jetson (app 0.5.1)
+gave the same totals, the same count for each of 84 instrument groups and the same names through `replay.py` on the
+H100. On 2026-11-12 an older set gave 7 of 12 frames; the difference between the two dates was not investigated.
+
 ### Acceptance on the H100 (measured 2026-11-12, image `holomed-tvbox-amd64:8e312f43e0a7`)
 
 Container hardened as above (read-only root, `cap_drop: [ALL]`, no-new-privileges, user 1000).
