@@ -404,6 +404,7 @@ class CloudPortal:
         the first frame after the camera settled plus 1.5 s of autofocus on, and the engines start clean (reset_feed)."""
         view=self.feeds.get(canonical(feed))
         if view is None:return
+        if self.notes is not None:self.notes.clear_ink(feed,'camera move')   # ink is pinned to the picture, not the scene
         if on:
             with view.lock:view.ptz_hold=True
             self.clear_results(feed)
