@@ -51,8 +51,9 @@ KZ = 1.                         # zoom correction, 1/s
 LAG_FREE, LAG_RANGE = .1, .2    # the plan waits for the camera when the measured zoom is behind it by more than this (ln)
 GP_NOM, GT_NOM, GZ_NOM = .25, .25, 1.   # image shift (start-frame widths) per second per unit velocity; ln zoom per second
 ADAPT_RANGE = (.5, 4.)             # never more than twice the nominal loop gain
-ADAPT_WINDOW_S, COMMAND_LAG_S = 2.5, 1.     # a command shows in the video about a second later: queue + 0.4 s motor call + camera latency
+ADAPT_WINDOW_S = 2.5
 PRED_DELAY_S = 1.               # pan/tilt already commanded within this time are still on their way: the loop aims past them
+LINK_SHARE = .5                 # plus this share of the measured command round trip (the way there; the reply is not part of the delay)
 LOST_S = 1.
 MIN_INLIERS = 10
 BACK_SETTLE_S = 5.
@@ -241,6 +242,7 @@ class Session:
         self.phase, self.phase_t0 = None, 0.  # split mode: 'centre' or 'zoom'
         self.zoom_t = 0.                      # when a zoom command last went out (the autofocus then needs a while)
         self.blind = False                    # tracking is lost and the blur explains it: waiting for the autofocus
+        self.delay = PRED_DELAY_S             # measured command-to-effect delay (see PtzServo._delay)
         self.zoom_factor = 1.                 # shrinks after each blind spell: the zoom speed ceiling is zoom_max times this
         self.anchor = None                    # (frame, cx, cy, w, fov) the last sharp frame we tracked to, for re-acquiring after a blur
 
@@ -265,6 +267,7 @@ class _Lane:
         self.waiting = None                  # (session, args): the newest command that has not gone out
         self.closed = False
         self.sent = self.replaced = 0        # commands issued / waiting commands replaced by a newer one
+        self.replies = collections.deque(maxlen=40)      # seconds from issue to reply, the latest ones
         self.thread = threading.Thread(target=self._run, daemon=True, name='ptz-send-' + feed)
 
     def post(self, session, args):
@@ -310,8 +313,14 @@ class _Lane:
                 except ValueError as exc:
                     error = exc
                 took = time.monotonic() - started
-                if took > .5 and error is None:
-                    log('velocity reply took %.2f s (%d sent, %d replaced by a newer one)' % (took, self.sent, self.replaced))
+                if error is not None and 'timed out' in str(error):
+                    log('velocity reply did not come within %.1f s (%d sent)' % (took, self.sent))
+                if error is None:
+                    self.replies.append(took)
+                    if self.sent % 20 == 0:
+                        ordered = sorted(self.replies)
+                        log('velocity replies: %d sent, %d replaced by a newer one; reply time median %.3f s, max %.3f s over the last %d' % (
+                            self.sent, self.replaced, ordered[len(ordered) // 2], ordered[-1], len(ordered)))
             if error is not None:
                 servo.velocity_failed(feed, session, error)
 
@@ -691,6 +700,7 @@ class PtzServo:
             return self._fail(feed, s, self.broken)
         dt = max(1e-3, now - s.last_tick)
         s.last_tick = now
+        s.delay = self._delay(feed)
         limits = self._limits(feed)
         limits = limits._replace(zoom_max=max(limits.zoom_min, limits.zoom_max * s.zoom_factor))
         cur = state.ring.latest()
@@ -732,7 +742,7 @@ class PtzServo:
         aspect = s.ref.gray.shape[0] / s.ref.gray.shape[1]
         ex, ey = s.cx - .5, (s.cy - .5) * aspect                 # box centre from the frame centre, in frame widths
         err = math.hypot(ex, ey)
-        px, py = self._predict(s, now, ex, ey)                   # the same after the pan/tilt already on its way has taken effect
+        px, py = self._predict(s, now, ex, ey, s.delay)                   # the same after the pan/tilt already on its way has taken effect
         perr = math.hypot(px, py)
         if s.err0 is None:
             s.err0 = err
@@ -792,11 +802,16 @@ class PtzServo:
             s.phase or '-', cur.sharp / max(1e-6, state.ring.peak_sharp(now))))
         self._command(feed, s, now, v_pan, v_tilt, v_zoom, limits)
 
+    def _delay(self, feed):
+        """Seconds from a velocity command to its effect in the video: the camera side (queue, 0.4 s call, latency) plus the link."""
+        replies = sorted(self.lanes[feed].replies)
+        return PRED_DELAY_S + (LINK_SHARE * replies[len(replies) // 2] if replies else 0.)
+
     @staticmethod
-    def _predict(s, now, ex, ey):
+    def _predict(s, now, ex, ey, delay=PRED_DELAY_S):
         """The box-centre error once the pan and tilt commanded in the last PRED_DELAY_S have taken effect (they are not in the video yet).
         Pan right moves the picture left; tilt up moves it down."""
-        recent = [c for c in s.commands if now - c[0] < PRED_DELAY_S]
+        recent = [c for c in s.commands if now - c[0] < delay]
         shift_x = sum(c[1] for c in recent) * TICK_S * GP_NOM * s.adapt['pan'] / s.fov
         shift_y = sum(c[2] for c in recent) * TICK_S * GT_NOM * s.adapt['tilt'] / s.fov
         return ex - shift_x, ey + shift_y
@@ -863,11 +878,11 @@ class PtzServo:
         """Re-estimate each axis gain: what the video shows over the window against what was commanded a little earlier."""
         while s.obs and now - s.obs[0][0] > ADAPT_WINDOW_S:
             s.obs.popleft()
-        while s.commands and now - s.commands[0][0] > ADAPT_WINDOW_S + COMMAND_LAG_S + 1:
+        while s.commands and now - s.commands[0][0] > ADAPT_WINDOW_S + s.delay + 1:
             s.commands.popleft()
         if len(s.obs) < 3:
             return
-        lo, hi = s.obs[0][0] - COMMAND_LAG_S, s.obs[-1][0] - COMMAND_LAG_S
+        lo, hi = s.obs[0][0] - s.delay, s.obs[-1][0] - s.delay
         sent = [c for c in s.commands if lo <= c[0] <= hi]
         for index, (name, nominal, floor) in enumerate((('pan', GP_NOM, .1), ('tilt', GT_NOM, .1), ('zoom', GZ_NOM, .06))):
             commanded = sum(c[index + 1] for c in sent) * TICK_S * nominal
