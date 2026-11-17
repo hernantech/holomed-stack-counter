@@ -103,6 +103,11 @@ class MultiViewerLink:
         notes = notes(fid) if notes else None
         if notes is not None:
             state['notes'] = notes            # only this (the H100 portal's) link: a tablet without it offers no Note control
+        state.pop('ink', None)
+        ink = getattr(self.controller, 'ink_state', None)
+        ink = ink(fid) if ink else None
+        if ink is not None:
+            state['ink'] = ink                # shared freehand ink of the viewed feed (docs/display.md (f)); H100 link only
         state.pop('display', None)
         source = getattr(self.controller, 'global_display', None)
         display = source() if source else None
@@ -213,6 +218,18 @@ class MultiViewerLink:
                 if self._selected(c) == feed_id:
                     c.send_json(msg)
 
+    def publish_ink(self, feed_id):
+        """The feed's ink changed: send its state (which carries `ink`) to every viewer of the feed at once."""
+        with self.route_lock:
+            clients = [c for c in self._authed() if self._selected(c) == feed_id]
+        if not clients:
+            return
+        state = self._state(SimpleNamespace(feed_id=feed_id))
+        with self.route_lock:
+            for c in clients:
+                if self._selected(c) == feed_id:
+                    c.send_json(dict(t='state', **state))
+
     def reset_feed(self, feed_id):
         with self.route_lock:
             self.generations[feed_id] += 1
@@ -297,12 +314,12 @@ class MultiViewerLink:
                 self._sync_reduced({self._selected(c)})
             elif op == 'state':
                 reply['state'] = self._state(c)
-            elif op == 'annotate':
-                annotate = getattr(self.controller, 'annotate', None)
-                if annotate is None:
-                    raise ValueError('notes are not available')
+            elif op in ('annotate', 'ink'):       # operator notes and shared ink: answered by the controller, never forwarded
+                handler = getattr(self.controller, op, None)
+                if handler is None:
+                    raise ValueError('notes are not available' if op == 'annotate' else 'ink is not available')
                 dev = getattr(c, 'device', None) or {}
-                reply.update(annotate(args, dict(id=dev.get('id'), name=dev.get('name'), kind=dev.get('device')), m.get('id')))
+                reply.update(handler(args, dict(id=dev.get('id'), name=dev.get('name'), kind=dev.get('device')), m.get('id')))
             else:
                 result = self.controller.command(self._selected(c), op, args)
                 if not isinstance(result, dict):

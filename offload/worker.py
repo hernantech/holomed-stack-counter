@@ -563,6 +563,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
         from .cloud_portal import canonical
         validate_viewer_host(getattr(args,'viewer_host','127.0.0.1'))
         notes=portal.notes=NoteBook(canonical=canonical,log=lambda line:print(line,flush=True))
+        notes.on_ink=portal.publish_ink
         portal.link=MultiViewerLink(portal.feeds,portal,host=getattr(args,'viewer_host','127.0.0.1'),port=viewers,
             folder=getattr(args,'viewer_folder',None),max_clients=getattr(args,'max_viewers',8),server_name='Holomed cloud portal').start()
     if deadline:
@@ -647,7 +648,9 @@ def run(args, engine=None, stop=None, engine_factory=None):
                             portal.publish_video(meta,au)
                             if error:runtime.set_error(meta['stream_id'],error)
                             else:
-                                for metadata, bgr in frames: runtime.submit(metadata,bgr)
+                                for metadata, bgr in frames:
+                                    runtime.submit(metadata,bgr)
+                                    if notes is not None:notes.remember(meta['stream_id'],metadata['seq'],bgr)   # stills of ink adds
             except (OSError, ValueError, ConnectionError) as exc:
                 # Exception text can contain credentials or source URLs. A class
                 # distinguishes timeouts, TLS failures and framing errors safely.

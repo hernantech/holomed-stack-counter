@@ -277,6 +277,32 @@ class CloudPortal:
         if self.link:self.link.publish_labels(fid,labels)
         return dict(message=message)
 
+    # ---- shared freehand ink (offload.notes, docs/display.md (f)): answered here, never forwarded
+    def ink_state(self,feed):
+        notes=self.notes
+        return notes.ink_state(canonical(feed)) if notes is not None else None
+
+    def publish_ink(self,feed):
+        if self.link:self.link.publish_ink(canonical(feed))
+
+    @_serialized
+    def ink(self,args,device=None,cmd_id=None):
+        notes=self.notes
+        if notes is None or not notes.enabled:raise ValueError('ink is not available')
+        args=P.validate_ink_args(args)
+        fid=canonical(args['feed'])
+        with self.lock:view=self.feeds.get(fid)
+        if view is None:raise ValueError(f"unknown feed {args['feed']!r}")
+        with view.lock:
+            ids={k:view.stream[k] for k in ('stream_id','session_id','config_epoch')}
+            if view.labels is not None:ids.update(notes.ids_of(view.labels))
+        kw=dict(seq=args['seq'],device=device,cmd_id=cmd_id,ids=ids)
+        if args['do']=='add':message=notes.ink_add(fid,args['strokes'],args['color'],**kw)
+        elif args['do']=='undo':message=notes.ink_undo(fid,**kw)
+        else:
+            notes.clear_ink(fid,'operator',**kw);message='Cleared'
+        return dict(message=message)
+
     @_serialized
     def on_message(self,message):
         kind=message['type']
