@@ -97,8 +97,9 @@ dev-workstation has no Qt 6.11 kits, only NDK r30 and no android-35 platform.
 **On the tablet:**
 - Install Tailscale and sign in: the AGX and the H100 listen on their tailnet addresses only.
 - The app runs full screen (Android 15+ would otherwise draw it under the system bars).
-- **Back** goes one step back: an open drop-down, then Glance mode, then circle mode, then the zoom. With nothing left it
-  sends the app to the background like Home (still connected, counts in the notification). It never quits.
+- **Back** goes one step back: an open drop-down, then Glance mode, then a note's number pad, then the video mode (circle,
+  note or draw), then the zoom. With nothing left it sends the app to the background like Home (still connected, counts in
+  the notification). It never quits.
 
 **Decoding on this tablet.** MediaTek's decoder hands an AImageReader surface a vendor buffer format (`0x7f000001`) that
 Android cannot lock as YUV, so the app decodes into MediaCodec byte buffers instead (one copy, about 3 MB a frame at 1080p).
@@ -164,8 +165,9 @@ fresh" banner, which the camera moving puts up):
   shows in the accent colour while on. Never on the 5x feed or with an old server.
 - **Back:** while `back_saved` is true or the state is `zoomed`. Returns the camera to where it was.
 - **Stop:** while the state is `moving` or `returning`.
-- A word next to them: Zooming…, Settling…, Returning…, Zoomed in, or the server's `msg` (for example "Lost the region");
-  in circle mode with nothing else to say, "Draw around a region".
+- A word next to them: Zooming…, Settling…, Returning…, the server's `msg` (for example "Lost the region"); while zoomed
+  the `msg`, else "Back to full tray in N s" from `return_in_s`, else "Zoomed in"; in circle mode with nothing else to say,
+  "Draw around a region". The Back chip's label stays "Back" (the server now returns to preset 1, the full-tray view).
 - **Layers tab, Circle zoom time:** 4, 8 or 15 s, default 8, kept in the app's settings (`ptz/duration_s`). Limited to the
   server's `durations` when it sends them (the nearest offered time is used if the saved one is not).
 
@@ -193,7 +195,9 @@ frame, the 16:9 box on screen.
 | `back` | none |
 | `stop` | none |
 
-The optional `state.ptz.ptz20x` is `{enabled, state: idle|moving|settling|zoomed|returning|error, back_saved, durations, msg}`.
+The optional `state.ptz.ptz20x` is `{enabled, state: idle|moving|settling|zoomed|returning|error, back_saved, durations, msg}`,
+and on newer servers also `return_in_s` (whole seconds, while zoomed) and `home_preset`; both are parsed defensively (a value
+that is not a whole number in range is ignored).
 While the camera moves the server marks the feed paused, which the existing paused banner covers.
 
 **Without a server:** `--replay` of a `{"t":"state","feed_id":"ptz20x","ptz":{"ptz20x":{"enabled":true,"state":"idle"}}}`
@@ -216,6 +220,120 @@ tip with no lag and a palm resting on the glass draws nothing; a finger loop wor
 second finger cancels; a tablet pinch-zoomed in before entering circle mode still sends the box that is on screen; the dashed
 box lies on the circled region and fades when the camera starts; Stop, Back and the status word follow the camera; an error
 reply shows in the footer.
+
+## Island notes
+
+An operator taps an island (a counted group of instruments), types a number, usually their own count, and it shows beside the
+model's count for every viewer; the server logs every entry. A note never changes the model's number, the headline or the
+TOTAL. **Only the H100's viewer link has it** (`docs/display.md` (e), notes-server branch); with no `state.notes` the Note chip
+is not offered and the tablet only shows the row note. Code: `app/notes.{h,cpp}` (the state record, the list, the command's
+args), `Backend` (mode, pad), `Overlay::rowAt` (the hit-test), `qml/NumPad.qml`.
+
+**Video modes.** Circle, Note and Draw are modes of the video, one at a time: `ui.videoMode` is `""`, `circle`, `note` or
+`draw`; entering one leaves the other. While one is on the picture's pinch, pan, wheel zoom and tap are off (the zoom chips
+stay); leaving it brings them back. Glance, another feed, a lost link, the feature going away (the server drops `state.notes`
+or `state.ink`, the PTZ is turned off) or Android Back leave the mode. A mode that cannot be on now is refused.
+
+**What the display carries** (parsed model-agnostically in `display.cpp`, no model name): a shape's optional `row` (the row it
+stands for) and `note` (1 to 12 characters). A shape's note is drawn as an accent pill with a pencil, "✎ 7", right of its label
+pill (the label keeps room for it at the view edge). The row's own `note` ("Noted 7 (model 8) · …") is shown by the panel row as
+before; `model_note` is ignored. A bad `row` or `note` is ignored, not fatal (the outline is still drawn). The tablet applies
+every `labels` record, whatever its `seq`: after a note the server republishes the labels with the same `seq` and `uid`, and the
+pill appears from that record.
+
+**Note chip** (56 px, in the chip row, not in Glance): shown when `state.notes.on` is true, the link is up and the display has
+row-linked shapes (it rides over a display that blinks out for under 1.5 s).
+
+**In Note mode** a tap (a finger, or the Pencil; palm rejection above still applies, and unlike the other modes a finger may tap
+after the Pencil has been used) finds the island under it:
+- `Overlay::rowAt`: the smallest row-linked polygon or box that contains the point; else the nearest row-linked shape or pill
+  within 24 px on the glass (so the margin is the same at any zoom); else none, and the footer says "Tap inside an island".
+  A press that moves 24 px or more is not a tap.
+- A hit opens the **number pad** on the side of the video away from the island: keys 0 to 9, Clear, Cancel and a wide Send (all
+  88 px), a large readout, the title "<row title> · model <row value>" ("model –" for an unread island). An island that already
+  has a note opens with it (the first digit replaces it) and a **Remove note** button. Digits stop at 999 (or the server's
+  `max`); no leading zero. Tapping another island moves the pad there; Cancel, Android Back, or the island going away close it.
+- **Send** sends `annotate`; **Remove note** sends it with `value: null`. There is no optimistic pill: the pill, the row note
+  and the Notes list change when the server's record does. The reply ("Noted 7", "Cleared", or the error) is toasted.
+
+**Notes list** (Count tab, under the rows and the action buttons): up to the 10 newest entries of `state.notes.recent`: time
+(this tablet's clock), island title, the value large (or "cleared"), then "model 8 · who entered it". Hidden when there are none.
+
+**Wire** (`cmd` op `annotate`):
+
+| args | |
+|---|---|
+| `feed` | the `feed_id` of the labels the operator tapped on |
+| `island` | the row id, e.g. `t2` |
+| `value` | an integer 0 to 999, or `null` to clear (always present) |
+| `seq` | the `seq` of the labels on screen (left out when unknown) |
+
+`state.notes` is `{on, max, recent: [{ts, island, title, value|null, model|null, by}]}`.
+
+**Without a server:** `--replay` of a `state` with `notes` (and `ink`) plus the `tv_noted.labels.json` fixture of the server branch
+(`tests/fixtures/display/`) shows the chips, the pills and the list; a Send prints `replay: would send {...}`.
+
+**Checked 2026-11-17** on the Linux desktop build (Qt 6.11 gcc_64 under Xvfb, real pointer events), both on replays and against a
+local H100-style worker (`tools/link_soak.sh` with `ENGINE=reference VIEWERS=<port>` of the notes-server branch, the stub decoder
+so no picture): Note chip and mode, a miss, the pad on either side, typing, Send (the pill, the row note and the list followed
+the server's republished labels; the worker's `notes.jsonl` had the `set` with the model's value and `seen_seq`), a pre-filled
+pad, Remove note (`clear`, `prev` 7), exclusive modes, Glance and a feed change leaving the mode, no chips without
+`state.notes` / `state.ink`, a same-`seq` labels record showing its note.
+
+**Check on a device:** the pencil glyph in the pill renders (the font has U+270E); a Pencil tap and a finger tap both find the
+island; the pad's 88 px keys are comfortable with gloves and the pad sits on the far side; tapping between islands finds the
+nearer within a thumb's width; Send, then the pill appears on the other tablets too; Back closes the pad, then the mode.
+
+## Drawing
+
+Draw on the video with the Pencil (or a finger) and the strokes show on every viewer of the feed, in the same place on the
+picture whatever each tablet's zoom. **Only the H100's viewer link has it** (`docs/display.md` (f)); without `state.ink` the
+Draw chip is not offered and nothing is drawn. Code: `app/ink.{h,cpp}`, `Backend` (queue), `app/overlay_ink.cpp` (the layer).
+
+**Showing it, in every mode (Glance too):** all of `state.ink.strokes` (for the feed shown) as polylines in the accent
+colour (or the stroke's own `color`), 3 px on the glass, in source coordinates inside the zoomed item, so they zoom and pan with
+the picture like the labels. Under the pills, over the outlines. The server's list replaces the tablet's every time (an empty
+list clears it); ink for another feed than the one shown is not drawn.
+
+**Draw chip** (56 px, in the chip row, not in Glance): shown when `state.ink.on` is true, the link is up and the ink is for the
+feed shown. In draw mode **Undo** and **Clear** chips appear and a small pill says "N marks · by <name>" ("by 3 tablets" for
+several), or "Draw on the picture" with none.
+
+**In draw mode** the video's gestures are off and one pointer draws, through the same stroke layer as circle mode
+(`CircleCapture`): once a Pencil has been used in the session only the Pencil draws (a finger draws nothing; with no Pencil a
+finger draws), a second finger cancels the stroke, a desktop mouse draws.
+- The stroke shows live. On pen-up it is mapped to the source frame (through the tablet's own zoom and pan: the same mapping as
+  circle mode), the part on the picture kept (what lies on the bars beside it is dropped, each piece a stroke of its own), thinned
+  to at most 512 points at about a pixel, and **sent as `ink add` with that stroke**. A stroke of fewer than two distinct points
+  is nothing.
+- **One command in flight; the rest queued**, in the order made: adds, Undo and Clear keep their order. A stroke stays drawn from
+  pen-up, and is replaced by the server's own copy when its state arrives (a push at once) or after 2 s. A refused add (an
+  error reply, for example "too much ink on this feed (64 strokes): undo or clear first") is dropped and toasted; a command nobody
+  answers for 8 s is dropped too; a lost link drops the queue. A successful add is not toasted: the stroke is the feedback.
+- **Undo** removes this tablet's last add (the server's rule; "nothing to undo" is toasted). **Clear** removes all ink of the feed,
+  whoever drew it, and asks first with the action sheet's confirm ("Remove all N marks on this view, including those drawn on
+  other tablets?", Clear / Cancel, 88 px) shown over the video where the Pencil is, not down the Count tab.
+
+**Wire** (`cmd` op `ink`; args always carry `feed`, the feed the strokes were drawn on):
+
+| do | other args |
+|---|---|
+| `add` | `strokes` (1 to 8, each 2 to 512 `[x, y]` in 0..1 of the source frame, 4 decimals), `color` `"accent"`, `seq` (the server frame on screen when the stroke began; left out when unknown) |
+| `undo` | none |
+| `clear` | none |
+
+`state.ink` is `{on, feed, rev, max, strokes: [{id, by, ts, color, points}]}`. The server clears a feed's ink on a camera move, a
+reconfigure or a lost link (the tablet just receives the empty list).
+
+**Checked 2026-11-17** (same setup as Island notes): strokes drawn live and sent as one `add` each on pen-up (the command printed
+by `--replay`, and on the live worker a second viewer saw the strokes with `by` the tablet's name and the worker wrote `ink_add`
+with its still), four strokes in a row queued and all arrived, zoomed in 1.5x the stroke landed where the pointer was (it
+matched a hand computation), Undo and Clear (with the confirm; Cancel sends nothing), the ink staying in every mode and in
+Glance, Draw replacing Circle, the chip row wrapping on two lines in the worst case (ptz20x, zoomed, draw mode).
+
+**Check on a device:** the live line has no lag under the Pencil tip and a resting palm draws nothing; a finger draws before the
+Pencil is used and not after; the committed stroke does not jump when it passes from "mine" to the server's copy; strokes
+drawn on one tablet appear on the other at the same place on the picture; Clear's sheet is reachable with the Pencil.
 
 ## USB
 
