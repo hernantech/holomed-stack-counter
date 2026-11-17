@@ -221,6 +221,94 @@ second finger cancels; a tablet pinch-zoomed in before entering circle mode stil
 box lies on the circled region and fades when the camera starts; Stop, Back and the status word follow the camera; an error
 reply shows in the footer.
 
+## Stats tab
+
+The fifth tab of the side panel (Count, Layers, Connect, System, **Stats**): what this tablet has observed and done, collected on the
+tablet from messages it already receives (`labels` with `display`, `state`, command replies, the link, the video decoder). **No server
+change.** The collector (`app/analytics.*`) needs no UI; the page (`app/statsview.*`, `qml/StatsPage.qml`, `qml/StatsChart.qml`) only
+reads it. The panel is wider while the tab shows; the tab is hidden with the panel in Glance.
+
+It is built around the clinical-metrics review (`docs/reports/clinical_metrics_gpt6astra_2026-11-17.md`): everything is an **estimate**,
+a received observation, not a count record and not clinical truth. It never shows "safe to close", a retained-item probability,
+dwell times, utilisation rankings, time saved or an accuracy percentage.
+
+**What the page shows, in this order**
+1. **Latest estimates:** every island row of the feed shown (`display.rows`), the state in words (settled, settling, check, held,
+   unread), the TOTAL as "subtotal of readable estimates" ("≥S" when some island is unread, never 0), and the age of the
+   *measurement* (a TrayVision heartbeat repeat, `engine.vote.heartbeat`, is not a new measurement), with when the record last repeated.
+2. **Estimate history:** discrete timelines, the tray (island rows) and the needle series apart; range 15 min / 1 h / 24 h and a
+   feed picker. The line is the TOTAL (else the headline); it is a step per distinct estimate, never interpolated, and it **stops** at
+   every gap: stale, paused, camera away (the 20x camera not idle, or paused with a camera reason), link lost, a feed switch, and an
+   island-id (`engine.islands_epoch`) change. Gaps are shaded and named. A bar under the tray line shows the islands to check or unread;
+   markers: count points (named flags), notes, observed changes, camera moves, model changes. Dots: filled settled, hollow settling,
+   square check.
+3. **Observed estimate changes:** "t2 8 → 7", only between completed votes (state ok, a whole number) of the same island in the
+   same epoch, never across a gap; each with the bounds in time ("between 11:03:03 and 11:03:18"), labelled "observed estimate change".
+4. **To check or unread:** the number now (check, unread) and for how long.
+5. **Count points** (see below), **operator notes beside the model's reading** (`state.notes.recent`: time, device, island, note, model
+   value, difference; counts of pairs, no accuracy), **observation availability** (time-weighted: observing / stale / paused / camera
+   away / link lost, with the denominator and what was excluded; "this tablet's observation session"), **needle observations** by
+   version (record alerts only if the record has them), **Diagnostics** (decoded and received fps, kbit/s, frames dropped, round trip
+   from the link's ping/pong, record age, overlay lag behind the picture in ms, decoder resets and errors, every 5 s), then the
+   **event list** (newest first, filters All / Counts / Camera / Notes / Link, 30 rows and "Show more" up to 500, a `ListView` on a C++ model).
+
+**Surgery sessions (client side, per tablet).** "Start session" (optional label: room or procedure, **no patient data**) opens one,
+"End session" closes it. The open session survives a restart: the tab offers Resume or End; a session with no activity on the tablet
+for 12 h is ended by itself with a visible note. A session records an id, start / end, the label, the server host and name and the
+device. Everything collected while one is open carries its id; the rest is still collected and shows as "no session". The selector
+chooses the last 24 h or a session (the current one, or an earlier one still in the last 24 h). One session can span several surgeries
+or one: it is the operator's call.
+**Count points** (Initial count, Cavity closure, Final count, Other count with a name) snapshot the current per-island estimates
+(values, states, measurement age), the TOTAL / headline, the needle observation and the observation tier, with the time. **Count
+confirmed** attaches an optional manual total and a discrepancy note (no patient data) to the newest point. The table shows each
+point's estimate beside the manual total and the change since the previous point (estimates compared only when neither is a
+subtotal). A tablet-side record, separate from the server's notes.
+
+**Collected** (`Analytics`, fed from `Backend`):
+- *Estimates:* per labels record: feed, model and version, island-id epoch, headline, TOTAL, every island row (id, title, value, state),
+  vote state, alerts if the record has them, wall clock and monotonic receipt time, the time of the last real measurement. A record
+  identical to the last is kept only every 10 s (and a heartbeat repeat or a note's republish, same `seq` and `uid`, is not a new
+  measurement); one that differs at once.
+- *Observation tier* (once a second, written on change): fresh, stale, paused (reason), ptz (camera away), lost (link detail), off (not
+  connected by choice), wait (no estimate yet); `off` and `wait` are not counted in the availability denominator.
+- *Events:* connect / reconnect / lost / disconnect / pairing (with the server host and name), model, counter and device changes, the
+  counter switch, power paused / resumed with its reason, the feed shown, PTZ transitions (with the server's message), banners
+  appearing, notes of other devices (de-duplicated by timestamp, island, device), and this tablet's own commands with their replies
+  (ptz, annotate, ink, action, power, record...), including a command that could not be sent.
+- *Link samples* every 5 s while connected; *session records* every minute; *observed changes* and *count points* as above.
+
+**Where, caps.** JSON Lines in the app's data folder, `stats/YYYY-MM-DD.jsonl` (iOS: the app container; Android: the app's files
+folder), one object per line, kind in `k` (`o` estimate, `t` tier, `e` event, `n` note, `c` change, `l` link, `p` count point, `s`
+session). Written in batches (at most one every 2 s, and when the app leaves the foreground) from a thread of its own, so a slow disk
+cannot stall the picture. **30 days or 50 MB**, whichever comes first: the oldest day file is deleted first, never today's. The last
+24 h are read back when the app starts (also on that thread). `--stats-dir DIR` keeps the files elsewhere (tests).
+
+**Export CSV** writes one long-format CSV (a `kind` column: session, estimate_headline / _total / _island, change, note, event, tier,
+link, countpoint / _headline / _total / _island; the columns include time, monotonic ms, session, feed, series, model, version, epoch,
+island, value, state, measured, before / after / before_time, model_value, manual_total) for the chosen session, or for the 15 min /
+1 h / 24 h range when the selector is on the last 24 h, then opens the platform share sheet (`platform::shareFile`: iOS
+`UIActivityViewController`, a popover on the iPad; Android an `ACTION_SEND` chooser through the manifest's FileProvider, `ShareHelper.java`).
+On the desktop it saves to `~/Documents/HoloTablet-stats/` and the footer shows the path. Free text starting with `=`, `+`, `-` or `@` gets a
+leading quote. **Clear** asks first, then deletes every stored file and the open session.
+
+**Checked 2026-11-17** on the Linux desktop build (Qt 6.11 gcc_64 under Xvfb, real pointer events): `--replay` of the fixtures; a
+saved 90 min data set (camera away, stale, paused, lost gaps, an island-id change, observed changes, notes, count points, a resumable
+session); and live against a scripted fake tablet-link worker (TLS, the real protocol: pairing, ping / pong, state, heartbeat and
+completed labels, a camera move with the camera-moving pause, a banner, a note from another device, a dropped link and the
+reconnect). Session start, count points, Count confirmed, the CSV, filters and Show more worked; the panel with five tabs at 1366x1024 and
+1280x800.
+
+**Not done / follow-ups:** sessions older than 24 h cannot be opened in the selector (their files are kept, only the last 24 h are
+loaded); the notes list holds the ten the server sends, so older notes are not in the pairs; no state at the count point is attached to
+a note; the timeline is not zoomable or tappable; manual-count participants, scope, inventory and add-ons, and a server-side case
+record, are the server's (review section 4).
+
+**Check on a device:** the share sheet opens with the CSV (iPad: as a popover in the middle of the window; Android: the chooser)
+and the file arrives intact; the charts are readable at arm's length (dots, gap words, the 12 px axis text, the check bar); scrolling
+the tab stays smooth with 24 h of data (open the tab after the app has run a long case) and the video does not hitch while it is open;
+the on-screen keyboard for the label, manual total and note fields does not hide the field in use; Resume after force-closing the
+app mid-session; the iPad and the smaller Android tablet both show the five tabs without the tab bar scrolling.
+
 ## Island notes
 
 An operator taps an island (a counted group of instruments), types a number, usually their own count, and it shows beside the
