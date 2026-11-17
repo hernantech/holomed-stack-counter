@@ -10,6 +10,7 @@ from . import protocol as P
 from . import viewer_rendition as VR
 
 ALIASES = {'cam102':'ptz5x','cam129':'ptz20x'}
+AUTOFOCUS_S = 1.5                                    # circle mode: results this long after the camera settled are not trusted
 
 
 def canonical(feed): return ALIASES.get(feed,feed)
@@ -34,6 +35,7 @@ class FeedView:
         self.pending_results=collections.OrderedDict();self.pending_bytes=0;self.last_result_seq=-1
         self.result_floor=None
         self.awaiting_keyframe=False
+        self.ptz_hold=False                              # circle mode (ptz_servo): counts paused while the camera is moved or zoomed in
         self.gop=collections.deque()
         self.gop_bytes=0
         self.ordinal=None
@@ -131,6 +133,11 @@ class FeedView:
         if not (self.reduced_demand or rendition or self.reduced_error):return None
         return dict(viewers=self.reduced_demand,error=self.reduced_error,video=rendition.status() if rendition else None)
 
+    def _power(self,settings):
+        power=copy.deepcopy(self.worker.get('power') or dict(state=settings['power']))
+        # Circle mode: the same paused state the tablet already shows (its banner and greyed counts), with the reason.
+        return dict(power,state='paused',reason='camera moving') if self.ptz_hold else power
+
     def state(self):
         portal=self.portal.portal_state()
         fid=canonical(self.stream['stream_id'])
@@ -143,7 +150,7 @@ class FeedView:
                         label=roster.get('label',fid),status=roster.get('status','forwarded' if self.forwarded else 'not forwarded'),error=error),
                 video=self.video_info(),runtime=dict(self.worker.get('runtime') or {},connected=self.portal.connected,
                     ready=bool(self.worker.get('ready')),error=error),models=copy.deepcopy(self.worker.get('models') or {}),
-                power=copy.deepcopy(self.worker.get('power') or dict(state=settings['power'])),
+                power=self._power(settings),
                 toggles=dict(copy.deepcopy(self.worker.get('toggles') or dict(counter=settings['counter'],masks=settings['masks'])),
                              **copy.deepcopy(roster.get('toggles') or {})),
                 desired=copy.deepcopy(settings),
@@ -184,6 +191,8 @@ class CloudPortal:
         self.link=None
         self.command_proxy=command_proxy
         self.on_reset=lambda feed:None
+        self.ptz=None                                    # offload.ptz_servo.PtzServo when the worker runs circle mode
+        self.ptz_reset=lambda feed:None                  # the worker's engine reset for a feed (runtime.reset_feed)
 
     def set_global_display(self, display):
         with self.lock:
@@ -213,6 +222,10 @@ class CloudPortal:
                 row['ready']=bool(view.worker.get('ready'))
                 row['counts']=[stack.get('shown') for stack in (view.labels or {}).get('stacks',[]) if not stack.get('skipped')]
                 row['runtime_error']=view.error or view.worker.get('error')
+                if view.ptz_hold and row.get('error')=='worker results stale':
+                    # No results are expected while the camera is moved: not an error for the tablet or the health check.
+                    state['error']=None if state.get('error')==row['id']+': worker results stale' else state.get('error')
+                    row['error']=None
         return state
 
     @_serialized
@@ -249,6 +262,7 @@ class CloudPortal:
 
     def command(self,feed_id,op,args):
         if not self.connected:raise ValueError('edge worker link disconnected')
+        if op=='ptz':return self.ptz_command(args)     # answered here: the tablet's circle/back/stop never goes upstream as is
         with self.lock:
             actual=next((fid for fid in self.streams if canonical(fid)==feed_id),feed_id)
         result=self.command_proxy(actual,op,args)
@@ -266,7 +280,7 @@ class CloudPortal:
         with view.lock:
             if kind=='state':view.worker=copy.deepcopy(value)
             else:
-                if view.awaiting_keyframe or (view.result_floor is not None and value['seq']<view.result_floor):return False
+                if view.ptz_hold or view.awaiting_keyframe or (view.result_floor is not None and value['seq']<view.result_floor):return False
                 provenance=view.provenance.get(value['seq'])
                 now=time.monotonic()
                 if provenance is None or provenance[0]!=value['capture_monotonic_us']:return False
@@ -297,7 +311,7 @@ class CloudPortal:
             if any(value[k]!=ack[k] for k in ('seq','capture_monotonic_us','uid')):return False
             view.pending_results.pop(ack['seq']);view.pending_bytes-=size
             if view.provenance.get(value['seq'])!=(value['capture_monotonic_us'],ingress):return False
-            if value['seq']<=view.last_result_seq or not ack['accepted'] or view.awaiting_keyframe or (view.result_floor is not None and value['seq']<view.result_floor):return False
+            if value['seq']<=view.last_result_seq or not ack['accepted'] or view.ptz_hold or view.awaiting_keyframe or (view.result_floor is not None and value['seq']<view.result_floor):return False
             window=stream.get('stale_after',10.)
             # queued precedes edge acceptance. Charging the entire local round trip
             # makes this conservative even with delayed ACKs and unrelated host clocks.
@@ -309,6 +323,49 @@ class CloudPortal:
                 if seq<=view.last_result_seq:view.pending_bytes-=view.pending_results.pop(seq)[3]
         if self.link:self.link.publish_labels(canonical(fid),value)
         return True
+
+    # ---- circle mode (offload.ptz_servo): the tablet's ptz commands, the state it shows, and the pause of counts
+    def ptz_command(self,args):
+        feed,args=P.validate_ptz_tablet_args(args)
+        if self.ptz is None:raise ValueError('circle mode is not available on this server')
+        return self.ptz.handle(feed,args)
+
+    def ptz_roster(self,feed):
+        """The Thor's PTZ status for a feed (its portal state row `ptz`), or None."""
+        with self.lock:
+            for row in self.full_state.get('feeds',[]):
+                if row.get('id')==feed:return copy.deepcopy(row.get('ptz'))
+        return None
+
+    def ptz_state(self):
+        """The top-level `ptz` object of the tablet's state: {feed: {enabled, state, back_saved, durations, msg, home_preset, return_in_s?}}; None when
+        no feed has PTZ (the tablet then sees no `ptz` key at all)."""
+        servo=self.ptz
+        if servo is None:return None
+        out={fid:entry for fid in P.PTZ_FEEDS for entry in [servo.public_state(fid)] if entry is not None}
+        return out or None
+
+    def ptz_held(self,feed):
+        view=self.feeds.get(canonical(feed))
+        return bool(view and view.ptz_hold)
+
+    def ptz_set_hold(self,feed,on):
+        """Pause (on) or resume counts for a feed. On: viewers get empty labels at once and results are dropped. Off: results from
+        the first frame after the camera settled plus 1.5 s of autofocus on, and the engines start clean (reset_feed)."""
+        view=self.feeds.get(canonical(feed))
+        if view is None:return
+        if on:
+            with view.lock:view.ptz_hold=True
+            self.clear_results(feed)
+            return
+        with view.lock:
+            latest=max(view.provenance,default=0)
+            fps=float(view.stream.get('fps') or 20)
+            view.result_floor=max(view.result_floor or 0,latest+int(AUTOFOCUS_S*fps)+1)
+            view.ptz_hold=False
+            inference=view.stream.get('inference_enabled',True)
+        self.clear_results(feed)
+        if inference:self.ptz_reset(feed)
 
     @_serialized
     def clear_results(self, feed):
