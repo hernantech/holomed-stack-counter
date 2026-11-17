@@ -397,6 +397,24 @@ class ActionHandler:
         threading.Thread(target=work, daemon=True, name='worker-action').start()
 
 
+class _Call:
+    """An edge command already queued on the link. wait() blocks for its reply, then forgets the command (also when it times out:
+    a command still unsent then never goes out late)."""
+    def __init__(self, outbox, command_id, waiter):
+        self.outbox, self.command_id, self.waiter = outbox, command_id, waiter
+
+    def wait(self, timeout):
+        try:
+            if not self.waiter['event'].wait(timeout):raise ValueError('edge command timed out')
+            reply=self.waiter['reply']
+            if not reply.get('ok'):raise ValueError(reply.get('error') or 'edge command rejected')
+            return reply.get('result') or {}
+        finally:
+            with self.outbox.cv:
+                self.outbox.pending.pop(self.command_id,None)
+                self.outbox.items.pop(('command',self.command_id),None)
+
+
 class _Outbox:
     def __init__(self):
         self.cv = threading.Condition()
@@ -436,7 +454,8 @@ class _Outbox:
             if feed in self.streams:self.result_versions[feed]=self.version
             self.items.pop(('result',feed),None)
 
-    def request(self, feed, op, args, timeout=3.):
+    def submit(self, feed, op, args):
+        """Put a command on the link at once and return a _Call; wait() on it for the reply. Raises ValueError when it cannot be queued."""
         command=P.validate_command(dict(type='command',id=str(uuid.uuid4()),feed_id=feed,op=op,args=args))
         waiter=dict(event=threading.Event(),reply=None)
         with self.cv:
@@ -445,15 +464,10 @@ class _Outbox:
             self.pending[command['id']]=waiter
             self.items[('command',command['id'])]=command
             self.cv.notify_all()
-        try:
-            if not waiter['event'].wait(timeout):raise ValueError('edge command timed out')
-            reply=waiter['reply']
-            if not reply.get('ok'):raise ValueError(reply.get('error') or 'edge command rejected')
-            return reply.get('result') or {}
-        finally:
-            with self.cv:
-                self.pending.pop(command['id'],None)
-                self.items.pop(('command',command['id']),None)
+        return _Call(self,command['id'],waiter)
+
+    def request(self, feed, op, args, timeout=3.):
+        return self.submit(feed, op, args).wait(timeout)
 
     def reply(self, message):
         if type(message.get('ok')) is not bool:raise ValueError('invalid command reply')
@@ -551,7 +565,7 @@ def run(args, engine=None, stop=None, engine_factory=None):
     runtime.on_action = portal.clear_results
     # Circle mode: the servo needs frames and the worker link's `ptz` command; the engines are reset after Back.
     from .ptz_servo import PtzServo
-    servo = PtzServo(portal, lambda feed, args: outbox.request(feed, 'ptz', args, timeout=1.5))
+    servo = PtzServo(portal, lambda feed, args: outbox.submit(feed, 'ptz', args))
     portal.ptz, portal.ptz_reset = servo, runtime.reset_feed
     servo.start()
     from .display import GlobalDisplay

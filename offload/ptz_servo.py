@@ -9,8 +9,11 @@ here; it is never forwarded). The camera has no position feedback, so the loop c
   fit: shift and scale) at 4 Hz.
 * The planned box width grows smoothly from its size to the full frame over duration_s (ease in and out, slowed when the
   camera falls behind). Pan and tilt remove the centre error with a time constant of 1.5 s; zoom follows the plan plus a
-  correction. Commands are `velocity` with ttl_ms 500, so the camera stops itself if this process dies; the three gains are
-  re-estimated from what the video shows, so a camera faster or slower than assumed still converges.
+  correction. Commands are `velocity` with a ttl_ms of about a second, so the camera stops itself if this process dies; the
+  three gains are re-estimated from what the video shows, so a camera faster or slower than assumed still converges.
+* Velocity commands never block the 4 Hz tick: each feed has a sender thread (_Lane) with at most one command in flight; while
+  its reply is on the way the newest command waits and replaces older waiting ones. A slow link or a slow camera therefore
+  makes the commands rarer, not the ticks. Stop and Back are reliable: they go out at once and the caller waits for the reply.
 * Losing the region for a second, a wrong-way camera, a refused command or a dead link stops the camera where it is (state
   error). Home is the camera's own home preset (the full-tray view): `back` goes there, and the Thor sends the camera there
   by itself hold_s seconds after a move ends (state zoomed counts down `return_in_s`). The camera has no position feedback,
@@ -49,12 +52,16 @@ MAX_PLAN_S = 22.                # the Thor ends a move session after 30 s
 CONVERGED_LN, CONVERGED_CENTRE, CONVERGED_S = .05, .03, .6
 SETTLE_MAX_S = 4.
 DIVERGE_AFTER_S = 2.5
+VELOCITY_REPLY_S = 2.           # a velocity whose reply has not come by then counts as a failure (the camera ttl ends it anyway)
+STOP_REPLY_S = 2.5              # Stop and Back are waited for
+TIMEOUTS_FATAL = 3              # consecutive velocity replies that never came (a refusal counts after 2)
 
 IDLE, MOVING, SETTLING, ZOOMED, RETURNING, ERROR = 'idle', 'moving', 'settling', 'zoomed', 'returning', 'error'
 
 
 def log(message):
-    print(time.strftime('%H:%M:%S') + ' ptz-servo ' + message, flush=True)
+    now = time.time()
+    print(time.strftime('%H:%M:%S', time.localtime(now)) + ('%.3f' % (now % 1))[1:] + ' ptz-servo ' + message, flush=True)
 
 
 def smoothstep(u):
@@ -195,7 +202,8 @@ class Session:
         self.commands = collections.deque()   # (time sent, pan, tilt, zoom) as sent, for the gain estimate
         self.obs = collections.deque()        # (time, pan, tilt, zoom) measured, in start-frame units
         self.stall_s = 0.
-        self.send_failures = 0
+        self.send_failures = self.send_timeouts = 0
+        self.applied = (0., 0., 0.)           # the velocity of the last command put on the link (what the camera runs, give or take delay)
 
 
 class _Feed:
@@ -209,13 +217,76 @@ class _Feed:
         self.decoder = None
 
 
+class _Lane:
+    """The velocity commands of one feed, off the tick loop: one sender thread, at most one command in flight, the newest waiting."""
+
+    def __init__(self, servo, feed):
+        self.servo, self.feed = servo, feed
+        self.cv = threading.Condition()
+        self.waiting = None                  # (session, args): the newest command that has not gone out
+        self.closed = False
+        self.sent = self.replaced = 0        # commands issued / waiting commands replaced by a newer one
+        self.thread = threading.Thread(target=self._run, daemon=True, name='ptz-send-' + feed)
+
+    def post(self, session, args):
+        with self.cv:
+            if self.waiting is not None:
+                self.replaced += 1
+            self.waiting = (session, args)
+            self.cv.notify()
+
+    def drop(self):
+        with self.cv:
+            self.waiting = None
+
+    def close(self):
+        with self.cv:
+            self.closed, self.waiting = True, None
+            self.cv.notify_all()
+
+    def _run(self):
+        servo, feed = self.servo, self.feed
+        while True:
+            with self.cv:
+                self.cv.wait_for(lambda: self.closed or self.waiting is not None)
+                if self.closed:
+                    return
+                (session, args), self.waiting = self.waiting, None
+            started = time.monotonic()
+            with servo.issue_lock:                           # Stop and Back take it too: none of them can overtake a velocity
+                if servo.feeds[feed].session is not session:
+                    continue                                 # the move ended or was replaced while this waited
+                try:
+                    call = servo.submit(feed, args)
+                except ValueError as exc:
+                    call, error = None, exc
+                else:
+                    session.applied = (args['pan'], args['tilt'], args['zoom'])
+                    self.sent += 1
+            if call is not None:
+                try:
+                    call.wait(VELOCITY_REPLY_S)
+                    session.send_failures = session.send_timeouts = 0
+                    error = None
+                except ValueError as exc:
+                    error = exc
+                took = time.monotonic() - started
+                if took > .5 and error is None:
+                    log('velocity reply took %.2f s (%d sent, %d replaced by a newer one)' % (took, self.sent, self.replaced))
+            if error is not None:
+                servo.velocity_failed(feed, session, error)
+
+
 class PtzServo:
-    def __init__(self, portal, send):
-        """portal: the CloudPortal. send(feed, args): a worker-link `ptz` command; returns its result or raises ValueError."""
-        self.portal, self.send = portal, send
+    def __init__(self, portal, submit):
+        """portal: the CloudPortal. submit(feed, args): puts a worker-link `ptz` command on the link at once and returns an
+        object whose wait(timeout) returns the result or raises ValueError (the worker's _Outbox.submit); it raises ValueError itself
+        when the command cannot be queued."""
+        self.portal, self.submit = portal, submit
         self.lock = threading.RLock()
-        self.send_lock = threading.Lock()
+        self.issue_lock = threading.Lock()                 # held only while a command is put on the link, never while waiting for a reply
         self.feeds = {fid: _Feed() for fid in P.PTZ_FEEDS}
+        self.lanes = {fid: _Lane(self, fid) for fid in P.PTZ_FEEDS}
         self.enabled = set()
         self.tracker = None
         self.broken = None
@@ -224,14 +295,20 @@ class PtzServo:
 
     def start(self):
         self.thread.start()
+        for lane in self.lanes.values():
+            lane.thread.start()
         return self
 
     def close(self):
         self.stop_ev.set()
         for feed, state in self.feeds.items():
+            self.lanes[feed].close()
             if state.session is not None:                    # a graceful exit stops the camera; a crash is left to the ttl
                 try:
-                    self.send(feed, dict(do='stop'))
+                    with self.issue_lock:
+                        state.session = None
+                        call = self.submit(feed, dict(do='stop'))
+                    call.wait(1.)
                 except Exception:
                     pass
         if self.thread.is_alive() and self.thread is not threading.current_thread():
@@ -373,7 +450,7 @@ class PtzServo:
         located = self._carry(tracker, state.ring, start, latest, box)
         if located is None:
             raise ValueError('could not find that region in the video; circle it again')
-        with self.send_lock:
+        with self.issue_lock:
             state.last_circle = now
             session = Session(located, latest, args['duration_s'])
             old = state.session
@@ -417,35 +494,47 @@ class PtzServo:
 
     def _stop(self, feed):
         state = self.feeds[feed]
-        with self.send_lock:
+        with self.issue_lock:
             session = state.session
             with self.lock:
                 state.session = None
+            self.lanes[feed].drop()
             try:
-                self.send(feed, dict(do='stop'))                 # the Thor starts its return timer: hold_s from now
+                call = self.submit(feed, dict(do='stop'))        # the Thor starts its return timer: hold_s from now
             except ValueError as exc:
                 raise ValueError('could not stop the camera: ' + str(exc)) from None
-            with self.lock:
-                away = bool(self._roster(feed).get('away')) or session is not None
-                state.state, state.msg, state.note = (ZOOMED if away else IDLE), '', ''
+        try:
+            call.wait(STOP_REPLY_S)
+        except ValueError as exc:
+            raise ValueError('could not stop the camera: ' + str(exc)) from None
+        with self.lock:
+            away = bool(self._roster(feed).get('away')) or session is not None
+            state.state, state.msg, state.note = (ZOOMED if away else IDLE), '', ''
         log('stop %s' % feed)
         self._sync_hold(feed)
         return dict(message='Stopped' if session else 'Camera stopped')
 
     def _back(self, feed):
         state = self.feeds[feed]
-        with self.send_lock:
+        with self.issue_lock:
             with self.lock:
                 state.session = None
+            self.lanes[feed].drop()
             try:
-                self.send(feed, dict(do='back'))
+                call = self.submit(feed, dict(do='back'))
             except ValueError as exc:
-                with self.lock:
-                    state.state, state.msg, state.note = ERROR, str(exc)[:120], ''
-                raise ValueError(str(exc)) from None
+                call, error = None, exc
+        try:
+            if call is None:
+                raise error
+            call.wait(STOP_REPLY_S)
+        except ValueError as exc:
             with self.lock:
-                state.state, state.msg, state.note = RETURNING, '', ''
-                state.return_until = time.monotonic() + BACK_SETTLE_S
+                state.state, state.msg, state.note = ERROR, str(exc)[:120], ''
+            raise ValueError(str(exc)) from None
+        with self.lock:
+            state.state, state.msg, state.note = RETURNING, '', ''
+            state.return_until = time.monotonic() + BACK_SETTLE_S
         log('back %s' % feed)
         self._clear_ink(feed)
         self._sync_hold(feed)
@@ -515,33 +604,46 @@ class PtzServo:
     def _fail(self, feed, session, message):
         """Stop the camera where it is; state error (and Back still works)."""
         state = self.feeds[feed]
-        with self.send_lock:
+        with self.issue_lock:
             if state.session is not session:
                 return
             with self.lock:
                 state.session = None
+            self.lanes[feed].drop()
             try:
-                self.send(feed, dict(do='stop'))
+                call = self.submit(feed, dict(do='stop'))
+            except ValueError:
+                call = None
+        if call is not None:
+            try:
+                call.wait(STOP_REPLY_S)
             except ValueError:
                 pass
-            with self.lock:
-                state.state, state.msg, state.note = ERROR, message, ''
+        with self.lock:
+            state.state, state.msg, state.note = ERROR, message, ''
         log('error %s: %s' % (feed, message))
         self._sync_hold(feed)
 
     def _finish(self, feed, session, message=''):
         state = self.feeds[feed]
-        with self.send_lock:
+        with self.issue_lock:
             if state.session is not session:
                 return
             with self.lock:
                 state.session = None
+            self.lanes[feed].drop()
             try:
-                self.send(feed, dict(do='stop'))
+                call = self.submit(feed, dict(do='stop'))
             except ValueError as exc:
-                message = message or 'could not stop the camera: ' + str(exc)
-            with self.lock:
-                state.state, state.msg, state.note = ZOOMED, '', message
+                call, error = None, exc
+        try:
+            if call is None:
+                raise error
+            call.wait(STOP_REPLY_S)
+        except ValueError as exc:
+            message = message or 'could not stop the camera: ' + str(exc)
+        with self.lock:
+            state.state, state.msg, state.note = ZOOMED, '', message
         log('done %s (%.1f s) %s' % (feed, time.monotonic() - session.t0, message))
 
     def _step(self, feed, state, s, now):
@@ -621,8 +723,8 @@ class PtzServo:
                 s.good_since = None
             if now - s.settle_t0 > SETTLE_MAX_S:
                 return self._finish(feed, s)
-        log('tick %s u=%.2f w=%.3f c=(%.3f,%.3f) e=%.3f fov=%.3f v=(%.3f,%.3f,%.3f) adapt=(%.2f,%.2f,%.2f)' % (
-            feed, s.u, s.w, s.cx, s.cy, err, s.fov, v_pan, v_tilt, v_zoom, s.adapt['pan'], s.adapt['tilt'], s.adapt['zoom']))
+        log('tick %s dt=%.2f u=%.2f w=%.3f c=(%.3f,%.3f) e=%.3f fov=%.3f v=(%.3f,%.3f,%.3f) adapt=(%.2f,%.2f,%.2f)' % (
+            feed, dt, s.u, s.w, s.cx, s.cy, err, s.fov, v_pan, v_tilt, v_zoom, s.adapt['pan'], s.adapt['tilt'], s.adapt['zoom']))
         self._command(feed, s, now, v_pan, v_tilt, v_zoom)
 
     def _advance(self, s, found, cur):
@@ -663,20 +765,20 @@ class PtzServo:
                 s.adapt[name] = .7 * s.adapt[name] + .3 * ratio
 
     def _command(self, feed, s, now, pan, tilt, zoom):
-        """Send one velocity in ONVIF signs (+pan right, +tilt up, +zoom in); an inverted camera is the Thor's invert= option."""
+        """Queue one velocity in ONVIF signs (+pan right, +tilt up, +zoom in) and return at once; an inverted camera is the Thor's
+        invert= option. The feed's sender thread puts the newest queued command on the link when the one in flight has been answered."""
         pan, tilt, zoom = (max(-VMAX, min(VMAX, float(v))) if math.isfinite(v) else 0. for v in (pan, tilt, zoom))
-        s.commands.append((now, pan, tilt, zoom))
-        wire = dict(pan=pan, tilt=tilt, zoom=zoom)
-        message = None
-        with self.send_lock:
-            if self.feeds[feed].session is not s:
-                return
-            try:
-                self.send(feed, dict(do='velocity', ttl_ms=TTL_MS, **{k: round(v, 4) for k, v in wire.items()}))
-                s.send_failures = 0
-            except ValueError as exc:
-                s.send_failures += 1
-                if s.send_failures >= 2 or 'locked' in str(exc) or 'limit' in str(exc):
-                    message = str(exc)[:120]
-        if message is not None:
-            self._fail(feed, s, message)
+        s.commands.append((now,) + s.applied)    # what the camera has been running up to now: the commands of the gain estimate
+        self.lanes[feed].post(s, dict(do='velocity', ttl_ms=TTL_MS, pan=round(pan, 4), tilt=round(tilt, 4), zoom=round(zoom, 4)))
+
+    def velocity_failed(self, feed, session, error):
+        """A velocity the sender could not queue, or whose reply was a refusal or never came (called from the feed's sender thread)."""
+        message = str(error)[:120]
+        if 'timed out' in message:
+            session.send_timeouts += 1
+            fatal = session.send_timeouts >= TIMEOUTS_FATAL
+        else:
+            session.send_failures += 1
+            fatal = session.send_failures >= 2 or 'locked' in message or 'limit' in message
+        if fatal:
+            self._fail(feed, session, message)
