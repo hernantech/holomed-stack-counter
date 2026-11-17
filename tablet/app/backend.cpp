@@ -138,6 +138,12 @@ Backend::Backend(QObject *parent)
     m_ui->insert(QStringLiteral("circleOn"), false);
     m_ui->insert(QStringLiteral("circleOff"), true);
     m_ui->insert(QStringLiteral("panEnabled"), false);
+    for (const char *k : {"ptzBackVisible", "ptzStopVisible", "ptzStatusVisible", "ptzSettingsVisible", "ptzDur0Visible", "ptzDur1Visible", "ptzDur2Visible"})
+        m_ui->insert(QString::fromLatin1(k), false);
+    m_ui->insert(QStringLiteral("ptzStatusText"), QString());
+    m_ui->insert(QStringLiteral("ptzStatusTint"), QString::fromLatin1(vm::TEXT));
+    for (const char *k : {"ptzDur0Label", "ptzDur1Label", "ptzDur2Label"})
+        m_ui->insert(QString::fromLatin1(k), QString());
     for (const char *k : {"ovX", "ovY", "ovW", "ovH"})
         m_ui->insert(QLatin1String(k), 0.0);
 #ifdef Q_OS_DARWIN
@@ -282,6 +288,19 @@ void Backend::bind(QObject *root)
     on("btnZoomReset", SIGNAL(clicked()), [this] { resetZoom(); });
     on("btnZoomIn", SIGNAL(clicked()), [this] { zoomStep(kZoomChip, viewportCentre()); });
     on("btnZoomOut", SIGNAL(clicked()), [this] { zoomStep(1.0 / kZoomChip, viewportCentre()); });
+    on("btnCircle", SIGNAL(clicked()), [this] { setCircleMode(!m_circleOn); });
+    on("btnPtzBack", SIGNAL(clicked()), [this] { sendPtz(QStringLiteral("back")); });
+    on("btnPtzStop", SIGNAL(clicked()), [this] { sendPtz(QStringLiteral("stop")); });
+    for (int i = 0; i < 3; ++i) {                                           // the zoom time: a setting, kept like the others
+        const QString name = QStringLiteral("ptzDur%1").arg(i);
+        on(name.toLatin1().constData(), SIGNAL(clicked()), [this, i] {
+            const QList<int> choices = ptz::durationChoices(m_ptz);
+            if (i >= choices.size())
+                return;
+            m_settings.setValue(QStringLiteral("ptz/duration_s"), choices[i]);
+            updatePtzUi();
+        });
+    }
     on("btnDetails", SIGNAL(clicked()), [this] {
         m_showDetails = !m_showDetails;
         setUi(QStringLiteral("showDetails"), m_showDetails);
@@ -894,6 +913,39 @@ void Backend::updatePtzUi()
     setUi(QStringLiteral("circleVisible"), m_ptzEligible);
     if (!m_ptzEligible && m_circleOn)
         setCircleMode(false);
+    setUi(QStringLiteral("ptzBackVisible"), m_ptzEligible && ptz::canBack(m_ptz));
+    setUi(QStringLiteral("ptzStopVisible"), m_ptzEligible && ptz::canStop(m_ptz));
+    // a word for the state; in circle mode with nothing else to say, how to use it
+    QString word = ptz::statusWord(m_ptz);
+    const char *tint = vm::TEXT;
+    if (ptz::isError(m_ptz))
+        tint = vm::BAD;
+    else if (m_ptz.state == QLatin1String("zoomed"))
+        tint = vm::ACCENT;
+    else if (m_ptz.state == QLatin1String("idle") && !word.isEmpty())
+        tint = vm::WARN;                                                    // the server's last word, e.g. it lost the region
+    if (word.isEmpty() && m_circleOn)
+        word = QStringLiteral("Draw around a region"), tint = vm::MUTED;
+    setUi(QStringLiteral("ptzStatusVisible"), m_ptzEligible && !word.isEmpty());
+    setUi(QStringLiteral("ptzStatusText"), word);
+    setUi(QStringLiteral("ptzStatusTint"), QString::fromLatin1(tint));
+    // the zoom-time setting: 4, 8, 15 s, limited to the server's list
+    const bool offered = m_ptz.present && m_ptz.enabled;
+    setUi(QStringLiteral("ptzSettingsVisible"), offered);
+    const QList<int> choices = offered ? ptz::durationChoices(m_ptz) : QList<int>();
+    const int chosen = ptzDuration();
+    for (int i = 0; i < 3; ++i) {
+        setUi(QStringLiteral("ptzDur%1Visible").arg(i), i < choices.size());
+        setUi(QStringLiteral("ptzDur%1Label").arg(i), i < choices.size() ? QStringLiteral("%1 s").arg(choices[i]) : QString());
+        if (QObject *o = m_controls.value(QStringLiteral("ptzDur%1").arg(i)))
+            o->setProperty("active", i < choices.size() && choices[i] == chosen);
+    }
+}
+
+int Backend::ptzDuration() const
+{
+    const int saved = m_settings.value(QStringLiteral("ptz/duration_s"), ptz::kDefaultDuration).toInt();
+    return ptz::pickDuration(saved, ptz::durationChoices(m_ptz));
 }
 
 void Backend::updatePanUi()
@@ -971,7 +1023,7 @@ void Backend::onCircleStroke(const QPolygonF &stroke)
     m_boxTimer->start(kCircleBoxMs);
     auto r4 = [](double v) { return std::round(v * 10000) / 10000; };
     QVariantMap extra{{QStringLiteral("box"), QVariantList{r4(box.left()), r4(box.top()), r4(box.right()), r4(box.bottom())}},
-                      {QStringLiteral("duration_s"), ptz::kDefaultDuration}};
+                      {QStringLiteral("duration_s"), ptzDuration()}};
     if (m_strokeSeq >= 0)
         extra.insert(QStringLiteral("seq"), m_strokeSeq);
     sendPtz(QStringLiteral("circle"), extra);

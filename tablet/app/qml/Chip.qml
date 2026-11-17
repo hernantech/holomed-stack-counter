@@ -7,6 +7,8 @@ Button {
     property bool active: false
     property int fontPx: 14
     property color fill: "transparent"                // a backing for a chip over the video
+    property color activeBorder: Theme.faint          // the active look; a mode that is on (Circle) uses the accent
+    property color activeText: Theme.text
 
     hoverEnabled: true
     implicitHeight: 36
@@ -20,7 +22,7 @@ Button {
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         states: [
-            State { name: "active"; when: b.active; PropertyChanges { target: label; color: Theme.text } },
+            State { name: "active"; when: b.active; PropertyChanges { target: label; color: b.activeText } },
             State { name: "hover"; when: b.hovered; PropertyChanges { target: label; color: Theme.text } }
         ]
     }
@@ -30,7 +32,7 @@ Button {
         color: b.fill
         border.color: Theme.line
         states: [
-            State { name: "active"; when: b.active; PropertyChanges { target: bg; color: Theme.raised; border.color: Theme.faint } },
+            State { name: "active"; when: b.active; PropertyChanges { target: bg; color: Theme.raised; border.color: b.activeBorder } },
             State { name: "hover"; when: b.hovered; PropertyChanges { target: bg; border.color: Theme.faint } }
         ]
         Rectangle { anchors.fill: parent; radius: b.height / 2; color: "transparent"; border.color: Theme.accent; border.width: 1; visible: b.visualFocus }

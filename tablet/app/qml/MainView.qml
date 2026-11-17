@@ -136,12 +136,35 @@ Item {
                     font.pixelSize: 18
                 }
                 Circle { objectName: "circle"; anchors.fill: parent }       // circle mode: the stroke layer, under the chips
-                Row {                                           // zoom chips, 56 px for a Pencil tip or a finger; not in Glance
+                Row {                                           // chips, 56 px for a Pencil tip or a finger; not in Glance
                     visible: backend.ui.notGlance
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.margins: 12
+                    anchors.topMargin: backend.ui.bannerTop + 4  // under the "counts are not fresh" banner (the camera moving pauses them)
                     spacing: 8
+                    Rectangle {                                 // 20x PTZ: what the camera is doing, in a word
+                        visible: backend.ui.ptzStatusVisible
+                        width: ptzStatus.implicitWidth + 32
+                        height: 56
+                        radius: 28
+                        color: "#99000000"
+                        border.color: Theme.line
+                        Text { id: ptzStatus; anchors.centerIn: parent; text: backend.ui.ptzStatusText; textFormat: Text.PlainText; color: backend.ui.ptzStatusTint; font.pixelSize: 16 }
+                    }
+                    Chip { objectName: "btnPtzStop"; visible: backend.ui.ptzStopVisible; text: "Stop"; implicitHeight: 56; fontPx: 16; fill: "#99000000" }
+                    Chip { objectName: "btnPtzBack"; visible: backend.ui.ptzBackVisible; text: "Back"; implicitHeight: 56; fontPx: 16; fill: "#99000000" }
+                    Chip {
+                        objectName: "btnCircle"
+                        visible: backend.ui.circleVisible
+                        active: backend.ui.circleOn
+                        activeBorder: Theme.accent
+                        activeText: Theme.accent
+                        text: "Circle"
+                        implicitHeight: 56
+                        fontPx: 16
+                        fill: "#99000000"
+                    }
                     Chip { objectName: "btnZoomOut"; visible: backend.ui.zoomed; text: "−"; implicitWidth: 56; implicitHeight: 56; fontPx: 28; fill: "#99000000" }
                     Chip { objectName: "btnZoomReset"; visible: backend.ui.zoomed; text: backend.ui.zoomText; implicitHeight: 56; fontPx: 16; fill: "#99000000" }
                     Chip { objectName: "btnZoomIn"; text: "+"; implicitWidth: 56; implicitHeight: 56; fontPx: 28; fill: "#99000000" }
@@ -348,6 +371,20 @@ Item {
                                 Chip { objectName: "pChip2"; text: "0.2" }
                                 Chip { objectName: "pChip3"; text: "0.3" }
                                 Chip { objectName: "pChip4"; text: "0.5" }
+                            }
+                            ColumnLayout {                                  // 20x PTZ circle mode: how long the camera takes
+                                visible: backend.ui.ptzSettingsVisible
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Heading { text: "Circle zoom time" }
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Chip { objectName: "ptzDur0"; visible: backend.ui.ptzDur0Visible; text: backend.ui.ptzDur0Label }
+                                    Chip { objectName: "ptzDur1"; visible: backend.ui.ptzDur1Visible; text: backend.ui.ptzDur1Label }
+                                    Chip { objectName: "ptzDur2"; visible: backend.ui.ptzDur2Visible; text: backend.ui.ptzDur2Label }
+                                }
+                                Text { text: "How long the 20x camera takes to centre and zoom on a circled region. Slower is gentler."; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
                             }
                             Heading { text: "Camera"; visible: backend.ui.legacyCameraVisible }
                             Pane {

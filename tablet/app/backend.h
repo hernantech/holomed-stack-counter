@@ -146,6 +146,7 @@ private:
     void applyPtz(const QJsonObject &st);                   // the optional state.ptz record -> ui.ptz*
     QString viewFeed() const;                               // the feed this tablet shows: ptz5x, ptz20x, realsense ...
     void updatePtzUi();                                     // what the circle controls show; leaves circle mode when it cannot be on
+    int ptzDuration() const;                                // the zoom time to send: the saved choice, as the server's list allows
     void updatePanUi();                                     // the pan gesture: zoomed in and not in circle mode
     void onCircleStarted();                                 // a stroke began: which server frame is on screen
     void onCircleStroke(const QPolygonF &stroke);           // the stroke ended: box, command, dashed outline
