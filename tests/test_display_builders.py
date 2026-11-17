@@ -62,6 +62,15 @@ class TrayTests(unittest.TestCase):
         self.assertNotIn('range', json.dumps(tray(reads(vote_records(CHECK))[-1])).lower())
 
 
+class TrayVisionInstanceTests(unittest.TestCase):
+    def test_a_second_trayvision_instance_gets_the_tray_wording(self):
+        stack = dict(track=1, shown=8, name='forceps_stack', polys=[[[10, 10], [60, 10], [60, 90], [10, 90]]], roi=[10, 10, 60, 90])
+        labels = {}
+        for engine in ('trayvision', 'trayvision1117', 'reference'):
+            record = dict(engine=dict(name=engine), counter=True, stacks=[dict(stack)], instances=[], count=dict(value=8, kind='single_read_sum'))
+            labels[engine] = P.validate_display(D.build(record))['headline']['label']
+        self.assertEqual(labels, dict(trayvision='Tray total', trayvision1117='Tray total', reference='Total'))
+
 class NeedleTests(unittest.TestCase):
     def test_held_count_removed_and_to_check_cells(self):
         alerts = [dict(level='alert', text='Needle removed from cell 7'), dict(level='warn', text='Detector and cross-check disagree on 1 cell')]

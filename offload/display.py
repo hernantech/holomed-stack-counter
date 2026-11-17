@@ -201,7 +201,10 @@ def build(record, row=None):
         return None
     if record['engine'].get('name') == 'needlebox' and record['engine'].get('model_id') == 'needle_count_v135':
         return needle_visible_display(record, row=row)
-    return BUILDERS.get(record['engine']['name'], engine_display)(record, row=row)
+    name = record['engine']['name']
+    if name.startswith('trayvision'):       # every TrayVision instance (trayvision, trayvision1117, ...) reads "Tray total"
+        name = 'trayvision'
+    return BUILDERS.get(name, engine_display)(record, row=row)
 
 
 def attach(record, row=None, log=None):
