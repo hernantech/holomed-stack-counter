@@ -52,6 +52,8 @@ private:
 constexpr double kZoomChip = 1.5;                // one press of the + / - chips
 constexpr double kCircleMinPx = 24;              // a stroke whose bounding box is smaller than this on screen is a tap
 constexpr double kTapPx = 24;                    // note mode: a stroke whose bounding box is smaller than this on screen is a tap
+constexpr qint64 kBlinkMs = 1500;                // a display that is missing for less than this is a blink (a state message
+                                                 // clears it for a frame when the model names differ), not a change
 constexpr int kCircleBoxMs = 2000;               // the dashed region stays this long unless the camera starts moving first
 
 const char *const kMinp[] = {"0.05", "0.1", "0.2", "0.3", "0.5"};
@@ -1076,7 +1078,11 @@ bool Backend::modeAvailable(const QString &mode) const
 void Backend::updateVideoModes()
 {
     const bool online = m_linkState == QLatin1String("online") || m_replaying;
-    m_noteEligible = online && !m_glance && m_notes.present && m_notes.on && m_overlay->hasRowTargets();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (m_overlay->hasRowTargets())
+        m_rowsSeenMs = now;
+    const bool rows = m_rowsSeenMs && now - m_rowsSeenMs < kBlinkMs;     // row-linked shapes now, or a moment ago
+    m_noteEligible = online && !m_glance && m_notes.present && m_notes.on && rows;
     setUi(QStringLiteral("noteVisible"), m_noteEligible);
     m_drawEligible = online && !m_glance && m_ink.present && m_ink.on && inkFeedOk();
     setUi(QStringLiteral("inkVisible"), m_drawEligible);
@@ -1146,6 +1152,18 @@ QString Backend::noteOfRow(const QString &id) const
     return {};
 }
 
+bool Backend::padRowValid()
+{
+    if (rowById(m_padRow)) {
+        m_padMissingMs = 0;
+        return true;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (!m_padMissingMs)
+        m_padMissingMs = now;
+    return now - m_padMissingMs < kBlinkMs;
+}
+
 void Backend::noteTap(const QPolygonF &tap)
 {
     const QRectF b = ptz::bounds(tap);
@@ -1192,6 +1210,7 @@ void Backend::closeNotePad()
     m_padDigits.clear();
     m_padHadNote = false;
     m_padFresh = false;
+    m_padMissingMs = 0;
     setUi(QStringLiteral("padVisible"), false);
     setUi(QStringLiteral("padTitle"), QString());
     setUi(QStringLiteral("padHasNote"), false);
@@ -1225,8 +1244,8 @@ void Backend::padSend(bool remove)
         toast(QStringLiteral("Type a number first"), vm::WARN);
         return;
     }
-    const QString feed = m_labelsRec.value(QStringLiteral("feed_id")).toString();
-    if (!rowById(m_padRow) || feed.isEmpty() || feed != m_padFeed) {      // the picture changed under the pad
+    const QString feed = m_padFeed;                      // the feed the operator tapped on
+    if (!padRowValid() || feed.isEmpty() || (!m_displayFeed.isEmpty() && m_displayFeed != feed)) {     // the picture changed under the pad
         closeNotePad();
         return;
     }
@@ -1691,7 +1710,7 @@ void Backend::applyDisplay()
         setUi(QStringLiteral("gAct%1Label").arg(i), visible ? a.label : QString());
         setUi(QStringLiteral("gAct%1Enabled").arg(i), visible && a.enabled);
     }
-    if (!m_padRow.isEmpty() && (!rowById(m_padRow) || m_displayFeed != m_padFeed))
+    if (!m_padRow.isEmpty() && (!padRowValid() || (!m_displayFeed.isEmpty() && m_displayFeed != m_padFeed)))
         closeNotePad();                                  // the island is gone, or the picture is another feed's
     updateVideoModes();                                  // the display's rows may have gained or lost their shapes
     if (m_actionLocal && m_videoMode != QLatin1String("draw"))

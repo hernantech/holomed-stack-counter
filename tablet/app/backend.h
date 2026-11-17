@@ -194,6 +194,7 @@ private:
     QString inkFeed() const;
     const disp::Row *rowById(const QString &id) const;
     QString noteOfRow(const QString &id) const;             // the operator note the row's outlines carry, "" for none
+    bool padRowValid();                                     // the open pad's row is in the display (or went missing only a moment ago)
     // A point of the video's viewport (screen px) <-> the source frame (0..1 on both axes), through the tablet's own zoom and
     // pan (zoomRoot) and the picture's rectangle in it (the frame the labels use: ovX / ovY / ovW / ovH). Unclamped.
     QPointF viewToSource(const QPointF &p) const;
@@ -219,6 +220,8 @@ private:
     QString m_padRow, m_padFeed, m_padDigits;               // the open number pad: the row, the feed it was opened on, the typed digits
     bool m_padHadNote = false;
     bool m_padFresh = false;
+    qint64 m_rowsSeenMs = 0;                                // when the display last had row-linked shapes (a display can blink out for a frame)
+    qint64 m_padMissingMs = 0;                              // since when the open pad's row has been missing from the display (0: it is there)
     bool m_drawEligible = false;                            // ink on, the ink is for the feed shown, online, not Glance
     QList<InkJob> m_inkJobs;                                // in the order made; Confirmed ones wait for the server's ink to show them
     QTimer *m_inkTimer = nullptr;                           // drops Confirmed jobs the server's ink never replaced
