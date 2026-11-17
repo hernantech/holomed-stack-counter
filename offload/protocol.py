@@ -542,7 +542,16 @@ def validate_streams(streams):
 
 
 COMMAND_OPS = frozenset(('portal', 'configure_source', 'power', 'toggle', 'counter', 'mask_model', 'sam3_prompt', 'device', 'record',
-                         'record_config', 'snapshot', 'video', 'state', 'action'))
+                         'record_config', 'snapshot', 'video', 'state', 'action', 'ptz'))
+
+# PTZ (circle mode). Only the 20x camera may ever be moved: the 5x camera and the RealSense are not in this list,
+# and nothing else in the code names a camera that can move.
+PTZ_FEEDS = ('ptz20x',)
+PTZ_FEED_ALIASES = {'cam129': 'ptz20x'}
+PTZ_DURATIONS = (4, 8, 15)
+PTZ_DURATION_RANGE = (3, 30)
+PTZ_MIN_BOX_WIDTH = .03
+PTZ_MAX_TTL_MS = 1000
 
 
 def validate_command(message):
@@ -558,6 +567,8 @@ def validate_command(message):
     checked = copy.deepcopy(message)
     if checked['op'] == 'action':
         validate_action_args(checked['args'])
+    if checked['op'] == 'ptz':
+        validate_ptz_command(checked['feed_id'], checked['args'])
     if checked['op'] == 'sam3_prompt':
         checked['args']['text'] = validate_sam3_prompt(checked['args'].get('text'))
     return checked
@@ -578,6 +589,70 @@ def validate_action_args(args):
             raise ValueError('invalid action value')
     _json(args, MAX_METADATA)
     return args
+
+
+def _unit(args, key):
+    value = args.get(key, 0)
+    if not _finite_number(value) or not -1 <= value <= 1:
+        raise ValueError('invalid ptz ' + key + ': a number from -1 to 1')
+    return value
+
+
+def validate_ptz_command(feed_id, args):
+    """The worker-link PTZ command: {do: velocity|stop|back, pan, tilt, zoom, ttl_ms}.
+
+    Only the 20x feed is a PTZ feed. velocity needs ttl_ms (1..1000: the camera stops itself when it runs out) and
+    takes pan, tilt, zoom in [-1, 1] (default 0); stop and back (go to the configured home preset) take nothing else.
+    Unknown keys are refused. No command writes a preset on the camera.
+    """
+    if feed_id not in PTZ_FEEDS:
+        raise ValueError('ptz: unknown or non-PTZ feed')
+    if not isinstance(args, dict):
+        raise ValueError('invalid ptz args')
+    do = args.get('do')
+    if do not in ('velocity', 'stop', 'back'):
+        raise ValueError('invalid ptz do')
+    allowed = {'do', 'pan', 'tilt', 'zoom', 'ttl_ms'} if do == 'velocity' else {'do'}
+    if set(args) - allowed:
+        raise ValueError('invalid ptz args for ' + do)
+    if do == 'velocity':
+        for key in ('pan', 'tilt', 'zoom'):
+            _unit(args, key)
+        _int(args, 'ttl_ms', 1, PTZ_MAX_TTL_MS)
+    return args
+
+
+def validate_ptz_tablet_args(args):
+    """The tablet's PTZ command (op "ptz"): do circle (box, duration_s, seq), back or stop, for feed ptz20x.
+
+    The box is [x0, y0, x1, y1] normalized to the source frame, inside [0, 1], at least 3 % of the width. Returns
+    (canonical feed, args). The cloud portal answers the tablet itself and never forwards this message.
+    """
+    if not isinstance(args, dict):
+        raise ValueError('invalid ptz args')
+    feed = args.get('feed')
+    feed = PTZ_FEED_ALIASES.get(feed, feed)
+    if feed not in PTZ_FEEDS:
+        raise ValueError('only the 20x camera can be moved')
+    do = args.get('do')
+    if do not in ('circle', 'back', 'stop'):
+        raise ValueError('invalid ptz do')
+    allowed = {'feed', 'do', 'box', 'duration_s', 'seq'} if do == 'circle' else {'feed', 'do'}
+    if set(args) - allowed:
+        raise ValueError('invalid ptz args for ' + do)
+    if do == 'circle':
+        box = args.get('box')
+        if (not isinstance(box, list) or len(box) != 4 or any(not _finite_number(v) or not 0 <= v <= 1 for v in box)
+                or box[2] <= box[0] or box[3] <= box[1]):
+            raise ValueError('ptz box must be [x0, y0, x1, y1] inside the frame (0 to 1)')
+        if box[2] - box[0] < PTZ_MIN_BOX_WIDTH:
+            raise ValueError('the circled region is too small')
+        duration = args.get('duration_s')
+        if not _finite_number(duration) or not PTZ_DURATION_RANGE[0] <= duration <= PTZ_DURATION_RANGE[1]:
+            raise ValueError('ptz duration_s must be 3 to 30')
+        if 'seq' in args:
+            _int(args, 'seq', 0)
+    return feed, args
 
 
 def validate_action(message):
