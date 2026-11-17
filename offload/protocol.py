@@ -416,8 +416,14 @@ def validate_display(display, scope='record'):
             text(shape, 'layer', 1, 32, 'shapes', LAYER_ID)
             if shape['layer'] not in layer_ids: fail('shapes layer must be declared')
         if 'dash' in shape: boolean(shape, 'dash', 'shapes')
+        if 'row' in shape: text(shape, 'row', 1, 64, 'shapes')
+        optional_text(shape, 'note', 1, 12, 'shapes')
 
-    for row in identified('rows', 64):
+    rows = identified('rows', 64)
+    row_ids = {row['id'] for row in rows}
+    for shape in shapes:
+        if 'row' in shape and shape['row'] not in row_ids: fail('shapes row must name a row of this display')
+    for row in rows:
         text(row, 'title', 1, 60, 'rows')
         text(row, 'value', 0, 12, 'rows')
         member(row, 'state', DISPLAY_STATES, 'rows')
@@ -578,6 +584,28 @@ def validate_action_args(args):
             raise ValueError('invalid action value')
     _json(args, MAX_METADATA)
     return args
+
+
+NOTE_MAX = 999
+
+
+def validate_annotate_args(args):
+    """The args of the viewer command `annotate` (docs/display.md, notes). Returns a normalized copy:
+    feed, island, value (int 0..NOTE_MAX, or None to clear) and seq (the labels seq the operator saw, or None)."""
+    if not isinstance(args, dict):
+        raise ValueError('invalid annotate args')
+    for key in ('feed', 'island'):
+        if not isinstance(args.get(key), str) or not 1 <= len(args[key]) <= (256 if key == 'feed' else 64):
+            raise ValueError('invalid annotate ' + key)
+    if 'value' not in args:
+        raise ValueError('annotate needs a value (a number, or null to clear)')
+    value = args['value']
+    if value is not None and (type(value) is not int or not 0 <= value <= NOTE_MAX):
+        raise ValueError(f'annotate value must be an integer 0..{NOTE_MAX} or null')
+    seq = args.get('seq')
+    if seq is not None and (type(seq) is not int or not 0 <= seq < 2**63):
+        raise ValueError('invalid annotate seq')
+    return dict(feed=args['feed'], island=args['island'], value=value, seq=seq)
 
 
 def validate_action(message):
