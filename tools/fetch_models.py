@@ -4,9 +4,11 @@
 Weights are not in git. Each models.json item has a repo-relative `path`, a `sha256` (files) and an ordered list of `sources`:
   {"local": "<abs path>"}       copy from a path on this machine (e.g. ~/work/holomed/rfdetr/...), if it exists
   {"mirror": "<rel path>"}       copy (APFS clone / hardlink when possible) from another checkout given with --mirror DIR
-  {"dev-workstation": "<abs path>"}   rsync over ssh from --remote (default user@dev.example); a trailing / means a directory
-  {"s3": "<key>"}                the manifest's bucket: the aws CLI if installed (handles SSO), else tools/s3lite.py (stdlib)
-                                 with an org key from env vars or ~/.aws/credentials [--profile] (default $AWS_PROFILE, else holomed)
+  {"workstation": "<rel path>"}  rsync over ssh from the team workstation (--remote, default HOLOMED_DEV_REMOTE); the path is
+                                 relative to the remote login's home directory; a trailing / means a directory
+  {"s3": "<key>"}                the data bucket (HOLOMED_DATA_BUCKET): the aws CLI if installed (handles SSO), else
+                                 tools/s3lite.py (stdlib) with an org key from env vars or ~/.aws/credentials [--profile]
+                                 (default $AWS_PROFILE, else holomed)
   {"s3-tar": "<key>", "member": "<dir in tar>"}   download a tar once, extract one directory
   {"s3-files": "<prefix/>"}      a directory item: download each name in the item's "files" {name: sha256} from the prefix
   {"hf": "<repo id>"}            Hugging Face save_pretrained (bert-base-uncased for CoLSR; needs transformers)
@@ -17,7 +19,7 @@ Usage:
   python tools/fetch_models.py --group eval          # + the real_v2 eval frames;  --group all = everything
   python tools/fetch_models.py --only seg7_432,colsr_released
   python tools/fetch_models.py --list                # what is present / missing / wrong, no transfers
-  python tools/fetch_models.py --source s3           # force one source kind (mirror | dev-workstation | s3 | hf | export)
+  python tools/fetch_models.py --source s3           # force one source kind (mirror | workstation | s3 | hf | export)
   python tools/fetch_models.py --dest DIR            # fetch into another root (default: $HOLOMED_ROOT, else this checkout)
   python tools/fetch_models.py --group app           # only what the Qt app needs: seg7_432 + phase2 (~1.7 GB)
   python tools/fetch_models.py --bundle              # all runtime models from the public release archive, no credentials
@@ -28,6 +30,9 @@ S3 with your own org AWS key (no aws CLI or boto3 needed):
   python tools/fetch_models.py --print-iam-policy    # the read-only IAM policy an admin attaches to org users
 Inside the packaged app (HolomedStackCounter.app/Contents/MacOS/fetch-models) the defaults are --bundle and
 --dest ~/Library/Application Support/HolomedStackCounter (or $HOLOMED_ROOT), the app's data root.
+Machine-specific values come from the site config (tools/site_config.py: the environment, then
+~/.config/holomed/site.env, then <root>/site.env): HOLOMED_DATA_BUCKET for the S3 sources (needed only when one is
+used) and HOLOMED_DEV_REMOTE for the workstation source (skipped when unset).
 Stdlib only. Never overwrites a file whose sha256 already matches; a mismatching file is moved aside to <name>.bad.
 """
 import argparse, configparser, getpass, hashlib, json, os, shutil, signal, subprocess, sys, tarfile, tempfile
@@ -35,10 +40,11 @@ import argparse, configparser, getpass, hashlib, json, os, shutil, signal, subpr
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import s3lite  # noqa: E402
 import model_bundle  # noqa: E402
+import site_config  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANIFEST = os.path.join(ROOT, 'models.json')
-ORDER = ('local', 'mirror', 'dev-workstation', 's3', 's3-tar', 's3-files', 'hf', 'export')
+ORDER = ('local', 'mirror', 'workstation', 's3', 's3-tar', 's3-files', 'hf', 'export')
 BUNDLED = os.path.isfile(os.path.join(ROOT, 'BUNDLE.json'))   # running from inside the packaged app (mac/packaging)
 APP_MASK = 'seg7_432'                                          # group "app" = the default mask model + phase2
 
@@ -94,35 +100,44 @@ def run(cmd, **kw):
 
 
 def bucket_region(M):
-    return M['bucket'].replace('s3://', '').strip('/'), M.get('region', 'us-west-2')
+    """The data bucket (HOLOMED_DATA_BUCKET in the site config) and the manifest's region.
+    Called only when an S3 source is used; exits with a message naming the key when it is unset."""
+    b = site_config.require('HOLOMED_DATA_BUCKET', 'the S3 bucket of the models.json items')
+    return b.replace('s3://', '').strip('/'), M.get('region', 'us-west-2')
 
 
 def s3_get(M, key, out, a):
     """aws CLI first (covers SSO / credential_process), then the stdlib signer with env / ~/.aws/credentials keys."""
+    b, r = bucket_region(M)
     if shutil.which('aws'):
         env = dict(os.environ)
         if not env.get('AWS_ACCESS_KEY_ID'):
             env['AWS_PROFILE'] = a.profile
-        if run(['aws', 's3', 'cp', '--only-show-errors', f"{M['bucket']}/{key}", out], env=env):
+        if run(['aws', 's3', 'cp', '--only-show-errors', f's3://{b}/{key}', out], env=env):
             return True
         print('  (aws CLI failed; trying the built-in S3 client)')
     cred = s3lite.credentials(a.profile)
     if not cred:
         print(f'  (no AWS credentials: run with --setup-s3, or set AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)')
         return False
-    b, r = bucket_region(M)
     print(f'  s3lite GET s3://{b}/{key}  ({cred["source"]})', flush=True)
     return s3lite.download(b, r, key, out, cred)
 
 
 def ssh_ok(a):
+    """Whether the workstation source can be used; decided once per run, with one note when it cannot."""
     if a.no_ssh:
         return False
     if a._ssh is None:
+        if not a.remote:
+            a._ssh = False
+            print(f'  (the workstation (HOLOMED_DEV_REMOTE) is not configured: set it in {site_config.SITE_ENV} '
+                  'or pass --remote; skipping it for the rest of this run)')
+            return False
         a._ssh = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', a.remote, 'true'],
                                 capture_output=True).returncode == 0
         if not a._ssh:
-            print(f'  (dev-workstation {a.remote} not reachable: skipping it for the rest of this run)')
+            print(f'  (the workstation {a.remote} is not reachable: skipping it for the rest of this run)')
     return a._ssh
 
 
@@ -142,9 +157,10 @@ def try_source(kind, src, it, dest, a, M):
             shutil.copyfile(s, tmp)
         os.replace(tmp, p)
         return True
-    if kind == 'dev-workstation':
+    if kind == 'workstation':
         if not ssh_ok(a):
             return False
+        # remote:<relative path> is resolved against the remote login's home directory by rsync / ssh.
         if src.endswith('/'):
             return run(['rsync', '-a', '--partial', f'{a.remote}:{src}', p.rstrip('/') + '/'])
         return run(['rsync', '-a', '--partial', f'{a.remote}:{src}', p])
@@ -253,7 +269,8 @@ def check_s3(items, a, M):
 
 
 def setup_s3(a, M):
-    """Store an org access key as profile a.profile in ~/.aws/credentials (chmod 600) + its region in ~/.aws/config."""
+    """Store an org access key as profile a.profile in ~/.aws/credentials (chmod 600) + its region in ~/.aws/config.
+    The data bucket (HOLOMED_DATA_BUCKET) is checked first, so a missing site config fails before the key prompt."""
     b, r = bucket_region(M)
     print(f'Store an AWS access key that can read s3://{b} as profile [{a.profile}] in ~/.aws/credentials.')
     print('(Ask an admin for an IAM user key with the policy from --print-iam-policy. The secret is not echoed.)')
@@ -303,12 +320,14 @@ def main():
     ap.add_argument('--bundle', action='store_true', help='install all runtime models from the public release archive; no AWS key or SSH needed')
     ap.add_argument('--source', default='auto', choices=('auto',) + ORDER)
     ap.add_argument('--mirror', default='', help='another checkout to copy from (same layout)')
-    ap.add_argument('--remote', default='user@dev.example')
+    ap.add_argument('--remote', default=site_config.get('HOLOMED_DEV_REMOTE'),
+                    help='ssh target (user@host) of the team workstation, for the workstation source '
+                    '(default: HOLOMED_DEV_REMOTE from the site config; the source is skipped when neither is set)')
     ap.add_argument('--dest', default=default_dest(), help='data root to fetch into (default %(default)s)')
     ap.add_argument('--python', default='', help='python with transformers, for the hf source (default: this one)')
     ap.add_argument('--export-python', default='', help='segcls-serve env python, for the export source')
     ap.add_argument('--profile', default=os.environ.get('AWS_PROFILE') or 'holomed', help='AWS profile for S3 (default %(default)s)')
-    ap.add_argument('--no-ssh', action='store_true', help='never try the dev-workstation source')
+    ap.add_argument('--no-ssh', action='store_true', help='never try the workstation source (HOLOMED_DEV_REMOTE)')
     ap.add_argument('--setup-s3', action='store_true', help='store your org AWS key as --profile, then check access')
     ap.add_argument('--check-s3', action='store_true', help='check which S3 objects your key can read; nothing downloaded')
     ap.add_argument('--print-iam-policy', action='store_true', help='print the read-only IAM policy for the selected groups '

@@ -1,5 +1,4 @@
 {
- "bucket": "s3://DATA_BUCKET",
  "region": "us-west-2",
  "groups": {
   "phase1": "stack-mask segmenters, ONNX (the live apps)",
@@ -21,7 +20,7 @@
      "mirror": "colsr/weights/colsr_released_model_only.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/colsr_train/weights/colsr_released_model_only.pth"
+     "workstation": "holomed/colsr_train/weights/colsr_released_model_only.pth"
     },
     {
      "s3": "colsr_train/inputs/colsr_released_model_only.pth"
@@ -40,7 +39,7 @@
      "mirror": "colsr/CoLSR/checkpoints/bert-base-uncased"
     },
     {
-     "dev-workstation": "/home/user/holomed/papers/CoLSR/checkpoints/bert-base-uncased/"
+     "workstation": "holomed/papers/CoLSR/checkpoints/bert-base-uncased/"
     },
     {
      "s3-files": "colsr_train/inputs/bert-base-uncased/"
@@ -69,7 +68,7 @@
      "mirror": "quinn_quentin_pool_v1/heads/quinn_s0/best.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quinn_s0/best.pth"
+     "workstation": "holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quinn_s0/best.pth"
     },
     {
      "s3": "rfdetr_runs/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quinn_s0/best.pth"
@@ -87,7 +86,7 @@
      "mirror": "quinn_quentin_pool_v1/heads/quinn_s1/best.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quinn_s1/best.pth"
+     "workstation": "holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quinn_s1/best.pth"
     },
     {
      "s3": "rfdetr_runs/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quinn_s1/best.pth"
@@ -105,7 +104,7 @@
      "mirror": "quinn_quentin_pool_v1/heads/quinn_s2/best.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quinn_s2/best.pth"
+     "workstation": "holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quinn_s2/best.pth"
     },
     {
      "s3": "rfdetr_runs/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quinn_s2/best.pth"
@@ -123,7 +122,7 @@
      "mirror": "quinn_quentin_pool_v1/heads/quentin_last_s0/best.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quentin_last_s0/best.pth"
+     "workstation": "holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quentin_last_s0/best.pth"
     },
     {
      "s3": "rfdetr_runs/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quentin_last_s0/best.pth"
@@ -141,7 +140,7 @@
      "mirror": "quinn_quentin_pool_v1/heads/quentin_last_s1/best.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quentin_last_s1/best.pth"
+     "workstation": "holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quentin_last_s1/best.pth"
     },
     {
      "s3": "rfdetr_runs/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quentin_last_s1/best.pth"
@@ -159,7 +158,7 @@
      "mirror": "quinn_quentin_pool_v1/heads/quentin_last_s2/best.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quentin_last_s2/best.pth"
+     "workstation": "holomed/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quentin_last_s2/best.pth"
     },
     {
      "s3": "rfdetr_runs/colsr_fusion/deploy/quinn_quentin_pool_v1/heads/quentin_last_s2/best.pth"
@@ -180,7 +179,7 @@
      "mirror": "top_model_serving/onnx/0_seg7_432/seg-medium_1k_30ep_op16.onnx"
     },
     {
-     "dev-workstation": "/home/user/holomed/rfdetr/export/seg-medium_1k_30ep_op16/inference_model.onnx"
+     "workstation": "holomed/rfdetr/export/seg-medium_1k_30ep_op16/inference_model.onnx"
     },
     {
      "s3": "rfdetr_runs/colsr_fusion/live_occ/models/seg-medium_1k_30ep_op16.onnx"
@@ -199,7 +198,7 @@
      "mirror": "top_model/1_k1_r1296_1296px/L1_s42_final_ema.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/top_model/1_k1_r1296_1296px/L1_s42_final_ema.pth"
+     "workstation": "holomed/top_model/1_k1_r1296_1296px/L1_s42_final_ema.pth"
     },
     {
      "s3": "rfdetr_runs/segcls/p1/kai/kai_s42_r1296_L1/run/final_ema.pth"
@@ -218,7 +217,7 @@
      "mirror": "top_model/1_k1_r1296_1296px/L2_s42_final_ema.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/top_model/1_k1_r1296_1296px/L2_s42_final_ema.pth"
+     "workstation": "holomed/top_model/1_k1_r1296_1296px/L2_s42_final_ema.pth"
     },
     {
      "s3": "rfdetr_runs/segcls/p1/kai/kai_s42_r1296_L2/run/final_ema.pth"
@@ -256,7 +255,7 @@
      "mirror": "top_model/2_z1_zoom_crop_specialist/global_T1s_run1_L1_final_ema.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/top_model/2_z1_zoom_crop_specialist/global_T1s_run1_L1_final_ema.pth"
+     "workstation": "holomed/top_model/2_z1_zoom_crop_specialist/global_T1s_run1_L1_final_ema.pth"
     },
     {
      "s3": "rfdetr_runs/segcls/t1s/sc_t1s_run1/L1/final_ema.pth"
@@ -294,7 +293,7 @@
      "mirror": "top_model/2_z1_zoom_crop_specialist/global_T1s_run1_L2_final_ema.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/top_model/2_z1_zoom_crop_specialist/global_T1s_run1_L2_final_ema.pth"
+     "workstation": "holomed/top_model/2_z1_zoom_crop_specialist/global_T1s_run1_L2_final_ema.pth"
     },
     {
      "s3": "rfdetr_runs/segcls/t1s/sc_t1s_run1/L2/final_ema.pth"
@@ -313,7 +312,7 @@
      "mirror": "top_model/2_z1_zoom_crop_specialist/specialist_L1_s42_final_ema.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/top_model/2_z1_zoom_crop_specialist/specialist_L1_s42_final_ema.pth"
+     "workstation": "holomed/top_model/2_z1_zoom_crop_specialist/specialist_L1_s42_final_ema.pth"
     },
     {
      "s3": "rfdetr_runs/segcls/p1/zara/zara_train_L1_s42/run/final_ema.pth"
@@ -332,7 +331,7 @@
      "mirror": "top_model/2_z1_zoom_crop_specialist/specialist_L2_s42_final_ema.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/top_model/2_z1_zoom_crop_specialist/specialist_L2_s42_final_ema.pth"
+     "workstation": "holomed/top_model/2_z1_zoom_crop_specialist/specialist_L2_s42_final_ema.pth"
     },
     {
      "s3": "rfdetr_runs/segcls/p1/zara/zara_train_L2_s42/run/final_ema.pth"
@@ -351,7 +350,7 @@
      "mirror": "top_model/3_ctrl3k_t1s_recipe_3k/L1_s42_final_ema.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/top_model/3_ctrl3k_t1s_recipe_3k/L1_s42_final_ema.pth"
+     "workstation": "holomed/top_model/3_ctrl3k_t1s_recipe_3k/L1_s42_final_ema.pth"
     },
     {
      "s3": "rfdetr_runs/segcls/p1/ctrl3k/sc_p1_ctrl3k_L1_s42/run/final_ema.pth"
@@ -389,7 +388,7 @@
      "mirror": "top_model/3_ctrl3k_t1s_recipe_3k/L2_s42_final_ema.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/top_model/3_ctrl3k_t1s_recipe_3k/L2_s42_final_ema.pth"
+     "workstation": "holomed/top_model/3_ctrl3k_t1s_recipe_3k/L2_s42_final_ema.pth"
     },
     {
      "s3": "rfdetr_runs/segcls/p1/ctrl3k/sc_p1_ctrl3k_L2_s42/run/final_ema.pth"
@@ -427,7 +426,7 @@
      "mirror": "top_model/4_t1s_all_deployed_6k/ALL_final_ema.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/top_model/4_t1s_all_deployed_6k/ALL_final_ema.pth"
+     "workstation": "holomed/top_model/4_t1s_all_deployed_6k/ALL_final_ema.pth"
     },
     {
      "s3": "rfdetr_runs/segcls/t1s/sc_t1s_all_run1/ALL/final_ema.pth"
@@ -465,7 +464,7 @@
      "mirror": "top_model/5_t1s_all_nop1_3k_candidate/ALL_final_ema.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/top_model/5_t1s_all_nop1_3k_candidate/ALL_final_ema.pth"
+     "workstation": "holomed/top_model/5_t1s_all_nop1_3k_candidate/ALL_final_ema.pth"
     },
     {
      "s3": "rfdetr_runs/segcls/t1s/sc_t1s_all_nop1_3k/ALL/final_ema.pth"
@@ -505,7 +504,7 @@
      "mirror": "checkpoints/seg-medium_1k_30ep_20260511_183837/checkpoint_best_ema.pth"
     },
     {
-     "dev-workstation": "/home/user/holomed/rfdetr/checkpoints/seg-medium_1k_30ep_20260511_183837/checkpoint_best_ema.pth"
+     "workstation": "holomed/rfdetr/checkpoints/seg-medium_1k_30ep_20260511_183837/checkpoint_best_ema.pth"
     },
     {
      "s3": "rfdetr_runs/seg-medium_1k_30ep_20260511_183837/checkpoint_best_ema.pth"
@@ -524,7 +523,7 @@
      "mirror": "data/real_v2/frames1080"
     },
     {
-     "dev-workstation": "/home/user/holomed/colsr_fusion/mayo/eval/bundle/data_stage/real/frames1080/"
+     "workstation": "holomed/colsr_fusion/mayo/eval/bundle/data_stage/real/frames1080/"
     },
     {
      "s3-tar": "rfdetr_runs/colsr_fusion/eval_bundle_v1/eval_data.tar"
