@@ -1,4 +1,4 @@
-# Source: /home/user/holomed/.claude/worktrees/nb-fusion/needlebox/fusion/crop.py
+# Source: needlebox_model repository, needlebox/fusion/crop.py
 # Commit: 206b1dcf2df1945bc40de896c49cc70001eeca8a (read-only source).
 """needlebox fusion (plan Task 1): the SAM-box crop shared by datasets, stress copies and inference (spec 5.2).
 

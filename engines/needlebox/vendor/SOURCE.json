@@ -1,17 +1,17 @@
 {
   "repository": "needlebox_model",
   "commit": "5150988f0a9a1bb79d81cff545927c8e106ec4b8",
-  "changes": "Two imports in detector/counter.py made package-relative. All inference mathematics unchanged. No session, kernel, or auxiliary training head is loaded.",
+  "changes": "Two imports in detector/counter.py made package-relative. The first-line Source comment of detector/counter.py and detector/crop.py names the repository instead of a local path. All inference mathematics unchanged. No session, kernel, or auxiliary training head is loaded.",
   "files": [
     {
       "path": "detector/counter.py",
       "source_sha256": "dfee0ab13a2c55b88db790f9a2c291f042f2744ba72c711b789fef07407826de",
-      "vendored_sha256": "a13b0b7e39a0ed2a8229abc71d29f15a3b5363dcdd6249d31ff711d916266664"
+      "vendored_sha256": "6f6e49e4eeab26236f67c83b0a2eae6de07aa4e62a4ef62267ba70295a12e298"
     },
     {
       "path": "detector/crop.py",
       "source_sha256": "4adb416c0a8fdd72079fdbbcd20997241c22ffdc4ee8f0dc1612c33e29802dfe",
-      "vendored_sha256": "4adb416c0a8fdd72079fdbbcd20997241c22ffdc4ee8f0dc1612c33e29802dfe"
+      "vendored_sha256": "52cb2faf323ee3bd75e57d4de6aae105576e1d406a2921d341484bbd42a41dfb"
     },
     {
       "path": "model/postprocess.py",
