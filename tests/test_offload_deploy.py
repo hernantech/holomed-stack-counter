@@ -135,9 +135,9 @@ class DeploymentTests(unittest.TestCase):
             self.assertFalse(self.preflight.check_health(path)['ok'])
 
     def test_viewer_listener_requires_explicit_loopback_or_tailnet_ip(self):
-        for host in ('127.0.0.1', 'orin.example'):
+        for host in ('127.0.0.1', '100.64.0.10'):    # 100.64.0.10: a Tailscale-range (100.64.0.0/10) sample, no real host
             self.assertTrue(self.preflight.check_viewers(8770, host, '/data/viewers', 8)['ok'])
-        for host in ('0.0.0.0', '192.168.1.20', 'cloud.example.com', 'bad'):
+        for host in ('0.0.0.0', '192.168.1.20', '192.0.2.10', 'cloud.example.com', 'bad'):
             self.assertFalse(self.preflight.check_viewers(8770, host, '/data/viewers', 8)['ok'])
         self.assertFalse(self.preflight.check_viewers(8770, '127.0.0.1', '', 8)['ok'])
         self.assertFalse(self.preflight.check_viewers(8770, '127.0.0.1', '/data/viewers', 0)['ok'])
@@ -181,14 +181,14 @@ class DeploymentTests(unittest.TestCase):
             fake.chmod(0o755)
             env = {**os.environ, 'PATH': d + ':' + os.environ['PATH'],
                    'HOLOMED_EDGE': '100.64.0.1:8771', 'HOLOMED_FINGERPRINT': 'ab' * 32,
-                   'HOLOMED_VIEWERS': '8770', 'HOLOMED_VIEWER_HOST': 'orin.example',
+                   'HOLOMED_VIEWERS': '8770', 'HOLOMED_VIEWER_HOST': '100.64.0.10',
                    'HOLOMED_VIEWER_FOLDER': '/data/viewers', 'HOLOMED_MAX_VIEWERS': '6'}
             result = subprocess.run(['sh', 'deploy/cloud/entrypoint.sh', '--synthetic'], cwd=ROOT,
                                     env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             args = result.stdout.splitlines()
             self.assertEqual(args[args.index('--viewers') + 1], '8770')
-            self.assertEqual(args[args.index('--viewer-host') + 1], 'orin.example')
+            self.assertEqual(args[args.index('--viewer-host') + 1], '100.64.0.10')
             self.assertEqual(args[args.index('--viewer-folder') + 1], '/data/viewers')
             self.assertEqual(args[args.index('--max-viewers') + 1], '6')
             self.assertNotIn('--bundle', args)
