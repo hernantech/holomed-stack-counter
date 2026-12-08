@@ -23,7 +23,8 @@ Usage:
   python tools/fetch_models.py --list                # what is present / missing / wrong, no transfers
   python tools/fetch_models.py --source s3           # force one source kind (mirror | workstation | s3 | hf | export)
   python tools/fetch_models.py --dest DIR            # fetch into another root (default: $HOLOMED_ROOT, else this checkout)
-  python tools/fetch_models.py --group app           # only what the Qt app needs: seg7_432 + phase2 + pool (~1.7 GB)
+  python tools/fetch_models.py --group app           # only what the Qt app needs: seg7_432 + phase2 + pool (~1.7 GB;
+                                                     # the packaged app ships pool itself, so there app = seg7_432 + phase2)
   python tools/fetch_models.py --bundle              # all runtime models from the release bundle (needs a team AWS key; see --setup-s3)
 S3 with your own org AWS key (no aws CLI or boto3 needed):
   python tools/fetch_models.py --setup-s3            # paste your access key once -> ~/.aws/credentials [holomed] (chmod 600)
@@ -49,7 +50,9 @@ MANIFEST = os.path.join(ROOT, 'models.json')
 ORDER = ('local', 'mirror', 'workstation', 's3', 's3-tar', 's3-files', 'hf', 'export')
 BUNDLED = os.path.isfile(os.path.join(ROOT, 'BUNDLE.json'))   # running from inside the packaged app (mac/packaging)
 APP_MASK = 'seg7_432'                                          # group "app" = the default mask model + phase2 + pool
-APP_GROUPS = ('phase2', 'pool')
+# The packaged app ships the pool files in its code root, not the data root: its "app" set (also its default) leaves
+# them out, so --list there does not report them missing.
+APP_GROUPS = ('phase2',) if BUNDLED else ('phase2', 'pool')
 DEFAULT_GROUPS = ['phase1', 'phase2', 'pool']                  # what the live apps need
 
 
@@ -323,7 +326,7 @@ def iam_policy(items, M):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--group', action='append', help='phase1 | phase2 | pool | app (seg7_432 + phase2 + pool) | eval | engines | '
+    ap.add_argument('--group', action='append', help='phase1 | phase2 | pool | app (seg7_432 + phase2 + pool; no pool inside the packaged app) | eval | engines | '
                     'train | extra | all (default phase1 + phase2 + pool; the release bundle inside the packaged app)')
     ap.add_argument('--only', default='', help='comma list of item ids')
     ap.add_argument('--list', action='store_true')
