@@ -62,4 +62,4 @@ EOF
 if [ -d "$MAIN_CHECKOUT/top_model_serving/onnx" ]; then
   rsync -a --partial --bwlimit=6000 --exclude 0_seg7_432 -e "${SSH[*]}" "$MAIN_CHECKOUT/top_model_serving/onnx/" "$AGX:$DEST/top_model_serving/onnx/"
 fi
-"${SSH[@]}" "$AGX" "cd ~/$DEST && ~/colsr/venv/bin/python tools/fetch_models.py --list --group phase1 --group phase2 --group extra --dest ~/$DEST"
+"${SSH[@]}" "$AGX" "cd ~/$DEST && ~/colsr/venv/bin/python tools/fetch_models.py --list --group phase1 --group phase2 --group extra --group pool --dest ~/$DEST"
