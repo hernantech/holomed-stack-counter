@@ -104,6 +104,17 @@ def missing_weights(mask=True, counter=True):
         return os.path.isfile(p)
     return [dict(label=lab, path=p) for lab, p, d in required_weights(mask, counter) if not present(p, d)]
 
+
+POOL_ASSETS = ('meta.json', 'pca.npz', 'released_pca.npz', 'released_tokens_meta.json', 'released_tokens_rq96_meta.json')
+
+
+def missing_pool():
+    """The pool v1 assets the counter reads from the code root (POOL/assets) that are not there, as repo paths. They are not
+    in git (python3 tools/fetch_models.py --group pool) and the packaged app ships them, so this matters in a checkout only.
+    Not part of missing_weights(): the setup screen installs the model bundle, which does not hold them."""
+    return [os.path.join('quinn_quentin_pool_v1', 'assets', f) for f in POOL_ASSETS
+            if not os.path.isfile(os.path.join(POOL, 'assets', f))]
+
 _INSTALLED = {}
 _SINK = []  # extended run_qset outputs of the current MacCounter.count() call, in call order
 
@@ -287,6 +298,9 @@ def install(device='auto'):
         def __init__(self, ckpt=CKPT, papers=PAPERS, device=device, precision='fp32', deploy=POOL, field_thread=True):
             if precision != 'fp32':
                 raise SystemExit('Mac runner is fp32 only (the fp16 path is CUDA autocast; on the Orin it failed its rule anyway)')
+            gone = missing_pool() if deploy == POOL else []
+            if gone:                        # the GUI shows this as "counter load failed: ..."; qq raises it
+                raise FileNotFoundError(f'pool v1 files missing ({", ".join(gone)}): run python3 tools/fetch_models.py --group pool')
             requested = device
             device, note = resolve_device(device)
             if device not in ('cpu', 'cuda'):
