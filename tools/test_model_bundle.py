@@ -191,6 +191,28 @@ class BundleTests(unittest.TestCase):
         self.assertTrue(bundle.installed(self.dest, self.m))
         self.assert_clean()
 
+    def test_installed_or_adoptable_bundle_needs_no_bucket_or_key(self):
+        # A prefilled data volume (the cloud worker: no AWS key, no HOLOMED_MODELS_BUCKET) must start without either.
+        with patch.object(bundle, 'download', side_effect=self.fake_download):
+            self.install()
+        for name in ('HOLOMED_MODELS_BUCKET', *CRED_ENV):
+            os.environ.pop(name)                  # setUp's patch.dict restores them
+        guards = [patch.object(bundle.site_config, name, side_effect=AssertionError('bucket looked up'))
+                  for name in ('get', 'require')]
+        guards += [patch.object(bundle, 'credentials', side_effect=AssertionError('AWS key looked up')),
+                   patch.object(bundle.s3lite, 'get', side_effect=AssertionError('unexpected network'))]
+        for g in guards:
+            g.start()
+            self.addCleanup(g.stop)
+        lines = []
+        bundle.install(self.dest, self.manifest, log=lines.append)          # valid receipt: returns at once
+        self.assertIn('All runtime models are already installed. No download needed.', lines)
+        (self.dest / bundle.RECEIPT).unlink()                               # files verified again, no download
+        lines = []
+        bundle.install(self.dest, self.manifest, log=lines.append)
+        self.assertIn('Existing runtime models verified. No download needed.', lines)
+        self.assertTrue(bundle.installed(self.dest, self.m))
+
     def test_no_aws_key_asks_for_one_without_downloading(self):
         for name in CRED_ENV:
             os.environ.pop(name)                  # setUp's patch.dict restores them
