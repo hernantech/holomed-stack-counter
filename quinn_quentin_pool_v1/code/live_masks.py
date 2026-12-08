@@ -6,7 +6,7 @@ image into ~/colsr_count/pydeps, PYTHONPATH), rfdetr_post.py pre/post (device co
 cv2 resize path; classes forcep, forcep_stack, fork, retractor, scalpel, suction, tweezer), conf 0.5, masks bilinear
 to 1080p > 0.
 
-Stack-mask rules (DEPLOY_LOG pre-registration):
+Stack-mask rules (pre-registered before the Orin deployment):
   any     union of instances (any class) with >= 50 % of their area inside the stack region, not clipped  (primary)
   forcep  same, classes forcep / forcep_stack only
   clip    'any' clipped to the region

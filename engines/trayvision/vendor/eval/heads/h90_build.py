@@ -8,9 +8,9 @@ TIPS-DOWN sets from existing labels, no new labelling.
 Augmentation: CoLSR's ODVG train transform is RandomHorizontalFlip + RandomResize only (no vertical flip, no rotation), so the e11 recipe already
 trains without vertical/180 flips; left-right flip keeps tips-down crops tips-down. No small-rotation augmentation is added (CoLSR has none).
   python3 h90_build.py -> scratchpad/{colsr_hinge_td_set(.tar), colsr_hinge_set_tdd, live_hinge_set_tdd, s29_hinge_set_tdd}, results/h90_tips_down_2026-10-29/decisions.json"""
-import json, os, shutil, tarfile, sys
+import json, os, shutil, tarfile, sys, tempfile
 import cv2
-SP = '/private/tmp/claude-503/-Users-user-ClaudeTools/fec4beca-81e4-4332-9e2e-dc793ce00a80/scratchpad'
+SP = os.environ.get('TV_SCRATCH') or os.path.join(tempfile.gettempdir(), 'tv_scratch')
 HERE = os.path.dirname(os.path.abspath(__file__)); OUTR = f'{HERE}/results/h90_tips_down_2026-10-29'
 LM = f'{SP}/lm_v4c_r2_set/labels'
 sys.path.insert(0, HERE); import landmark_median as LMM

@@ -5,7 +5,7 @@ RtspCapture pattern (rtspsrc ! depay ! parse ! nvv4l2decoder ! nvvidconv ! appsi
   - codec from the camera's SDP (the .102 N803-HS5X sends H.265 although ONVIF GetProfiles says H264);
   - full-resolution BGRx out of nvvidconv (VIC does NV12 -> BGRx; no VIC scaling, its 4K -> 1080p filters are not
     INTER_AREA); read() returns the newest frame as BGR at source size, and the counter then does the validated
-    cv2 INTER_AREA 4K -> 1080p (bit-exact vs the Mayo eval frames, DEPLOY_LOG 11:50);
+    cv2 INTER_AREA 4K -> 1080p (bit-exact vs the Mayo eval frames, measured on the Orin);
   - appsink drop=true max-buffers=1: one newest frame, nothing queues; rtspsrc over TCP (WiFi), latency 200 ms;
   - optional credentials from a 0600 file (`user:password` on one line), injected into the URL in memory only and never
     printed (the URL in logs / name is always the credential-free one). .102 needs none (DESCRIBE answers 200).

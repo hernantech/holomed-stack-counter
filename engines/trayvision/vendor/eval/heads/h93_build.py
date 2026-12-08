@@ -5,8 +5,8 @@ decisions in results/h90_tips_down_2026-10-29/decisions.json; same 83 val crops 
   hinge: colsr_hinge_td_set (H90)
 Representation 'tns' = structure-tensor 3ch from H92's tensor_maps (Sobel 3, Gaussian sigma 2.5) with the coordinator's channels:
   ((cos2θ·coh+1)/2, (sin2θ·coh+1)/2, coh) inside the island (non-black pixels), 0 outside. Same boxes, same file names."""
-import json, os, re, shutil, tarfile, cv2, numpy as np
-SP = '/private/tmp/claude-503/-Users-user-ClaudeTools/fec4beca-81e4-4332-9e2e-dc793ce00a80/scratchpad'; HERE = os.path.dirname(os.path.abspath(__file__))
+import json, os, re, shutil, tarfile, tempfile, cv2, numpy as np
+SP = os.environ.get('TV_SCRATCH') or os.path.join(tempfile.gettempdir(), 'tv_scratch'); HERE = os.path.dirname(os.path.abspath(__file__))
 DEC = json.load(open(f'{HERE}/results/h90_tips_down_2026-10-29/decisions.json')); LM = f'{SP}/lm_v4c_r2_set/labels'
 VALFLIP = {k.split('/')[-1]: v['det_flip'] for k, v in DEC.items() if k.startswith('colsr_hinge_set_tdd/val/')}
 def lab(stem):

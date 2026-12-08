@@ -12,15 +12,16 @@ bilinear + anti-alias.  Masks (fg_chroma, target): nearest at the crop-pixel cen
 ALL channels (contract), i.e. c2 = s2 = 0 there (decodes to -1, not neutral): the trainer can rebuild the in-image
 window from roi + frame width/height.
 
-  taskset -c 0-18 /home/user/miniconda3/bin/python build_field_cache.py [--workers 10]
+  taskset -c 0-18 ~/miniconda3/bin/python build_field_cache.py [--workers 10]      (paths under $HOLOMED_WORK, default ~/holomed)
 """
 import argparse, collections, hashlib, json, math, os, sys, time
 from multiprocessing import Pool
 import cv2, numpy as np
 
-R = "/home/user/holomed/colsr_fusion"
-TOOL = "/home/user/holomed/colsr_stackgen/tools/orient_field.py"
-RT230 = "/home/user/holomed/or_foundation/mock_layout/dataset400/rt230"
+WORK = os.path.expanduser(os.environ.get("HOLOMED_WORK", "~/holomed"))
+R = os.path.join(WORK, "colsr_fusion")
+TOOL = os.path.join(WORK, "colsr_stackgen", "tools", "orient_field.py")
+RT230 = os.path.join(WORK, "or_foundation", "mock_layout", "dataset400", "rt230")
 S = 384
 CH = ["c2", "s2", "log_energy", "fg_chroma", "grey_L", "target_mask"]
 OUTD = f"{R}/cache/field"; MM = f"{OUTD}/field.u8"

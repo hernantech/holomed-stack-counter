@@ -11,13 +11,15 @@
 #                a remote worker such as the H100); the engine image is not needed or checked
 #   --keep-boot  leave holomed-portal.service's enable/disable state as it is (a deploy otherwise enables it at boot)
 #
-# Env: THOR (default user@thor.example).
+# Env: THOR, the Thor's ssh target (default: HOLOMED_THOR from the site config, tools/site_env.sh).
 #
 # Layout on the Thor (~/holomed):
-#   releases/<sha>/      `git archive` of the commit; releases/current -> the live one
+#   releases/<sha>/      `git archive` of the commit, plus the fetched pool files that are not in git (tools/moved_files.sh
+#                        pool; fetch them with python3 tools/fetch_models.py --group pool); releases/current -> the live one
 #   service/             run_portal.sh (from this checkout's deploy/thor/)
-#   state/live/          site.env (site settings, never overwritten), worker_token, portal/ (TLS cert, paired
-#                        devices), box.env (written here), box/ (engine run dir), portal.log, DEPLOYED
+#   state/live/          site.env (site settings, never overwritten; the portal's, not the site config of THOR above),
+#                        worker_token, portal/ (TLS cert, paired devices), box.env (written here), box/ (engine run dir),
+#                        portal.log, DEPLOYED
 #
 # What is built: holomed-box:<sha>, a thin worker layer (offload/, deploy/box/) on the engine image, on the Thor.
 # What is NOT built: the engine image holomed-tvbox:v1. If engines/trayvision or colsr changed since that image's
@@ -26,7 +28,6 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(git -C "$HERE" rev-parse --show-toplevel)
-THOR=${THOR:-user@thor.example}
 SSH=(ssh -o ControlMaster=no -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=15)
 ACTION=deploy
 REV=HEAD
@@ -38,11 +39,14 @@ for arg in "$@"; do
         --rollback) ACTION=rollback ;;
         --no-box) NO_BOX=1 ;;
         --keep-boot) KEEP_BOOT=1 ;;
-        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
         -*) echo "unknown option $arg (see --help)" >&2; exit 2 ;;
         *) REV=$arg ;;
     esac
 done
+. "$REPO/tools/site_env.sh"
+THOR=${THOR:-${HOLOMED_THOR:-}}
+[ -n "$THOR" ] || site_require HOLOMED_THOR 'the ssh target (user@host) of the Jetson AGX Thor, the camera-side box; or set THOR'
 
 # Runs on the Thor for every action; prints what is live.
 read -r -d '' REMOTE_STATUS <<'EOF' || true
@@ -87,8 +91,10 @@ fi
 
 SHA=$(git -C "$REPO" rev-parse --short "$REV")
 if [ "$REV" = HEAD ] && [ -n "$(git -C "$REPO" status --porcelain -- offload mac deploy/box deploy/cloud engines tools)" ]; then
-    echo "warning: uncommitted changes are NOT shipped (the release is git archive of $SHA)" >&2
+    echo "warning: uncommitted changes are NOT shipped (the release is git archive of $SHA, plus the fetched pool files)" >&2
 fi
+# Not in git, so shipped beside the archive. Checked before anything changes on the Thor.
+MOVED=$(bash "$REPO/tools/moved_files.sh" --check pool)
 
 # The engine image is reused. Stop if its code changed since the commit it was built from. (Not needed with --no-box.)
 ENGINE_REV=
@@ -108,8 +114,11 @@ else
     echo "deploying $SHA to $THOR (--no-box: no box container is built or started)"
 fi
 
-# 1. the release, and the service files from this checkout
+# 1. the release (+ the fetched pool files, from this checkout's working tree), and the service files from this checkout
 git -C "$REPO" archive --format=tar "$REV" | "${SSH[@]}" "$THOR" "mkdir -p ~/holomed/releases/$SHA ~/holomed/service ~/.config/systemd/user && tar -xf - -C ~/holomed/releases/$SHA"
+# shellcheck disable=SC2086  # MOVED: repo-relative paths without blanks, one per word
+(cd "$REPO" && COPYFILE_DISABLE=1 tar -cf - $MOVED) | "${SSH[@]}" "$THOR" "tar -xf - -C ~/holomed/releases/$SHA"
+echo "shipped git archive of $SHA and $(echo "$MOVED" | wc -l | tr -d ' ') fetched pool files to ~/holomed/releases/$SHA"
 "${SSH[@]}" "$THOR" "cat > ~/holomed/service/run_portal.sh && chmod 755 ~/holomed/service/run_portal.sh" < "$HERE/run_portal.sh"
 "${SSH[@]}" "$THOR" "cat > ~/.config/systemd/user/holomed-portal.service" < "$HERE/holomed-portal.service"
 

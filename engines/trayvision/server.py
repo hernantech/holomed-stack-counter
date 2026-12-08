@@ -129,7 +129,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if retry_after: self.send_header('Retry-After', str(retry_after))
         self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
-        if self.path == '/models': return self.send(200, dict(schema=SCHEMA, engine=dict(ENGINE, source='vendor/VENDOR_SOURCE'), models=[MODEL]))
+        if self.path == '/models': return self.send(200, dict(schema=SCHEMA, engine=dict(ENGINE, source='vendor/'), models=[MODEL]))
         if self.path == '/health':
             tail = open(LOG).read()[-600:].splitlines()[-4:] if os.path.exists(LOG) else []
             return self.send(200, dict(schema=SCHEMA, ready=ST['ready'], error=ST['error'], process_alive=PROC[0] is not None and PROC[0].poll() is None,

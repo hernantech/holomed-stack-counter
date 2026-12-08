@@ -1,13 +1,38 @@
-"""Install the immutable v1.35 product, from a local archive or the private mirror."""
+"""Install the immutable v1.35 product, from a local archive or the private mirror.
+
+The mirror's URL is not in the repository: --url, else HOLOMED_NEEDLE_ARCHIVE_URL from the environment, else from the
+site config (tools/site_config.py: ~/.config/holomed/site.env) when this runs from a checkout. The archive's SHA256
+stays pinned in model.json whatever the URL."""
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import shutil
+import sys
 import tarfile
 import tempfile
 import urllib.request
 
 from .server import MANIFEST, ROOT, verify_product
+
+URL_KEY = 'HOLOMED_NEEDLE_ARCHIVE_URL'
+URL_PURPOSE = 'the URL of the needlebox v1.35 archive (or pass --archive FILE or --url URL)'
+
+
+def archive_url():
+    """The mirror's URL: the environment, else the site config when tools/ is next to this package (a checkout; the
+    engine image has no tools/, so there only the environment counts). Exits naming the key when it is unset."""
+    url = os.environ.get(URL_KEY, '').strip()
+    if url:
+        return url
+    tools = ROOT.parents[1] / 'tools'
+    if (tools / 'site_config.py').is_file():
+        if str(tools) not in sys.path:
+            sys.path.insert(0, str(tools))
+        import site_config
+        return site_config.require(URL_KEY, URL_PURPOSE)
+    raise SystemExit(f'{URL_KEY} is not set: export {URL_KEY}=https://... (this copy has no tools/site_config.py, so no '
+                     f'site.env file is read); it is {URL_PURPOSE}.')
 
 
 def install(archive, dest):
@@ -42,7 +67,7 @@ def install(archive, dest):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--archive', type=Path, help='already downloaded needlebox-v1.35.tar.gz')
-    parser.add_argument('--url', default=MANIFEST['archive_url'], help='private archive mirror; hash stays pinned')
+    parser.add_argument('--url', help=f'private archive mirror (default: {URL_KEY} from the site config); hash stays pinned')
     parser.add_argument('--dest', type=Path, default=ROOT / 'product')
     parser.add_argument('--verify-only', action='store_true')
     args = parser.parse_args()
@@ -51,9 +76,10 @@ def main():
     elif args.archive:
         install(args.archive, args.dest)
     else:
+        url = args.url or archive_url()
         with tempfile.TemporaryDirectory(prefix='needlebox-download-') as tmp:
             archive = Path(tmp) / 'needlebox-v1.35.tar.gz'
-            with urllib.request.urlopen(args.url, timeout=60) as source, archive.open('wb') as out:
+            with urllib.request.urlopen(url, timeout=60) as source, archive.open('wb') as out:
                 shutil.copyfileobj(source, out)
             install(archive, args.dest)
     print(f'v1.35 product verified: {args.dest.resolve()}')

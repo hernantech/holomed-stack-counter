@@ -17,7 +17,7 @@ scripts/ensemble_v2.py read) or real_eval/real_v2_full/<run>/ (full); caches in 
 links there); ensembles real_eval/real_v2/score/_ens_<name>.json.
 
   taskset -c 0-18 env OMP_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false CUDA_VISIBLE_DEVICES=1 \\
-      /home/user/miniconda3/envs/surgcount/bin/python scripts/real_v2.py score --run P1b_nonc2k_released_s0 [--full]
+      ~/miniconda3/envs/surgcount/bin/python scripts/real_v2.py score --run P1b_nonc2k_released_s0 [--full]
   ... score --run <name> --geom s2430        (scale-matched, + exact SAM-mask variant -> real_eval/real_v2/score_s2430/<run>/)
   ... score --run <name> --exact             (s1920 + exact variant -> real_eval/real_v2/score_exact1920/<run>/)
   python scripts/real_v2.py summary RUN [RUN ...] [--full] [--geom s2430] [--exact]
@@ -25,7 +25,8 @@ links there); ensembles real_eval/real_v2/score/_ens_<name>.json.
 """
 import argparse, csv, json, os, sys
 
-ROOT = os.environ.get('CF_ROOT', '/home/user/holomed/colsr_fusion')
+WORK = os.path.expanduser(os.environ.get('HOLOMED_WORK', '~/holomed'))
+ROOT = os.environ.get('CF_ROOT', os.path.join(WORK, 'colsr_fusion'))
 V2 = f'{ROOT}/real_eval/real_v2'
 STACKS = (5, 8, 13)
 KEYS = ['dsum_poly', 'cls_poly', 'set_poly', 'strip_poly', 'cls', 'dsum', 'colsr_poly', 'dsum_pm_poly',
@@ -100,7 +101,7 @@ def _prep_one(arg):
     import cv2
     f, od = arg
     cv2.setNumThreads(1)
-    im = cv2.imread(f'/home/user/holomed/cvat_share/AccurateCountRaw_frames/AccurateCountRaw_{f}.png')
+    im = cv2.imread(f'{WORK}/cvat_share/AccurateCountRaw_frames/AccurateCountRaw_{f}.png')
     im = cv2.resize(im, (2430, 1367), interpolation=cv2.INTER_AREA)[Y2430:Y2430 + 1080, 0:1920]
     cv2.imwrite(f'{od}/_frames/AccurateCountRaw_{f}.png', im)
 

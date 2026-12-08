@@ -35,8 +35,9 @@ import torch
 import torch.nn.functional as F
 from torchvision.ops import roi_align
 
-ROOT = os.environ.get('CF_ROOT', '/home/user/holomed/colsr_fusion')
-PAPERS = os.environ.get('CF_PAPERS', '/home/user/holomed/papers')
+WORK = os.path.expanduser(os.environ.get('HOLOMED_WORK', '~/holomed'))
+ROOT = os.environ.get('CF_ROOT', os.path.join(WORK, 'colsr_fusion'))
+PAPERS = os.environ.get('CF_PAPERS', os.path.join(WORK, 'papers'))
 sys.path.insert(0, f'{ROOT}/scripts')
 from cache_colsr_feats import crop_level  # noqa: E402
 

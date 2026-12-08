@@ -1,11 +1,11 @@
 """h90_tonight_crops.py - island crops of tonight's live 6+ counts (offline masks from the six-panel worker, gallery_live/offline/qq), largest island
 per frame, rule-canonical (wider end up, island_cascade crop) -> scratchpad/live_tonight_set, and tips-down by detected tips -> live_tonight_set_tdd.
 Truth = Sean's reconciled count (axes_live.csv); hand frames dropped. truth json -> results/h90_tips_down_2026-10-29/tonight_truth.json"""
-import json, os, glob, shutil, cv2, numpy as np, pandas as pd, sys
+import json, os, glob, shutil, tempfile, cv2, numpy as np, pandas as pd, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import landmark_median as LMM
 from build_lm_v2b_dataset import canonicalise
-SP = '/private/tmp/claude-503/-Users-user-ClaudeTools/fec4beca-81e4-4332-9e2e-dc793ce00a80/scratchpad'
+SP = os.environ.get('TV_SCRATCH') or os.path.join(tempfile.gettempdir(), 'tv_scratch')
 R = os.path.join(HERE, '../app/runs/live_1029_1951_noflip/recordings/20261029_195522'); G = f'{R}/gallery_live'
 fm = json.load(open(f'{G}/frame_map.json')); ax = pd.read_csv(f'{R}/axes_live.csv').set_index('k')
 model = LMM.load_model(threads=6)

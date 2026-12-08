@@ -6,7 +6,7 @@
 #   ~/holomed/deployment/tablet/jetson/holomed_gui.sh [app.py flags, e.g. --source cam129]     (default --source cam102)
 #   stop:   tmux send-keys -t holomed_gui C-c        (clean: the RTSP session is torn down, a recording is finalized)
 #   log:    ~/holomed/logs/holomed_gui.log
-#   web UI: 127.0.0.1:8765 on the Jetson only; from the Mac: ssh -N -L 8765:127.0.0.1:8765 user@agx, then http://127.0.0.1:8765/
+#   web UI: 127.0.0.1:8765 on the Jetson only; from the Mac: ssh -N -L 8765:127.0.0.1:8765 $HOLOMED_AGX, then http://127.0.0.1:8765/
 #
 # Environment: SESSION (holomed_gui), TABLET_PORT (8770), TABLET_HOST (the tailnet address), WEB_PORT (8765),
 # TABLET_FOLDER (~/colsr_count/tablet/link: the iPad's pairing), HOLOMED_SERVER_NAME ("Jetson AGX Orin"). For tests without a
