@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
-"""Build and install the public runtime model bundle. Python stdlib only.
+"""Build and install the runtime model bundle. It is team-only: the archive lives in the team's private S3 bucket and
+downloads with a team member's AWS key. Python stdlib only.
 
-Build: python tools/model_bundle.py build --version 0.3.0 --url HTTPS_URL
-Install: python tools/fetch_models.py --bundle [--dest DATA_ROOT]
+Install: python3 tools/fetch_models.py --bundle [--dest DATA_ROOT]
+  Downloads s3://<HOLOMED_MODELS_BUCKET>/<key in models-bundle.json> with a signed request (tools/s3lite.py). The bucket
+  name comes from the site config (tools/site_config.py: the environment, ~/.config/holomed/site.env, or the site.env the
+  Mac app build writes). The key: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, else profile $AWS_PROFILE (default holomed),
+  else [default], in ~/.aws/credentials; python3 tools/fetch_models.py --setup-s3 stores one. Then checks the archive's
+  sha256, unpacks and checks every model, installs them under DATA_ROOT and writes a receipt.
+Build: python3 tools/model_bundle.py build --version 0.4.0 --key releases/0.4.0/ARCHIVE.tar.gz [--region us-west-2]
+  Packs the models into dist/ARCHIVE.tar.gz (--output to change) and rewrites models-bundle.json (key, region, size,
+  sha256, files). Uploading stays a manual step: upload with the aws CLI using the team key, to that key in the bucket:
+    aws s3 cp dist/ARCHIVE.tar.gz "s3://$HOLOMED_MODELS_BUCKET/releases/0.4.0/ARCHIVE.tar.gz"
 Only phase1 + phase2 from models.json ship: no training checkpoints, data or secrets.
 """
 import argparse
@@ -13,18 +22,45 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import signal
 import sys
 import tarfile
 import tempfile
 import time
-import urllib.request
+import urllib.error
+
+import s3lite          # tools/ is on sys.path in every caller (fetch_models.py, the Mac app, the tests, this script)
+import site_config
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / 'models-bundle.json'
 RECEIPT = '.models-bundle-installed.json'
 CHUNK = 4 * 1024 * 1024
+REGION = 'us-west-2'
+# Every BundleAccessError message contains this sentence; the Mac app's setup screen looks for it to ask for a key.
+ACCESS_HINT = 'The models are available to team members with an AWS key'
+
+
+class BundleAccessError(OSError):
+    """No AWS key, or S3 refused the key (HTTP 403 or 404). An OSError, so fetch_models --bundle reports it as a failed setup."""
+
+
+def aws_profile():
+    """The AWS profile the bundle download reads, like fetch_models --profile: $AWS_PROFILE, else holomed."""
+    return os.environ.get('AWS_PROFILE') or 'holomed'
+
+
+def credentials():
+    """The AWS key the download would use (s3lite: environment first, then the profile, then [default]), or None."""
+    return s3lite.credentials(aws_profile())
+
+
+def access_error(problem):
+    return BundleAccessError(
+        f'{problem}. {ACCESS_HINT}: add yours with `python3 tools/fetch_models.py --setup-s3`, or in the packaged app '
+        f'`HolomedStackCounter.app/Contents/MacOS/fetch-models --setup-s3` (it is stored as AWS profile [{aws_profile()}])')
 
 
 def digest(path):
@@ -40,8 +76,10 @@ def read_manifest(path=MANIFEST):
         m = json.load(f)
     if m.get('schema') != 1 or not m.get('files') or m.get('size', 0) <= 0:
         raise ValueError('Invalid model bundle manifest')
-    if not m['url'].startswith('https://'):
-        raise ValueError('The model bundle requires an HTTPS URL')
+    key, region = m.get('key'), m.get('region')
+    if not isinstance(key, str) or not key or key.startswith('/') or '..' in key.split('/') \
+            or not isinstance(region, str) or not re.fullmatch(r'[a-z0-9-]+', region):
+        raise ValueError('The model bundle manifest needs an S3 object key and region')
     seen = set()
     for entry in m['files']:
         name = entry['path']
@@ -111,10 +149,22 @@ def install_lock(dest, log):
 
 
 def download(m, target, log):
-    log('Downloading models from ' + m['url'])
-    request = urllib.request.Request(m['url'], headers={'User-Agent': 'HolomedStackCounter/0.3'})
+    """Signed GET of the archive with the team member's AWS key into target, checking its size and sha256."""
+    bucket = site_config.require('HOLOMED_MODELS_BUCKET', 'the S3 bucket of the runtime model bundle')
+    cred = credentials()
+    if not cred:
+        raise access_error(f'No AWS key found (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, or profile [{aws_profile()}] '
+                           'or [default] in ~/.aws/credentials)')
+    log(f'Downloading models from s3://{bucket}/{m["key"]} with the AWS key from {cred["source"]}')
+    try:
+        response = s3lite.get(bucket, m['region'], m['key'], cred)
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 404):       # S3 answers 403, not 404, for a missing object the key may not list
+            raise access_error(f'S3 refused the AWS key from {cred["source"]} for s3://{bucket}/{m["key"]} '
+                               f'(HTTP {e.code})') from None
+        raise
     h, done, last = hashlib.sha256(), 0, 0.0
-    with urllib.request.urlopen(request, timeout=60) as response, open(target, 'wb') as f:
+    with response, open(target, 'wb') as f:
         if response.status != 200 or not response.geturl().startswith('https://'):
             raise ValueError('Model download did not return an HTTPS 200 response')
         while True:
@@ -197,7 +247,7 @@ def install(dest, manifest=MANIFEST, log=print):
         log('Models ready. Opening the counter…')
 
 
-def build(source, output, version, url, manifest):
+def build(source, output, version, key, region, manifest):
     source, output = Path(source).resolve(), Path(output)
     registry = json.loads((ROOT / 'models.json').read_text())
     entries = []
@@ -226,28 +276,32 @@ def build(source, output, version, url, manifest):
         os.replace(partial, output)
     finally:
         partial.unlink(missing_ok=True)
-    m = dict(schema=1, version=version, url=url, size=output.stat().st_size, sha256=digest(output), files=entries)
+    m = dict(schema=1, version=version, key=key, region=region, size=output.stat().st_size, sha256=digest(output), files=entries)
     Path(manifest).write_text(json.dumps(m, indent=2) + '\n')
     output.with_name(output.name + '.sha256').write_text(m['sha256'] + '  ' + output.name + '\n')
     print(f'Built {output}: {m["size"] / 2**30:.2f} GB, {len(entries)} files, sha256 {m["sha256"]}', flush=True)
+    print(f'Upload it with the aws CLI using the team key: aws s3 cp {output} "s3://$HOLOMED_MODELS_BUCKET/{key}"', flush=True)
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('command', choices=('build', 'install'))
     ap.add_argument('--source', default=str(ROOT))
-    ap.add_argument('--output', default=str(ROOT / 'dist' / 'holomed-models-0.3.0.tar.gz'))
+    ap.add_argument('--output', help='the archive to write (default dist/<last part of --key>)')
     ap.add_argument('--version', default='0.3.0')
-    ap.add_argument('--url')
+    ap.add_argument('--key', help='build: the S3 object key the archive will be uploaded to, e.g. releases/0.4.0/ARCHIVE.tar.gz')
+    ap.add_argument('--region', default=REGION, help='build: the bucket region (default %(default)s)')
     ap.add_argument('--manifest', default=str(MANIFEST))
     ap.add_argument('--dest')
     a = ap.parse_args()
     # Quitting the GUI sends SIGTERM to this worker. Let finally remove downloads/staging.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     if a.command == 'build':
-        if not a.url:
-            ap.error('build requires --url')
-        build(a.source, a.output, a.version, a.url, a.manifest)
+        key = (a.key or '').strip('/')
+        if not key or '..' in key.split('/'):
+            ap.error('build requires --key, the S3 object key of the archive (e.g. releases/0.4.0/ARCHIVE.tar.gz)')
+        output = a.output or str(ROOT / 'dist' / PurePosixPath(key).name)
+        build(a.source, output, a.version, key, a.region, a.manifest)
     else:
         if not a.dest:
             ap.error('install requires --dest')
