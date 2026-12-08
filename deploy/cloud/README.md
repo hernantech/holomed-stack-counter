@@ -12,12 +12,8 @@ fp32, TF32 disabled, with the existing counting/tracking math.
 It isolates decoder and inference history per feed, serializes inference fairly, and keeps only the newest pending
 frame per inference-enabled feed. Video-only feeds relay compressed bytes without loading inference models.
 
-**Current H100 deployment (2026-11-02):** application `5c17809` (image `holomed-cloud:5c178095a2af-campaign`) is healthy and connected, with 19 enabled model choices: the 17 below plus `campaign_k1_mp1` (MP1 seven-family classifier) and `campaign_segcls_count_pbmap` (H_PB + PB-MAP image count, the only campaign recipe with `counter_supported`). See the [adapters rollout record](campaign-adapters-rollout-2026-11-02.md). Rolled out on the Flex-start clone `holomed-h100-use4a`; repeat it on `h100x1-flex-euw3a` with the same identities.
-
-**Previous (2026-10-29):** application `ac25d48` was healthy and connected, with 17 enabled model choices.
-Ten campaign recipes run through the isolated loopback CUDA service using existing checkpoints. Their source qualification
-remains failed/pending; availability is explicitly experimental. They require native 3840×2160 input and bypass legacy
-counting. See the [rollout and rollback record](campaign-rollout-2026-10-29.md) and
+Campaign recipes run through an isolated loopback CUDA service using existing checkpoints. Their availability is
+explicitly experimental: they require native 3840×2160 input and bypass legacy counting. See the
 [client selection/rebuild guide](../../docs/cloud-client-guide.md#experimental-campaign-recipes).
 
 ## Pinned stack and compatibility
@@ -49,16 +45,16 @@ The pinned checkout and inference algorithms are untouched. The runtime contains
 
 Top-level model dependencies and build tools have exact version pins; apt packages and transitive Python dependencies
 still follow their repositories. For release reproducibility, retain the built image digest and resolved `pip freeze`
-alongside the source commit. Images are not published to a registry by this change; the dated rollout records identify
-the exact locally built images and bounded GPU checks that have actually passed.
+alongside the source commit. Images are not published to a registry; record the digest of each image you deploy.
 
 For the separately installed SAM3.1 backend, see [the optional SAM3.1 image and checkpoint recipe](SAM31.md).
 It derives from the existing image, verifies all added wheel hashes, and preserves the validated base dependencies.
 
 The needle counter model runs as its own engine container beside this worker (`HOLOMED_ENGINES` entry
 `needlebox=http://127.0.0.1:8785`). Its image, weights and checks are in
-[engines/needlebox/README.md](../../engines/needlebox/README.md); `engines/needlebox/rollout_cloud.sh` builds it on this
-host, swaps it in for the engine on port 8785, moves the worker to matching code and can roll both back.
+[engines/needlebox/README.md](../../engines/needlebox/README.md); `engines/needlebox/rollout_cloud.sh` (target `HOST`, else
+`HOLOMED_H100` from the site config) builds it on this host, swaps it in for the engine on port 8785, moves the worker to
+matching code and can roll both back.
 
 ## Host prerequisites
 
@@ -89,9 +85,8 @@ tailscale ping JETSON_TAILNET_NAME
 docker run --rm --gpus all nvidia/cuda:12.8.1-runtime-ubuntu22.04 nvidia-smi
 ```
 
-The initial H100 inspection on 2026-10-27 found Ubuntu 22.04 x86_64, driver 580.178.04 and toolkit 12.9 before Docker
-and Tailscale were installed for the subsequent live deployment. It lacked `libnvcuvid`/`libnvidia-encode`; host FFmpeg 4.4
-lacked `fps_mode`. The software decoder needs neither NVDEC nor NVENC. Future
+A GCP H100 host checked during development (Ubuntu 22.04 x86_64, driver 580.178.04, toolkit 12.9) lacked
+`libnvcuvid`/`libnvidia-encode`, and its host FFmpeg 4.4 lacked `fps_mode`. The software decoder needs neither NVDEC nor NVENC. Future
 hardware decode requires matching host video-driver libraries and measured decoder validation; `video` capability
 alone cannot create absent libraries or hardware. `preflight --runtime` reports NVDEC library availability separately.
 
@@ -113,11 +108,13 @@ with os.fdopen(fd, 'w') as f:
     f.write(secrets.token_hex(32) + '\n')
 PY
 python3 -m offload.edge --source none \
-  --viewer-host orin.example --viewer-port 8870 \
-  --worker-host orin.example --worker-port 8871 \
+  --viewer-host EDGE_TAILSCALE_IP --viewer-port 8870 \
+  --worker-host EDGE_TAILSCALE_IP --worker-port 8871 \
   --worker-token-file "$HOME/.config/holomed/cloud-link/worker_token" \
   --folder "$HOME/.config/holomed/cloud-link" --max-viewers 8
 ```
+
+`EDGE_TAILSCALE_IP` is the Jetson's own Tailscale IPv4 address (`tailscale ip -4` on the Jetson).
 
 The `--source none` launch creates the TLS certificate and allows pairing without taking a camera. In another terminal,
 obtain the **complete** certificate fingerprint over trusted SSH/local access:
@@ -135,11 +132,17 @@ pin update. Rotate the worker token on both hosts, then restart the worker when 
 
 ## Build or pull, then run
 
-Build context is the repository root. Initialize the exact pinned submodule, never `--remote`:
+Build context is the repository root. Initialize the exact pinned submodule, never `--remote`. The counter's head
+configs and PCA assets are not in git, and the Dockerfile copies `quinn_quentin_pool_v1/`: a manual `docker build`
+needs `python3 tools/fetch_models.py --group pool` first (a team AWS key, see the top-level README). The scripts that
+ship a `git archive` to the H100 (`engines/needlebox/rollout_cloud.sh`, `engines/trayvision/build_on_h100.sh`) send these
+fetched files with it, plus the TrayVision namer (`--only tv_namer_h219`) where the engine needs it; they stop and print
+the fetch command when a file is missing.
 
 ```bash
 git submodule update --init --recursive colsr/CoLSR
 git submodule status colsr/CoLSR
+python3 tools/fetch_models.py --group pool
 docker build --platform linux/amd64 -f deploy/cloud/Dockerfile -t holomed-cloud:local .
 ```
 
@@ -158,7 +161,7 @@ Create `/etc/holomed/cloud.env` (0600). It contains configuration and a path to 
 
 ```dotenv
 HOLOMED_IMAGE=holomed-cloud:local
-HOLOMED_EDGE=orin.example:8871
+HOLOMED_EDGE=<edge tailscale ip>:8871
 HOLOMED_FINGERPRINT=REPLACE_WITH_FULL_64_HEX_SHA256_FROM_TRUSTED_EDGE
 HOLOMED_TOKEN_PATH=/etc/holomed/worker_token
 HOLOMED_DATA_DIR=/srv/holomed-cloud/data
@@ -187,11 +190,19 @@ docker compose --env-file /etc/holomed/cloud.env -f deploy/cloud/compose.yaml up
 docker compose --env-file /etc/holomed/cloud.env -f deploy/cloud/compose.yaml logs --tail 100 -f worker
 ```
 
-First production launch calls `tools/fetch_models.py --bundle --dest /data`. The existing installer verifies the versioned
-HTTPS archive's immutable size/hash and every member's SHA256 before writing a receipt. Later starts verify the receipt
-and file stats and reuse installed models; changed files trigger re-verification/repair. Interrupted installs can be
-retried. Keep this persistent mount when replacing the container. Internet access to the public model archive is needed
-for initial setup/repair, not AWS credentials. A prefilled, verified volume can run offline. Provision capacity for the
+Every production launch calls `tools/fetch_models.py --bundle --dest /data`. The installer verifies the versioned
+archive's immutable size/hash and every member's SHA256 before writing a receipt. Later starts verify the receipt and
+file stats and reuse installed models; changed files trigger re-verification/repair. Interrupted installs can be
+retried. Keep this persistent mount when replacing the container. The archive is in the team's private models bucket,
+so downloading it needs a team AWS key (read access to `HOLOMED_MODELS_BUCKET`); the image holds no credentials. Prefill
+the volume from the host with a team key, then hand it to the container's identity:
+
+```bash
+python3 tools/fetch_models.py --bundle --dest /srv/holomed-cloud/data
+sudo chown -R 10001:10001 /srv/holomed-cloud/data
+```
+
+A prefilled, verified volume runs offline; repair after a changed file needs the same step again. Provision capacity for the
 archive, expanded models and temporary extraction (at least 10 GiB free). Startup will take longer than the health grace
 period on a slow first download; health stays unknown/unhealthy until a worker heartbeat arrives.
 
@@ -244,10 +255,10 @@ For simultaneous RealSense, PTZ 5x and PTZ 20x use the advanced portal on the Je
 
 ```bash
 python3 -m offload.portal \
-  --worker-host orin.example --worker-port 8871 \
+  --worker-host EDGE_TAILSCALE_IP --worker-port 8871 \
   --worker-token-file "$HOME/.config/holomed/cloud-link/worker_token" \
   --folder "$HOME/.config/holomed/cloud-link" \
-  --viewer-host orin.example --viewer-port 8870 --max-viewers 8 \
+  --viewer-host EDGE_TAILSCALE_IP --viewer-port 8870 --max-viewers 8 \
   --camera-url realsense=realsense://SERIAL --realsense-size 1280x720 --realsense-fps 15 \
   --mode priority --priority-feed ptz5x --primary-profile native --preview-profile 480p
 ```
@@ -353,11 +364,9 @@ Stop only this Compose project with `docker compose --env-file /etc/holomed/clou
 Keep `/srv/holomed-cloud/data`, token and pairing folder. To revert a cloud image, restore the previous recorded digest
 in `HOLOMED_IMAGE`, pull it, and run `up -d --no-build`. Stop the offload edge before restoring the previous Jetson
 service on shared camera/ports; use the existing [Jetson rollback instructions](../../tablet/jetson/README.md).
-The 2026-10-29 campaign rollout changes only the H100 worker and isolated runtime; AGX and ComfyUI remain unchanged.
 
 Initial development checks covered static/config/shell/unit and model-bundle behavior, including tiny model-free
-TLS transport/viewer fixtures. Subsequent image builds, actual CUDA checks and live rollouts are recorded in
-[SAM rollout](sam31-rollout-2026-10-27.md) and [campaign rollout](campaign-rollout-2026-10-29.md).
+TLS transport/viewer fixtures; later image builds were checked with real CUDA runs and live rollouts on an H100.
 Those bounded checks do not constitute full hardware/network/accuracy qualification. For a new host or a broader
 acceptance campaign, validate the following separately:
 

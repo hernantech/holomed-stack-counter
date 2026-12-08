@@ -6,7 +6,7 @@ The stack counter's live view on a tablet, as a Qt 6.11 / QML app with a C++ cor
 **Status (2026-10-23):**
 - **Offload works on this Mac, end to end:** the Mac app's tablet link (`mac/gui/tablet_link.py`), plus the app's desktop build rendering offscreen.
 - **The iPad and Android builds** need the one-time setup below.
-- **Android (2026-10-28):** runs on the Lenovo Idea Tab Plus: built on home-mac, sideloaded, live 1080p video with
+- **Android (2026-10-28):** runs on the Lenovo Idea Tab Plus: built on a Mac, sideloaded, live 1080p video with
   overlays and controls over USB from the Mac app, profiled. See [Android tablet](#android-tablet-lenovo-idea-tab-plus).
 - **On-device counting is dropped:** the tablet only shows and controls the compute (the Mac or the Jetson). The Core ML spike in `tablet/export/` is kept as research.
 
@@ -84,15 +84,14 @@ and the server sends it a smaller stream:
 |---|---|---|
 | Mac / Jetson app, camera passthrough | the link's encoded 1080p H.264 (`--tablet-res`, `--tablet-bitrate`) | the camera's own 4K HEVC |
 | Mac / Jetson app, file source | the encoded 1080p H.264, as everyone | |
-| AGX portal (`orin.example:8770`) | 1080p H.264, 20 fps, 4 Mbit/s, encoded on the AGX only while such a viewer watches | the native 4K HEVC |
-| H100 relay (`h100.example:8770`, since `6d9df56`) | 1080p H.264, 20 fps, 4 Mbit/s: the H100 decodes the relayed 4K and re-encodes it (libx264, about 1.5 of its 26 cores) only while such a viewer watches | the native 4K HEVC |
+| AGX portal (`<agx tailscale ip>:8770`) | 1080p H.264, 20 fps, 4 Mbit/s, encoded on the AGX only while such a viewer watches | the native 4K HEVC |
+| H100 relay (`<h100 tailscale ip>:8770`) | 1080p H.264, 20 fps, 4 Mbit/s: the H100 decodes the relayed 4K and re-encodes it (libx264, about 1.5 of its 26 cores) only while such a viewer watches | the native 4K HEVC |
 
 The native stream, the uplink to the H100 (what it runs inference on) and the recordings never change. The iPad states no
 limit and keeps the native stream everywhere.
 
-**Build** on home-mac (`~/work/holomed/deployment`, `git pull --ff-only` first): `tablet/build_android.sh --install`. Its
-defaults are that Mac's paths (Qt 6.11.0 `android_arm64_v8a` + `macos`, NDK 27.2.12479018, JDK 21 of Android Studio).
-dev-workstation has no Qt 6.11 kits, only NDK r30 and no android-35 platform.
+**Build** on a Mac (from an up-to-date checkout): `tablet/build_android.sh --install`. Its defaults are the usual Mac
+paths of Qt 6.11.0 `android_arm64_v8a` + `macos`, NDK 27.2.12479018 and the JDK 21 of Android Studio.
 
 **On the tablet:**
 - Install Tailscale and sign in: the AGX and the H100 listen on their tailnet addresses only.

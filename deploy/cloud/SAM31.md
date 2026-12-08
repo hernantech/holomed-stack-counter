@@ -14,15 +14,17 @@ The archived patch is `sam3_7f473cf_hm2.patch` beside the wheels on S3, SHA256
 
 ## Fetch and build
 
-Use an authorized AWS profile on the staging machine. Credentials are needed only
-for staging and must not be passed to Docker. Choose an empty wheel directory
-outside the source checkout; the build mounts it as a separate read-only context.
+Use an authorized AWS profile (a team AWS key) on the staging machine, and set
+`HOLOMED_DATA_BUCKET` in the shell to the team's data bucket (the site config key,
+see the top-level README). Credentials are needed only for staging and must not be
+passed to Docker. Choose an empty wheel directory outside the source checkout; the
+build mounts it as a separate read-only context.
 
 ```bash
 export SAM31_WHEELS=/srv/holomed-build/sam31-wheels
 mkdir -p "$SAM31_WHEELS"
 aws --profile holomed s3 cp \
-  s3://DATA_BUCKET/rfdetr_runs/segcls/weights/sam3_1/pkg/ \
+  "s3://$HOLOMED_DATA_BUCKET/rfdetr_runs/segcls/weights/sam3_1/pkg/" \
   "$SAM31_WHEELS/" --recursive --exclude '*' --include '*.whl'
 python3 -m pip download --no-deps --only-binary=:all: \
   einops==0.8.1 --dest "$SAM31_WHEELS"
@@ -53,7 +55,9 @@ original build has unpinned apt and transitive dependencies.
 For dependency staging before the application merge, add `--target sam31-deps`.
 This target retains the base application's code. The final `runtime` target
 refreshes application code from the build checkout, so build it after merging the
-SAM runtime changes and initializing the existing CoLSR submodule.
+SAM runtime changes and initializing the existing CoLSR submodule. It also copies
+`quinn_quentin_pool_v1/` from the checkout, whose assets and head configs are not in
+git: run `python3 tools/fetch_models.py --group pool` (a team AWS key) before it.
 
 ## Compatibility gate
 
@@ -89,7 +93,7 @@ export SAM31_DATA=/data/holomed/data/sam3_1
 sudo install -d -o 10001 -g 10001 -m 750 "$SAM31_DATA"
 # Run the transfer with the authorized staging identity, then install atomically.
 aws --profile holomed s3 cp \
-  s3://DATA_BUCKET/rfdetr_runs/segcls/weights/sam3_1/sam3.1_multiplex.pt \
+  "s3://$HOLOMED_DATA_BUCKET/rfdetr_runs/segcls/weights/sam3_1/sam3.1_multiplex.pt" \
   /tmp/sam3.1_multiplex.pt.part
 test "$(stat -c %s /tmp/sam3.1_multiplex.pt.part)" = 3502755717
 printf '%s  %s\n' \

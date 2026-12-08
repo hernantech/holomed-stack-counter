@@ -1,6 +1,6 @@
 # The Jetson AGX Orin as the counting server
 
-The Orin (`user@agx`, Tailscale orin.example) runs the **Mac app's pipeline** (`mac/gui/app.py` + `pipeline.py`) on CUDA.
+The Orin (ssh target `$HOLOMED_AGX` from the site config, reached over Tailscale) runs the **Mac app's pipeline** (`mac/gui/app.py` + `pipeline.py`) on CUDA.
 That gives the tablet the same features as the Mac server:
 
 - both cameras: cam102 (wide view) and cam129 (zoom);
@@ -17,8 +17,8 @@ The older thin wrapper (`tablet_feed.py` around the frozen `live_feed.py`) is ke
 | | |
 |---|---|
 | tmux | `holomed_gui` |
-| tablet link | `orin.example:8770` (TLS). Pairing folder `~/colsr_count/tablet/link`, the same one as before, so the iPad stays paired. Server name "Jetson AGX Orin". |
-| web UI | `127.0.0.1:8765` on the Orin only. From the Mac: `ssh -N -L 8765:127.0.0.1:8765 user@agx`, then open http://127.0.0.1:8765/ |
+| tablet link | `<orin tailscale ip>:8770` (TLS). Pairing folder `~/colsr_count/tablet/link`, the same one as before, so the iPad stays paired. Server name "Jetson AGX Orin". |
+| web UI | `127.0.0.1:8765` on the Orin only. From the Mac: `ssh -N -L 8765:127.0.0.1:8765 "$HOLOMED_AGX"`, then open http://127.0.0.1:8765/ |
 | code | `~/holomed/deployment`: `git archive` of a commit, with the commit in `DEPLOYED` |
 | outputs | `~/holomed/deployment/out/` (`recordings/`, `gui/` snapshots and resource CSVs) |
 | log | `~/holomed/logs/holomed_gui.log` |
@@ -41,6 +41,7 @@ not start at boot, and neither did the old services. The pairing code is in the 
 ## Deploy
 
 From the Mac checkout: `tablet/jetson/deploy.sh [REV]` (default HEAD; `--overlay FILE ...` adds working-tree files, for tests).
+The target is `AGX` if set, else `HOLOMED_AGX` from the site config (see the top-level README).
 
 - The code is `git archive REV`.
 - The layout `macshim.py` expects is made of symlinks to the Orin's validated copies, so no weights are copied:
@@ -100,14 +101,14 @@ All in new files or behind `sys.platform == 'linux'`. The Mac paths are unchange
   update. The overlap ran 38 counts in parallel (forward 2.05 s, masks 1.02 s); the tree averaged 194 % CPU.
 
 **Live on cam102, from 19:11.** `holomed_gui` replaced `colsr_tablet`: the old one stopped in 3 s, then one cam102 session
-opened. The GPU is not shared any more. (The swap ran before the lead's hold message arrived; Alex approved it afterwards.)
+opened. The GPU is not shared any more.
 
 - **Updates:** 1.41-1.43 s each (0.67 Hz). The frozen wrapper did 1.33 s. Masks 0.06 s, the CoLSR forward 0.98 s on the
   overlap thread, 0.67 s of waiting for it.
 - **Latency:** frame to result, median 1.44 s.
 - **Decoder:** 19.9-20.5 fps.
 - **Counts:** the scene had 6 single instruments, all skipped by the pile gate (no count), as the old service did.
-- **`link_check.py` against orin.example:8770: PASSED.** A test pairing ("link_check") was used. Afterwards it was
+- **`link_check.py` against the Orin's tailnet address, port 8770: PASSED.** A test pairing ("link_check") was used. Afterwards it was
   removed from `devices.json` with the server stopped, because the server keeps the list in memory. Its token file was
   deleted too. Test pairings never stay: pair again with a fresh code.
   - 4K HEVC passthrough, 142 access units in 6 s.
@@ -127,7 +128,7 @@ The Orin's GPU memory is the system RAM, outside the process RSS: the RSS moves 
 the figure to watch. The Pause / Off floor of about 1 core is the 4K decode and convert at 20 fps (about 10 ms a frame) plus
 the web UI's MJPEG publisher, which encodes 15 fps even with nobody watching.
 
-- **Camera switching through the link** (`tablet/jetson/cam_switch_check.py`, approved by the deployment lead, view only).
+- **Camera switching through the link** (`tablet/jetson/cam_switch_check.py`, view only).
   The test switched cam102 → cam129 (45 s) → cam102, with every established TCP connection to port 554 counted each 0.1 s.
   Result: at most 1 session per camera, never 2.
   - cam129 was live 1.2 s after the command, with its first update at 2.2 s, at 19.8 fps and 0 decode errors.

@@ -2,23 +2,26 @@
 
 Forceps/hemostat stack counter: the frozen released CoLSR detector, a structure-tensor orientation field, and six
 set-transformer heads. Each head reads the CoLSR queries plus the field for one stack. The six readouts are averaged
-with equal weight. The pool was pre-registered on 2026-10-13. Leaderboard rank 1 in `colsr_fusion/RUNS.md`.
+with equal weight. The pool was pre-registered on 2026-10-13.
 
 ## What is in here
+
+The weights, head configs and PCA assets are not in git: `python3 tools/fetch_models.py` (groups `phase2` and `pool`,
+a team AWS key, see the top-level README) puts them here.
 
 | path | what |
 |---|---|
 | `heads/quinn_s{0,1,2}/best.pth` | **Quinn** = QSet v1 (`runs/QSet_nonc2k_s*`): set transformer over the frame's top-128 CoLSR queries + recovery slots, best epoch by val NLL |
 | `heads/quentin_last_s{0,1,2}/best.pth` | **Quentin-last** = QSet2 at its fixed epoch-40 `last.pth` (`runs/QSet2_nonc2k_s*/last.pth`, byte-identical to the scored `runs/_QSet2_last_s*/best.pth`): per-ROI top-96 queries, 16 field-placed recovery slots, oriented strips |
-| `heads/*/args.json`, `final.json` | training args and synthetic val summary |
-| `assets/pca.npz` | PCA for the enc1/enc3/proj ROI crops (`cache/released_tokens/pca.npz`) |
-| `assets/released_tokens_meta.json` | token-cache meta: caption `circular scissor handle .`, K=128 |
+| `heads/*/args.json`, `final.json` | training args and synthetic val summary (fetched, `--group pool`) |
+| `assets/pca.npz` | PCA for the enc1/enc3/proj ROI crops (`cache/released_tokens/pca.npz`; fetched, `--group pool`) |
+| `assets/released_tokens_meta.json` | token-cache meta: caption `circular scissor handle .`, K=128 (fetched, `--group pool`) |
 | `code/` | snapshot of the inference path: `infer_real.py` (stages), `build_tokens.py` (TokExtractor), `cache_colsr_feats.py`, `train_qset.py` (QSet, QSetData), `train_head.py`, `real_v2.py` (`expect`, ensemble), `orient_field.py` (field), `temporal_occ.py` (temporal median) |
 | `SHA256SUMS` | sha256 of every file here |
 
 **Not copied (too big):**
-- CoLSR released weights, `/home/user/holomed/colsr_train/weights/colsr_released_model_only.pth` (955 MB, sha256 `eb242856a5175b9edd3d61faad1968e50b9dd77d4a306916fee1a0632a23991b`). On the Mayo node it is `/shares/nfs/surgeryAI/holomedex/colsr_train/weights/`.
-- CoLSR code, `/home/user/holomed/papers/CoLSR` (config `config/cfg_surgcount_vit_b.py`; needs the MSDeformAttn CUDA op and bert-base-uncased).
+- CoLSR released weights, `colsr_released_model_only.pth` (955 MB, sha256 `eb242856a5175b9edd3d61faad1968e50b9dd77d4a306916fee1a0632a23991b`): `tools/fetch_models.py` item `colsr_released`, into `colsr/weights/`.
+- CoLSR code, the `colsr/CoLSR` submodule (config `config/cfg_surgcount_vit_b.py`; needs the MSDeformAttn CUDA op and bert-base-uncased).
 
 ## Inference recipe (per frame, per stack)
 
@@ -56,4 +59,3 @@ Reference implementation of steps 1–5: `infer_real.py` (`run_token_stage`, `qs
 
 - **Training:** Quinn on the local P100s; Quentin on the Mayo H100 (jobs 1599/1601). Train sets n20 + o400 + out + rt230 (non-c2k).
 - **Real eval:** Mayo jobs 1764/1774/1775/1809.
-- **Notes:** findings 14–19 in `designs/runs_notes.md`.

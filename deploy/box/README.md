@@ -1,6 +1,6 @@
 # The box: engine-only worker + engine
 
-The black box takes a video feed in and puts out the records the deployment app already accepts. It is an inference worker: our `offload.worker` in engine-only mode plus Sean's TrayVision engine, in one container. It dials the edge's worker port (pinned TLS + token, the same link the H100 worker uses), decodes the video, sends the newest frame to the engine on loopback, and returns `state`/`result` messages the edge validates and ACKs. Edge and clients are unchanged. Design: `designs/engine_contract_spec.md` §0.1, §2.8–2.9; contract: `docs/engines.md`.
+The black box takes a video feed in and puts out the records the deployment app already accepts. It is an inference worker: our `offload.worker` in engine-only mode plus Sean's TrayVision engine, in one container. It dials the edge's worker port (pinned TLS + token, the same link the H100 worker uses), decodes the video, sends the newest frame to the engine on loopback, and returns `state`/`result` messages the edge validates and ACKs. Edge and clients are unchanged. Contract: `docs/engines.md`.
 
 | File | What |
 |---|---|
@@ -23,12 +23,14 @@ Start order does not matter: while the engine starts or warms up, feeds stay rea
 The native `tv-engine` service already serves `127.0.0.1:8781`; the script never starts or stops it. Use a recorded clip or a still clip, not a camera Sean's app is holding:
 
 ```sh
-# on the Mac: ship this tree (a few MB) to the Thor
-git archive HEAD | ssh user@thor.example 'mkdir -p ~/holomed/build/engine-contract && tar -x -C ~/holomed/build/engine-contract'
+# on the Mac: ship this tree (a few MB) to the Thor; HOLOMED_THOR is the Thor's ssh target from the site config
+git archive HEAD | ssh "$HOLOMED_THOR" 'mkdir -p ~/holomed/build/engine-contract && tar -x -C ~/holomed/build/engine-contract'
 # on the Thor
 cd ~/holomed/build/engine-contract && deploy/box/unboxed.sh ~/holomed/testdata/tray_still_1080p.mp4 120
 grep -c '"accepted": true' ~/holomed/state/box-unboxed/box.log   # or watch the client
 ```
+
+This bare `git archive` is enough for the engine-only worker. A real deploy goes through `deploy/thor/deploy.sh`, which also ships the files that are fetched rather than tracked (the pool assets and head configs, the TrayVision namer model) and stops with the fetch commands if they are missing.
 
 To watch it in an unmodified Mac/tablet client, start it with `VIEWER_HOST=<the Thor's tailnet IP>` and pair the client to that portal (pairing code in `portal.log`). Each island shows its outline and count pill, refreshed about every 4 s.
 
