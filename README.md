@@ -86,15 +86,28 @@ public download.
 |---|---|---|---|
 | `phase1` | mask ONNX models: `seg7_432` (live default), `t1s_all` (deployable segcls), `k1_r1296_L2`, `ctrl3k_L1/L2`, `t1s_all_nop1_3k` | `top_model_serving/onnx/` | S3 (segcls exports under `rfdetr_runs/segcls/serving_onnx/`) / the team workstation / re-export from the .pth (`--export-python <segcls-serve python>`) |
 | `phase2` | CoLSR released weights, `bert-base-uncased`, the six QSet heads | `colsr/weights/`, `colsr/CoLSR/checkpoints/`, `quinn_quentin_pool_v1/heads/` | S3 / the team workstation (Hugging Face as a fallback for BERT) |
-| `pool` | the counter's PCA assets and head configs (`args.json`, `final.json`), 20 small files | `quinn_quentin_pool_v1/assets/`, `quinn_quentin_pool_v1/heads/*/` | S3 |
+| `pool` | the counter's PCA assets and head configs (`args.json`, `final.json`), 17 small files | `quinn_quentin_pool_v1/assets/`, `quinn_quentin_pool_v1/heads/*/` | S3 |
 | `train` | `.pth` checkpoints: 10 segcls (`top_model/`), seg7 432 best EMA | `top_model/`, `checkpoints/` | S3 (exact keys, matched by sha256) / the team workstation |
 | `eval` | real_v2 frames, labels, polygons and exact masks; the Mayo reference score tables; the ONNX smoke results and overlays | `data/real_v2/`, `data/cf_root/`, `top_model_serving/smoke/` | S3 / the team workstation |
-| `engines` | the TrayVision namer model (`tv_namer_h219`) | `engines/trayvision/vendor/eval/app/` | S3 |
+| `engines` | the TrayVision namer model (`tv_namer_h219`; `--group engines` or `--only tv_namer_h219`) | `engines/trayvision/vendor/eval/app/` | S3 |
 
 The default fetch is `phase1` + `phase2` + `pool`. `--group app` is only what the Qt app needs: `seg7_432`, `phase2` and
 `pool`. Useful flags: `--list` (status, no transfer), `--group all` (every group, including `extra`, unused exports),
-`--only id,id`, `--source s3|workstation|mirror|hf|export`, `--dest DIR`, `--no-ssh` (never try the workstation). The
-`workstation` source copies over ssh from `HOLOMED_DEV_REMOTE`.
+`--only id,id`, `--source local|mirror|workstation|s3|s3-tar|s3-files|hf|export`, `--dest DIR`, `--no-ssh` (never try
+the workstation). The `workstation` source copies over ssh from `HOLOMED_DEV_REMOTE`; when that key is unset it is
+skipped with a note.
+
+### Upgrading an existing checkout
+
+Data and model files that used to be tracked (the eval data, the pool assets and head configs, the TrayVision namer) are
+no longer in git, so pulling this change deletes them from your working tree. Put them back from S3: set
+`HOLOMED_DATA_BUCKET` in the site config, set up your team AWS key (below), then
+
+```bash
+python3 tools/fetch_models.py                     # phase1 + phase2 + pool
+python3 tools/fetch_models.py --group eval        # the eval data, for `qq eval`
+python3 tools/fetch_models.py --group engines     # the TrayVision namer (or --only tv_namer_h219)
+```
 
 ### Your team AWS key
 
@@ -103,7 +116,7 @@ No aws CLI or boto3 needed: `tools/s3lite.py` signs the S3 requests itself (stdl
 else `holomed`, then `[default]`). If the aws CLI is installed it is tried first, so SSO profiles work too.
 
 ```bash
-tools/fetch_from_s3.sh --group app      # check access, ask for your key if needed, then fetch (run in the colsr-mac env)
+tools/fetch_from_s3.sh --group app      # check HOLOMED_DATA_BUCKET and access, ask for your key if needed, then fetch (colsr-mac env)
 python tools/fetch_models.py --setup-s3 # store a key as [holomed] in ~/.aws/credentials (chmod 600) + region us-west-2
 python tools/fetch_models.py --check-s3 # which objects your key can read (HEAD requests only, nothing downloaded)
 ```
