@@ -12,9 +12,11 @@ resource monitor). The QML (qml/) holds no JavaScript: all logic is Python.
 View only: no PTZ / zoom / focus / settings commands are sent.
 
 While the weights it needs are missing (macshim.missing_weights), the app opens a setup screen instead (qml/Setup.qml, class
-Setup): what is missing, where it goes (the data root, macshim.ROOT), the fetch command, and a button that runs it.
---selftest imports every module, parses the CoLSR config and loads both screens (no weights, camera or network needed; works
-with QT_QPA_PLATFORM=offscreen), then exits 0, or 1 with the error.
+Setup): what is missing, where it goes (the data root, macshim.ROOT), the fetch command, and a button that runs it. The models
+download with the team member's AWS key; without one (or after S3 refused it) the setup screen first opens a small key window
+(KEY_QML) that stores the key with fetch_models.py --setup-s3, then runs the download.
+--selftest imports every module, parses the CoLSR config and loads the screens (setup, its key window, main; no weights, camera
+or network needed; works with QT_QPA_PLATFORM=offscreen), then exits 0, or 1 with the error.
 """
 import argparse
 import os
@@ -550,36 +552,106 @@ sys.path.insert(0, os.path.dirname(FETCH))
 import model_bundle as MB  # noqa: E402
 
 
-def fetch_command():
-    """The terminal command that fetches what the app needs into the data root."""
+def fetch_command(option='--bundle'):
+    """The terminal command that fetches what the app needs into the data root (or, with '--setup-s3', stores the AWS key)."""
     if macshim.BUNDLED:    # code root = HolomedStackCounter.app/Contents/Resources/app
         cmd = shlex.quote(os.path.join(os.path.dirname(os.path.dirname(macshim.DEPLOYMENT)), 'MacOS', 'fetch-models'))
         default = macshim.APP_SUPPORT
     else:
         cmd = f'cd {shlex.quote(macshim.DEPLOYMENT)} && python tools/fetch_models.py'
         default = macshim.DEPLOYMENT
-    cmd += ' --bundle'
-    if os.path.realpath(macshim.ROOT) != os.path.realpath(default):
+    cmd += ' ' + option
+    if option == '--bundle' and os.path.realpath(macshim.ROOT) != os.path.realpath(default):
         cmd += ' --dest ' + shlex.quote(macshim.ROOT)
     return cmd
 
 
+# The setup screen's key window, loaded as if it were qml/SetupKey.qml (so Theme, Btn and Heading resolve). Declarative only,
+# like Setup.qml: its texts come from `setup`, and Setup.bind_key reads the fields and connects the buttons by objectName.
+KEY_QML = '''import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+ApplicationWindow {
+    width: 600
+    height: 440
+    minimumWidth: 520
+    minimumHeight: 420
+    visible: false
+    flags: Qt.Dialog
+    modality: Qt.ApplicationModal
+    title: "Stack counter: team AWS key"
+    color: Theme.bg
+
+    palette {
+        window: Theme.bg
+        windowText: Theme.text
+        base: Theme.surface
+        text: Theme.text
+        button: Theme.surface
+        buttonText: Theme.text
+        highlight: Theme.accent
+        highlightedText: "#0c1f1c"
+        mid: Theme.line
+        placeholderText: Theme.faint
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 28
+        spacing: 12
+
+        Text { text: "Team AWS key"; color: Theme.text; font.pixelSize: 20; font.weight: Font.DemiBold }
+        Text { text: setup.keyNote; color: Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+        Heading { text: "Access key ID"; Layout.topMargin: 6 }
+        TextField { objectName: "keyId"; font.pixelSize: 13; Layout.fillWidth: true }
+        Heading { text: "Secret access key" }
+        TextField { objectName: "keySecret"; echoMode: TextInput.Password; font.pixelSize: 13; Layout.fillWidth: true }
+        Text { text: setup.keyStore; color: Theme.faint; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+        Item { Layout.fillHeight: true }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+            Btn { objectName: "btnKeySave"; text: "Save key and download" }
+            Item { Layout.fillWidth: true }
+            Btn { objectName: "btnKeyCancel"; text: "Cancel" }
+        }
+    }
+}
+'''
+GETPASS_NOISE = ('GetPassWarning', 'fallback_getpass(', 'Password input may be echoed')   # --setup-s3 reads a pipe, not a tty
+
+
 class Setup(QObject):
     """qml/Setup.qml: which weights are missing and where they go, the fetch command, and Fetch models, which runs
-    tools/fetch_models.py --bundle --dest <data root> and shows its progress. Once the complete runtime set is verified,
-    on_ready() opens the main window. Quitting stops the worker and removes its download and staging files."""
+    tools/fetch_models.py --bundle --dest <data root> and shows its progress. The download needs the team member's AWS key:
+    with none set up (MB.credentials()), or after S3 refused it, Fetch models opens the key window (KEY_QML) instead, which
+    stores the key with fetch_models.py --setup-s3 (the key goes through its stdin, never argv), then runs the download.
+    Once the complete runtime set is verified, on_ready() opens the main window. Quitting stops the worker and removes its
+    download and staging files."""
     changed = Signal()
     INTRO = ('Setting up the models for first use: all six mask models and the pool v1 counter. '
              'The counter opens automatically when setup finishes. Later launches use the saved models.')
-    SOURCES = ('The models download from a public release archive. No account or access key is needed. '
-               'Setup checks the archive and every model, installs them in the data folder, then removes the download and temporary files.')
+    SOURCES = ("The models download from the team's private S3 release archive with your team AWS key: AWS_ACCESS_KEY_ID / "
+               'AWS_SECRET_ACCESS_KEY, else the AWS profile AWS_PROFILE (default holomed) in ~/.aws/credentials. If none is set '
+               'up, setup asks for it first. Setup checks the archive and every model, installs them in the data folder, then '
+               'removes the download and temporary files.')
+    KEY_NOTE = ('The models are available to team members with an AWS key. Enter your access key ID and secret access key '
+                '(a team admin can create them for you); setup then downloads the models.')
+    KEY_REFUSED = ('S3 refused the download with the AWS key from {source}. Enter a team key that can read the model '
+                   'bundle, or Cancel to keep this one and retry later.')
+    KEY_STORE = ('The key is stored as AWS profile [{profile}] in ~/.aws/credentials, readable only by you, the same way '
+                 'fetch-models --setup-s3 stores it.')
+    KEY_BUTTON = 'Enter AWS key…'
 
     def __init__(self, missing, on_ready, parent=None):
         super().__init__(parent)
         self.on_ready, self._rows = on_ready, RowsModel(('label', 'path'), self)
         self._proc, self._lines, self._lock, self._t0, self._w = None, [], threading.Lock(), 0.0, {}
+        self._job, self._need_key, self._key_root, self._k, self._missing, self._kid = None, False, None, {}, [], ''
+        self._reader = None
         self._c = dict(statusText='Preparing model setup…', statusTint=V.FAINT, logText='', logOpacity=0.0, fetchText='Download models',
-                       fetchEnabled=True, fetchOpacity=1.0, missingTitle='')
+                       fetchEnabled=True, fetchOpacity=1.0, missingTitle='', keyNote=self.KEY_NOTE)
         self._timer = QTimer(self)
         self._timer.setInterval(500)
         self._timer.timeout.connect(self._tick)
@@ -589,6 +661,8 @@ class Setup(QObject):
     command = Property(str, lambda s: fetch_command(), constant=True)
     intro = Property(str, lambda s: s.INTRO, constant=True)
     sourcesNote = Property(str, lambda s: s.SOURCES, constant=True)
+    keyStore = Property(str, lambda s: s.KEY_STORE.format(profile=MB.aws_profile()), constant=True)
+    keyNote = Property(str, lambda s: s._c['keyNote'], notify=changed)
     statusText = Property(str, lambda s: s._c['statusText'], notify=changed)
     statusTint = Property(str, lambda s: s._c['statusTint'], notify=changed)
     logText = Property(str, lambda s: s._c['logText'], notify=changed)
@@ -606,6 +680,7 @@ class Setup(QObject):
         self.changed.emit()
 
     def _show(self, missing):
+        self._missing = list(missing)
         self._rows.setRows([dict(label=m['label'], path=os.path.relpath(m['path'], macshim.ROOT)) for m in missing])
         self._set(missingTitle=f'Required models missing: {len(missing)}' if missing else 'Verifying the runtime model set')
 
@@ -621,6 +696,51 @@ class Setup(QObject):
         on('btnOpen', lambda *_: self.open_root())
         on('btnCheck', lambda *_: self.check())
         on('btnQuit', lambda *_: QGuiApplication.quit())
+
+    def bind_key(self, root):
+        """The key window (KEY_QML): two fields and two buttons, connected here like bind() does for the setup screen."""
+        self._key_root = root
+        self._k = {n: root.findChild(QObject, n) for n in ('keyId', 'keySecret', 'btnKeySave', 'btnKeyCancel')}
+        missing = [n for n, o in self._k.items() if o is None]
+        if missing:
+            raise SystemExit(f'QML objects not found in the AWS key window: {missing}')
+        QObject.connect(self._k['btnKeySave'], SIGNAL('clicked()'), lambda *_: self.save_key())
+        QObject.connect(self._k['keySecret'], SIGNAL('accepted()'), lambda *_: self.save_key())   # Return in the secret field
+        QObject.connect(self._k['btnKeyCancel'], SIGNAL('clicked()'), lambda *_: self.cancel_key())
+
+    def ask_key(self, note):
+        """Open the key window; the setup screen's button reopens it until a key is stored (or Cancel keeps the current one)."""
+        self._set(keyNote=note, statusText='Model setup needs your team AWS key: enter it in the AWS key window.',
+                  statusTint=V.WARN, fetchText=self.KEY_BUTTON, fetchEnabled=True, fetchOpacity=1.0)
+        if self._key_root is not None:
+            self._key_root.show()
+            self._key_root.raise_()
+            self._key_root.requestActivate()
+
+    def save_key(self):
+        if self._proc is not None:
+            return
+        kid, secret = (str(self._k[n].property('text') or '').strip() for n in ('keyId', 'keySecret'))
+        if not kid or not secret or any(c.isspace() for c in kid + secret):
+            self._set(keyNote=self.KEY_NOTE + ' Fill in both fields, without spaces.')
+            return
+        self._k['keySecret'].setProperty('text', '')
+        self._key_root.hide()
+        self._kid = kid
+        # fetch_models --setup-s3 asks for the key ID (input), the secret (getpass: no tty here, so it reads stdin) and, if the
+        # profile already exists, whether to replace it (y). Its exit code is its access check over models.json's S3 objects,
+        # not the bundle's; whether the key was stored is checked afterwards (_tick), and the download then tests the key.
+        self._start([sys.executable, '-u', FETCH, '--setup-s3'], 'key', fetch_command('--setup-s3'), feed=f'{kid}\n{secret}\ny\n')
+
+    def cancel_key(self):
+        self._k['keySecret'].setProperty('text', '')
+        self._key_root.hide()
+        self._need_key = False
+        if MB.credentials():
+            self._set(statusText='Model setup can retry with the current AWS key.', statusTint=V.WARN, fetchText='Retry setup')
+        else:
+            self._set(statusText=f'Model setup needs your team AWS key. Click {self.KEY_BUTTON} when you have one.',
+                      statusTint=V.WARN, fetchText=self.KEY_BUTTON)
 
     def open_root(self):
         os.makedirs(macshim.ROOT, exist_ok=True)
@@ -643,46 +763,94 @@ class Setup(QObject):
         return True
 
     def fetch(self):
+        """Download models. Open the key window instead after S3 refused the key, or when weights are missing (so the bundle
+        must download) and no team AWS key is set up. With every weight present the install only verifies them, keyless."""
         if self._proc is not None:
             return
+        if self._need_key or (self._missing and not MB.credentials()):
+            self.ask_key(self._c['keyNote'] if self._need_key else self.KEY_NOTE)
+            return
         os.makedirs(macshim.ROOT, exist_ok=True)
-        cmd = [sys.executable, '-u', FETCH, '--bundle', '--dest', macshim.ROOT]
+        self._start([sys.executable, '-u', FETCH, '--bundle', '--dest', macshim.ROOT], 'install', fetch_command())
+
+    def _start(self, cmd, job, shown, feed=None):
+        """Run fetch_models.py (job 'install' or 'key') and show its output; feed goes to its stdin (the key, never argv)."""
         S.log('fetch: ' + ' '.join(shlex.quote(c) for c in cmd))
-        self._lines = ['$ ' + fetch_command()]
+        self._lines, self._job = ['$ ' + shown], job
         try:
-            self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                          stdin=subprocess.PIPE if feed else subprocess.DEVNULL,
                                           start_new_session=True, env=dict(os.environ, PYTHONNOUSERSITE='1'))
         except OSError as e:
             self._set(statusText=f'Could not start model setup: {e}. Retry to continue.', statusTint=V.BAD)
             return
-        threading.Thread(target=self._read, args=(self._proc,), daemon=True).start()
+        if feed:
+            try:
+                self._proc.stdin.write(feed.encode())
+                self._proc.stdin.close()
+            except OSError:
+                pass                                                     # it already exited; its output says why
+        self._reader = threading.Thread(target=self._read, args=(self._proc,), daemon=True)
+        self._reader.start()
         self._t0 = time.monotonic()
-        self._set(fetchText='Setting up…', fetchEnabled=False, fetchOpacity=0.45, logOpacity=1.0, statusTint=V.WARN)
+        self._set(fetchText='Storing the key…' if job == 'key' else 'Setting up…', fetchEnabled=False, fetchOpacity=0.45,
+                  logOpacity=1.0, statusTint=V.WARN)
         self._timer.start()
         self._tick()
 
     def _read(self, proc):
         for raw in proc.stdout:
+            line = raw.decode('utf-8', 'replace').rstrip()
+            if any(n in line for n in GETPASS_NOISE):
+                continue
             with self._lock:
-                self._lines = (self._lines + [raw.decode('utf-8', 'replace').rstrip()])[-200:]
+                self._lines = (self._lines + [line])[-200:]
 
     def _tick(self):
         p = self._proc
         if p is None:
             return
-        with self._lock:
-            log = '\n'.join(self._lines[-16:])
-        t = int(time.monotonic() - self._t0)
         code = p.poll()
+        if code is not None:
+            self._reader.join(timeout=2)            # its last lines (the error that decides what to do next) follow the exit
+        with self._lock:
+            lines = list(self._lines)
+        log = '\n'.join(lines[-16:])
+        t = int(time.monotonic() - self._t0)
         if code is None:
-            self._set(logText=log, statusText=f'Model setup: {t // 60} min {t % 60:02d} s. ' + (log.splitlines()[-1] if log else 'Preparing…'))
+            label = 'Storing the AWS key' if self._job == 'key' else 'Model setup'
+            self._set(logText=log, statusText=f'{label}: {t // 60} min {t % 60:02d} s. ' + (log.splitlines()[-1] if log else 'Preparing…'))
             return
         self._timer.stop()
         self._proc = None
         self._set(logText=log, fetchText='Retry setup', fetchEnabled=True, fetchOpacity=1.0)
-        if code != 0 or not self.check():
-            self._set(statusText=f'Model setup did not finish (exit {code}). Check your connection and free disk space, '
-                                 'then retry. Downloaded temporary files are removed automatically.', statusTint=V.BAD)
+        if self._job == 'key':
+            cred = MB.credentials()
+            if cred and cred['key'] == self._kid:
+                self._need_key = False
+                self._set(statusText='AWS key saved. Downloading the models…', statusTint=V.WARN)
+                self.fetch()
+            else:
+                self._need_key = True
+                why = ('AWS_ACCESS_KEY_ID in the environment takes precedence' if cred and cred['source'] == 'environment variables'
+                       else f'the log below says why (exit {code})')
+                self._set(statusText=f'The new AWS key is not in use: {why}. Click {self.KEY_BUTTON} to try again.',
+                          statusTint=V.BAD, fetchText=self.KEY_BUTTON)
+            return
+        if code == 0 and self.check():
+            return
+        if any(MB.ACCESS_HINT in line for line in lines):                # no key, or S3 refused it (BundleAccessError)
+            self._need_key = True
+            cred = MB.credentials()
+            if cred:
+                self.ask_key(self.KEY_REFUSED.format(source=cred['source']))
+                self._set(statusText='S3 refused the model download with this AWS key. Enter a team key in the AWS key '
+                                     'window, or Cancel and retry later.', statusTint=V.BAD)
+            else:
+                self.ask_key(self.KEY_NOTE)
+            return
+        self._set(statusText=f'Model setup did not finish (exit {code}). Check your connection and free disk space, '
+                             'then retry. Downloaded temporary files are removed automatically.', statusTint=V.BAD)
 
     def stop(self):
         """Quitting: stop a running fetch and everything it started."""
@@ -704,7 +872,7 @@ class Ui:
 
     def __init__(self, a, app, engine):
         self.a, self.app, self.engine = a, app, engine
-        self.backend = self.setup = self.root = self.setup_root = None
+        self.backend = self.setup = self.root = self.setup_root = self.key_root = None
 
     def needed(self):
         return macshim.missing_weights(mask=self.a.mask_model == modelzoo.DEFAULT_ID, counter=self.a.counter)
@@ -718,9 +886,14 @@ class Ui:
         else:
             self.show_main()
 
-    def _load(self, name):
+    def _load(self, name, text=None):
+        """Load qml/<name>, or the QML source `text` as if it were that file (its directory's types resolve the same way)."""
         n = len(self.engine.rootObjects())
-        self.engine.load(QUrl.fromLocalFile(os.path.join(HERE, 'qml', name)))
+        url = QUrl.fromLocalFile(os.path.join(HERE, 'qml', name))
+        if text is None:
+            self.engine.load(url)
+        else:
+            self.engine.loadData(text.encode('utf-8'), url)
         if len(self.engine.rootObjects()) == n:
             raise SystemExit(f'QML failed to load: {name}')
         return self.engine.rootObjects()[-1]
@@ -730,6 +903,8 @@ class Ui:
         self.engine.rootContext().setContextProperty('setup', self.setup)
         self.root = self.setup_root = self._load('Setup.qml')
         self.setup.bind(self.root)
+        self.key_root = self._load('SetupKey.qml', KEY_QML)             # hidden until Setup.ask_key
+        self.setup.bind_key(self.key_root)
         self.app.aboutToQuit.connect(self.setup.stop)
 
     def show_main(self, pipeline=None):
@@ -745,6 +920,8 @@ class Ui:
         self.backend.bind(root)
         self.app.aboutToQuit.connect(self.backend.shutdown)
         self.root = root
+        if self.key_root is not None:
+            self.key_root.hide()
         if self.setup_root is not None:
             self.setup_root.close()                                  # after the main window is up: closing the last one quits
 
@@ -758,7 +935,7 @@ def build(argv=None):
     ap.add_argument('--grab-after', type=float, default=40.0)
     ap.add_argument('--record', action='store_true', help='start recording as soon as the source is set (see --record-video / --no-record-raw)')
     ap.add_argument('--quit-after', type=float, default=0.0, help='quit after this many seconds (unattended runs)')
-    ap.add_argument('--selftest', action='store_true', help='import everything, load both screens, exit 0 (or 1); no weights needed')
+    ap.add_argument('--selftest', action='store_true', help='import everything, load the screens, exit 0 (or 1); no weights needed')
     a, qt_argv = ap.parse_known_args(argv)
     a.clean_overlay = True                                          # outlines on the video; labels are drawn by Qt (FrameItem)
     os.environ.pop('QT_QPA_PLATFORM_PLUGIN_PATH', None)             # an opencv wheel can point Qt at its own plugins
@@ -817,8 +994,8 @@ class IdlePipeline(P.Pipeline):
 
 
 def selftest(a, app, ui):
-    """Everything the app imports, the CoLSR config the counter parses, the registry, and both QML screens bound and rendered
-    once. Weights are reported, not required. Returns the exit code."""
+    """Everything the app imports, the CoLSR config the counter parses, the registry, and the QML screens (setup, its AWS
+    key window, main) bound and rendered once. Weights are reported, not required. Returns the exit code."""
     import importlib
     import tempfile
     import traceback
@@ -866,6 +1043,10 @@ def selftest(a, app, ui):
 
         ui.show_setup(missing or [dict(label='(example) ' + lab, path=p) for lab, p, _ in macshim.required_weights()[:2]])
         render(ui.setup_root, 'setup')
+        ui.setup.ask_key(ui.setup.KEY_NOTE)                          # the AWS key window: loaded, bound, shown and rendered
+        render(ui.key_root, 'key')
+        ui.setup.cancel_key()
+        assert not ui.key_root.isVisible(), 'AWS key window still open after Cancel'
         ui.show_main(IdlePipeline(a))                               # also closes the setup window
         render(ui.root, 'main')
         ui.backend.toggle('heat', True)                              # a Python slot round trip: pipeline -> view model -> QML
