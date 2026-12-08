@@ -16,15 +16,18 @@
 # every other setting in the worker's env file stay as they are. A worker that cannot start because its data folder
 # (HOLOMED_DATA_DIR) is missing is left stopped and reported: this script never creates or fills that folder.
 #
-# Env: HOST (required)   KEY ssh key (default: agent)   SSH_OPTS extra ssh options   ARCHIVE needlebox-v1.35.tar.gz (build)
+# Env: HOST ssh target (default: HOLOMED_H100 from the site config, tools/site_env.sh)   KEY ssh key (default: agent)
+#      SSH_OPTS extra ssh options   ARCHIVE needlebox-v1.35.tar.gz (build)
 #      BASE host folder for the release, weights and receipts (default /opt/needlebox-v135)
 #      ENV_FILE worker env file (default /etc/holomed/cloud.env)      WORKER worker container (default: found by image)
 #      OLD_ENGINE container that holds :8785 today (default: found by port)      FRAME a 1080p or 4K picture for smoke
 set -euo pipefail
 ACTION=${1:-}
-case $ACTION in status|build|smoke|switch|worker|rollback) ;; *) sed -n '2,22p' "$0"; exit 2 ;; esac
-: "${HOST:?Set HOST=user@address of the worker host}"
+case $ACTION in status|build|smoke|switch|worker|rollback) ;; *) sed -n '2,23p' "$0"; exit 2 ;; esac
 ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+. "$ROOT/tools/site_env.sh"
+HOST=${HOST:-${HOLOMED_H100:-}}
+[ -n "$HOST" ] || site_require HOLOMED_H100 'the ssh target (user@host) of the H100 cloud worker host; or set HOST'
 SHA=$(git -C "$ROOT" rev-parse --short=12 HEAD)
 BASE=${BASE:-/opt/needlebox-v135}
 ENV_FILE=${ENV_FILE:-/etc/holomed/cloud.env}

@@ -1,7 +1,6 @@
 {
   "version": "v1.35",
   "model_id": "needle_count_v135",
-  "archive_url": "https://models.example:18633/datasets/needlebox-v1.35.tar.gz",
   "archive_sha256": "0a4a8be13cfbcd961a3560fd3d58157b194db9549d7a4331ed7f690d58fe5963",
   "epoch_index": 12,
   "completed_epoch": 13,
