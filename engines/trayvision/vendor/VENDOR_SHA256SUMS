@@ -49,7 +49,7 @@ f8959a09c1b2bf1353e5083ce0b4ef786fbc255bafa441b55ab7243ef0337846  ./eval/heads/c
 621c64de9cc8503d669099d412d44acaad2be9f25f928b74ecdfcd86531d3279  ./eval/heads/colsr_train_rocm.py
 f2c37676505d3b7b5c237c14703c378e78d7b510a2de36e384286801717f6869  ./eval/heads/counter_server.py
 13cd01ec9d11a92ce31d81e2e2bfb4be02a00cd82c121cec0713cb2755ff3a71  ./eval/heads/cutpaste_landmarks.py
-ad1c5bb35cccf2eff8f8d3388d351f87d23052e3e6b9c46f7426da59bc97738b  ./eval/heads/depth_probe.py
+7bef281fdfc19e4c582c46c449750159e9fa539d654ea20fcb78be8820b5a89f  ./eval/heads/depth_probe.py
 14f7883b77d34a47e7628f07400ad96312de43e02f26bcacafe7a62d8fc16fe4  ./eval/heads/derive_landmarks_from_masks.py
 c0e4a63461a976ebfad692980b11a01f18aa627e1fc54f8c51bc2bc2c31ca759  ./eval/heads/display_pass.py
 7591fb2aab0bc854457d4d53c7573ea1c73a6a4a194b5a3289ef65f91196fa35  ./eval/heads/export_harness_islands.py
@@ -68,9 +68,9 @@ bf521439fed5011945c3f8f531194e9ff69a84c7aed7a85b9c019a93941ccd9a  ./eval/heads/h
 c00d6390c07788c1fd013a55241fa99d8853db36b5fc61d0b01895cab2a67238  ./eval/heads/h58_run.py
 6feba03cba5f3ede2c1482d38c04df4e5dee4795cff811fd24b6f0e9c5b85882  ./eval/heads/h76_build.py
 9bb811c8447a2cf5e670bc88d8e7ecefbcc12b5ab3614dcb78cecd60091b513f  ./eval/heads/h8_dino.py
-57e81cfbbc6b0e38ba1d6626004376574f1c5d25fbfbe5c4d1ff34d28e6f5990  ./eval/heads/h90_build.py
-e64c9f5205a916ce806979c9d77a9e1b23b1b0765161c558334c49b0a3819ec7  ./eval/heads/h90_tonight_crops.py
-d9c5d702e6e4605061276abbad49f095d1eb81f9c6e3d886cb31d32f8765da44  ./eval/heads/h93_build.py
+14aa14060c7eb6116de0001683814dbd9855ce90fc8e51604671144fb11a29d0  ./eval/heads/h90_build.py
+b322d494b94cb093ac87d3a0616472fe6bd9d693aaa421c9c6a332777dd90370  ./eval/heads/h90_tonight_crops.py
+2ce6e7a0082746f7f812372db4d4d84fd15ef879405ef1034d4db81b021813f8  ./eval/heads/h93_build.py
 c9552901ffd53e2c8d8096746854b3794a4c3837195331bb9fa31e9840b30774  ./eval/heads/hinge_server.py
 9bfef3687880f26ff96f06ee1dd4643a649ae55a8c6eb4a25bf3e25548b679a8  ./eval/heads/hold_rule_arm4k.py
 fb3ea56ffba6c297d4a411240f230cdeb25fb6507f6704c3dd38f701b4a2fee6  ./eval/heads/landmark_median.py

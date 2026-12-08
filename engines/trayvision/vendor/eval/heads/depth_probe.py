@@ -3,11 +3,11 @@ layer order on island crops? Marigold depth fp16 is 2.58 GB (not cached) so DA-V
 frames only, so per-island truth == frame truth): crop (bbox+pad, NO blackout for the model), depth map, tensor-axis body profile of depth
 and of grey (same band as plateau_count: cut 0.22 L at each end), peaks/valleys counts vs truth. Writes crops/, depth/, per_island.csv.
 usage: python3 depth_probe.py --out results/depth_probe_2026-10-29 [--n 10]"""
-import argparse, csv, glob, json, os, sys, cv2, numpy as np, torch
+import argparse, csv, glob, json, os, sys, tempfile, cv2, numpy as np, torch
 from scipy.signal import find_peaks, savgol_filter
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from tensor_chain_count import tensor_orientation, rotate_island
-SP = "/private/tmp/claude-503/-Users-user-ClaudeTools/fec4beca-81e4-4332-9e2e-dc793ce00a80/scratchpad"
+SP = os.environ.get("TV_SCRATCH") or os.path.join(tempfile.gettempdir(), "tv_scratch")
 R = "results"
 SETS = {
  "bench1024": dict(frames=f"{SP}/live_raw_frames", ext=".png", labelmaps=f"{R}/trayapp_v021_2026-10-26/labelmaps_sam3_c03", js=f"{R}/tensor_gate_2026-10-28/live1024_tensor",
