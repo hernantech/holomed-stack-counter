@@ -1,4 +1,4 @@
-"""Multi-read vote for engine models (designs/engine_contract_spec.md §6). Engines stay stateless.
+"""Multi-read vote for engine models. Engines stay stateless.
 
 The worker sees the video, so it owns the count procedure Sean validated in TrayVision 0.5.1:
 a stillness gate starts one count per still period, each count reads the newest frame N times

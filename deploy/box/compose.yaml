@@ -1,4 +1,4 @@
-# The TrayVision box: engine-only offload.worker + Sean's engine in one container (designs/engine_contract_spec.md 0.1, 2.9).
+# The TrayVision box: engine-only offload.worker + Sean's engine in one container.
 # It dials the edge's worker port like the cloud worker; it listens on nothing reachable from outside
 # (the engine binds container loopback). Thor with the portal on the same machine: network_mode host (below).
 # Edge on another machine: delete network_mode and keep the default bridge network; publish no ports.
