@@ -1,7 +1,4 @@
-876bd8fb3aa0b933218d3d380200f1193da20db4bacd8e3a93f31590f2346f27  ./VENDOR_SOURCE
-3b0f650a4e47ec8025670948c7fbaa072ff0959a36f9c1cf1f37181f7771b921  ./eval/app/MORNING.md
-ba85f064eaff1b94d34947984dbc79d06fa18ac9feb378e87408c756c4534f2b  ./eval/app/README.md
-301509e6da457b1d119cf76dbd9cab5a5b0fa05d78cb144020c48eabb40ee818  ./eval/app/UI_IDEAS.md
+6e7cad5d05be5a16d63f128b5d6bff13e3b3a4a88c7de979582a229b620681fd  ./eval/app/README.md
 9c7fdaf6193b7430bad2f4c2f6661e9babbe84da8f1ac8e1a0368f203afb3c1e  ./eval/app/app.py
 ddebf990b8796682260dbe773c395b0a516d405c9e52f459b31d16e7cf0635e5  ./eval/app/app.py.orig
 dfccaac5cc47f0a63058dd262685d374e2da1131b15d0af51be906b5a13c1791  ./eval/app/dev.html
@@ -102,7 +99,6 @@ f7cad583438c2bb8e178df0f95e4db58a9dfe30138ecc43506f089bc32908db7  ./eval/heads/r
 22ec281962bb0327933d34acb317ead1af30acc93f31997d6c25bda4ee74c9b4  ./eval/heads/ratchet_propose.py
 511f19c2ba69e8fe7331f839b2c520a480849a3b0f7b3679f58faa5309995685  ./eval/heads/readout_rule.py
 ed1d05a4b3ad7c5be97c433320e2d78be9c0e8bd4a9a1479a0de0d700fab630f  ./eval/heads/results/h87_two_view_2026-10-29/H_live_cam129_to_cam102.json
-37a5bd5ca3c617f2c8cab6a6fab27235d30c2a59325261d1e3468e1efeefbc68  ./eval/heads/results/live_session_2026-10-24/snapshots_graded.csv
 eea9a33827dc78a91b670a0fed5497d069d23168c7f445ac702814f69b112582  ./eval/heads/ring_arc_pairs.py
 3a4486660b8eb1aa91c732ee8c04ae9225b2525c6505f4e47e441b2c512274c8  ./eval/heads/ring_nms_eval.py
 b5fea4892de818a5c80fcfa2468f93f544e8ac1c9c1bb02a0bc9244bacb6f048  ./eval/heads/sam3_instance_count.py

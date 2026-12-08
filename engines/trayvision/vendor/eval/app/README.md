@@ -4,7 +4,6 @@
 
 Sean's own live counter. It is a separate app. It never modifies the delivered counter in `/Applications`; it uses that app's
 counter components read-only through `../heads/counter_server.py`, the same way `../heads/live_loop.py` always has.
-For tomorrow's session start with `MORNING.md`.
 
 ## Run it
 
