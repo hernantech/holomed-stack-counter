@@ -24,7 +24,7 @@ Usage:
   python tools/fetch_models.py --source s3           # force one source kind (mirror | workstation | s3 | hf | export)
   python tools/fetch_models.py --dest DIR            # fetch into another root (default: $HOLOMED_ROOT, else this checkout)
   python tools/fetch_models.py --group app           # only what the Qt app needs: seg7_432 + phase2 + pool (~1.7 GB)
-  python tools/fetch_models.py --bundle              # all runtime models from the public release archive, no credentials
+  python tools/fetch_models.py --bundle              # all runtime models from the release bundle (needs a team AWS key; see --setup-s3)
 S3 with your own org AWS key (no aws CLI or boto3 needed):
   python tools/fetch_models.py --setup-s3            # paste your access key once -> ~/.aws/credentials [holomed] (chmod 600)
   python tools/fetch_models.py --check-s3            # which S3 objects your key can read (HEAD only, nothing downloaded)
@@ -324,10 +324,10 @@ def iam_policy(items, M):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--group', action='append', help='phase1 | phase2 | pool | app (seg7_432 + phase2 + pool) | eval | engines | '
-                    'train | extra | all (default phase1 + phase2 + pool; public bundle inside the packaged app)')
+                    'train | extra | all (default phase1 + phase2 + pool; the release bundle inside the packaged app)')
     ap.add_argument('--only', default='', help='comma list of item ids')
     ap.add_argument('--list', action='store_true')
-    ap.add_argument('--bundle', action='store_true', help='install all runtime models from the public release archive; no AWS key or SSH needed')
+    ap.add_argument('--bundle', action='store_true', help='install all runtime models from the release bundle (needs a team AWS key; see --setup-s3)')
     ap.add_argument('--source', default='auto', choices=('auto',) + ORDER)
     ap.add_argument('--mirror', default='', help='another checkout to copy from (same layout)')
     ap.add_argument('--remote', default=site_config.get('HOLOMED_DEV_REMOTE'),
