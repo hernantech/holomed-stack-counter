@@ -53,7 +53,7 @@ def hw_scale_available(ffmpeg=None):
             _HW_SCALE[ff] = False
     return _HW_SCALE[ff]
 SOCK = os.path.expanduser(os.environ.get('AGX_SOCK', '~/.ssh/agx-102.sock'))
-HOST = 'user@agx'
+AGX_KEY = 'HOLOMED_AGX'   # the Orin's ssh target (user@host) in the site config; $AGX overrides it. Read by agx_host().
 # name -> (camera ip, local forward port, description). The GUI's own forwards, independent of 8554/8555.
 CAMS = {
     'cam102': ('192.168.1.102', int(os.environ.get('GUI_PORT_102', 18554)), 'N803-HS5X wide tray view'),
@@ -127,6 +127,44 @@ def log(*a):
 
 
 # ---------------------------------------------------------------------- tunnel
+def agx_host():
+    """The ssh target of the Jetson AGX Orin the camera tunnels go through: $AGX, else HOLOMED_AGX from the site config
+    (tools/site_config.py: the environment, ~/.config/holomed/site.env, the app's site.env), else the environment alone
+    when tools/ is not importable. Looked up when a tunnel is needed, never at import. Raises RuntimeError naming the
+    key when it is unset (the same path as an unreachable Orin: the source shows 'tunnel down' with the message)."""
+    host = os.environ.get('AGX', '').strip()
+    if host:
+        return host
+    try:
+        site_config = _site_config()
+    except ImportError:
+        site_config = None
+    if site_config is None:
+        host = os.environ.get(AGX_KEY, '').strip()
+        if host:
+            return host
+        raise RuntimeError(f'{AGX_KEY} is not set: export {AGX_KEY}=user@host (or set AGX); it is the ssh target of '
+                           'the Jetson AGX Orin that the camera tunnels go through.')
+    try:
+        return site_config.require(AGX_KEY, 'the ssh target of the Jetson AGX Orin that the camera tunnels go through; '
+                                            'or set AGX')
+    except SystemExit as e:
+        raise RuntimeError(str(e)) from None
+
+
+def _site_config():
+    """tools/site_config.py: from sys.path (the app puts tools/ there), else from the tools/ of this checkout or bundle."""
+    try:
+        import site_config
+    except ImportError:
+        tools = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'tools')
+        if not os.path.isfile(os.path.join(tools, 'site_config.py')):
+            raise
+        sys.path.insert(0, tools)
+        import site_config
+    return site_config
+
+
 def _ssh(*args, timeout=20):
     return subprocess.run(['ssh', '-S', SOCK, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', *args],
                           capture_output=True, text=True, timeout=timeout)
@@ -146,7 +184,7 @@ def _listening(port):
 
 def master_ok():
     try:
-        return _ssh('-O', 'check', HOST, timeout=10).returncode == 0
+        return _ssh('-O', 'check', agx_host(), timeout=10).returncode == 0
     except Exception:
         return False
 
@@ -157,6 +195,7 @@ def ensure_tunnel(cam):
     if LINUX:
         return
     ip, port, _ = CAMS[cam]
+    host = agx_host()      # raises with the site config key when the Orin's ssh target is not configured
     with _TUN_LOCK:
         if not master_ok():
             log(f'ssh master {SOCK} is gone; restarting it')
@@ -165,11 +204,11 @@ def ensure_tunnel(cam):
             for lp, tip in ((8443, '192.168.1.102'), (8444, '192.168.1.129')):  # the web-UI forwards, only if the port is free
                 if not _listening(lp):
                     cmd += ['-L', f'127.0.0.1:{lp}:{tip}:443']
-            r = subprocess.run(cmd + [HOST], capture_output=True, text=True, timeout=40)
+            r = subprocess.run(cmd + [host], capture_output=True, text=True, timeout=40)
             if r.returncode != 0 or not master_ok():
                 raise RuntimeError(f'cannot start ssh master: {r.stderr.strip()[:200]}')
         if not _listening(port):
-            r = _ssh('-O', 'forward', '-L', f'127.0.0.1:{port}:{ip}:554', HOST)
+            r = _ssh('-O', 'forward', '-L', f'127.0.0.1:{port}:{ip}:554', host)
             if r.returncode != 0:
                 raise RuntimeError(f'ssh forward {port}->{ip}:554 failed: {r.stderr.strip()[:200]}')
             _ADDED.append((ip, port))
@@ -181,7 +220,7 @@ def cancel_forwards():
     while _ADDED:
         ip, port = _ADDED.pop()
         try:
-            r = _ssh('-O', 'cancel', '-L', f'127.0.0.1:{port}:{ip}:554', HOST, timeout=10)
+            r = _ssh('-O', 'cancel', '-L', f'127.0.0.1:{port}:{ip}:554', agx_host(), timeout=10)
             log(f'cancelled forward {port}->{ip}:554 rc={r.returncode}')
         except Exception as e:
             log(f'cancel forward {port} failed: {e!r}')

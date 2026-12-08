@@ -11,11 +11,14 @@
 #   out/tablet_link -> ~/colsr_count/tablet/link     the tablet pairing folder (the iPad stays paired)
 # The other mask models (top_model_serving/onnx/*, ~1 GB) are copied once from the Mac's checkout with rsync (never S3); then
 # tools/fetch_models.py --list checks every sha256 on the Orin. Python deps the venv lacks (flask, psutil) are in ~/holomed/pydeps.
+# Env: AGX, the Orin's ssh target (default: HOLOMED_AGX from the site config, tools/site_env.sh); MAIN_CHECKOUT.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(git -C "$HERE" rev-parse --show-toplevel)
 MAIN_CHECKOUT=${MAIN_CHECKOUT:-$HOME/work/holomed/deployment}       # where the fetched ONNX files are on the Mac
-AGX=${AGX:-user@agx}
+. "$REPO/tools/site_env.sh"
+AGX=${AGX:-${HOLOMED_AGX:-}}
+[ -n "$AGX" ] || site_require HOLOMED_AGX 'the ssh target (user@host) of the Jetson AGX Orin; or set AGX'
 SSH=(ssh -o ControlMaster=no -o ControlPath=none -o BatchMode=yes)   # never the Mac's camera-tunnel master (~/.ssh/agx-102.sock)
 DEST=holomed/deployment
 REV=HEAD

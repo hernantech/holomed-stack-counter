@@ -14,7 +14,7 @@ outside instead of editing them:
            (counts, age, time per update) is built from the updates.
 
   cd ~/colsr_count/code && PYTHONPATH=~/colsr_count/pydeps ~/colsr/venv/bin/python ~/colsr_count/tablet/tablet_feed.py \\
-      --tablet 8770 --tablet-host orin.example [live_feed.py arguments: --source rtsp://... --codec h265 --out ...]
+      --tablet 8770 --tablet-host <orin tailscale ip> [live_feed.py arguments: --source rtsp://... --codec h265 --out ...]
 """
 import argparse
 import math
