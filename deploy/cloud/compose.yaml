@@ -34,6 +34,12 @@ services:
       HOLOMED_VIEWER_FOLDER: /data/viewers
       HOLOMED_NOTES_DIR: ${HOLOMED_NOTES_DIR:-}   # operator notes log; empty = /data/notes (offload/notes.py)
       HOLOMED_MAX_VIEWERS: ${HOLOMED_MAX_VIEWERS:-8}
+      # Only for downloading the model bundle into an empty /data (fetch_models.py --bundle); a verified bundle on
+      # /data needs none of them. Set them in the env file to let an empty /data download.
+      HOLOMED_MODELS_BUCKET: ${HOLOMED_MODELS_BUCKET:-}
+      HOLOMED_DATA_BUCKET: ${HOLOMED_DATA_BUCKET:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
     volumes:
       - type: bind
