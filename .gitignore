@@ -1,5 +1,5 @@
 # Weights and models are NOT in git. `python tools/fetch_models.py` puts them where the code expects them, from S3,
-# dev-workstation or Hugging Face, and verifies each against the sha256 in models.json.
+# the team workstation (HOLOMED_DEV_REMOTE) or Hugging Face, and verifies each against the sha256 in models.json.
 *.pth
 *.pt
 *.ckpt
@@ -27,14 +27,24 @@ top_model_serving/onnx/
 .models-bundle.lock
 .models-bundle-work-*/
 
-# Eval frames: tools/fetch_models.py --group eval (the 214 real_v2 1080p PNGs, ~830 MB)
-data/real_v2/frames1080/
+# Data and small model files fetched by tools/fetch_models.py (groups eval, pool, engines): kept on S3, not in git.
+# --group eval: the real_v2 frames (214 1080p PNGs, ~830 MB), labels, polygons and exact masks, the reference score
+# tables, the serving smoke results; --group pool (also in the default fetch): the pool v1 assets and head configs
+# (the heads' best.pth are phase2); --only tv_namer_h219: the TrayVision part namer.
+/data/real_v2/
+/data/cf_root/
+/top_model_serving/smoke/
+/quinn_quentin_pool_v1/assets/
+/quinn_quentin_pool_v1/heads/
+/engines/trayvision/vendor/eval/app/namer_model_h219.npz
+
+# The packaged app's bucket config, written by the Mac build (mac/packaging); see tools/site_config.py
+/site.env
 
 # Outputs, logs, caches, scratch
 out/
 logs/
 top_model_serving/logs/
-top_model_serving/smoke/*.npz
 quinn_quentin_pool_v1/jetson/*
 !quinn_quentin_pool_v1/jetson/scripts/
 *.mp4

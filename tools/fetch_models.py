@@ -4,23 +4,28 @@
 Weights are not in git. Each models.json item has a repo-relative `path`, a `sha256` (files) and an ordered list of `sources`:
   {"local": "<abs path>"}       copy from a path on this machine (e.g. ~/work/holomed/rfdetr/...), if it exists
   {"mirror": "<rel path>"}       copy (APFS clone / hardlink when possible) from another checkout given with --mirror DIR
-  {"dev-workstation": "<abs path>"}   rsync over ssh from --remote (default user@dev.example); a trailing / means a directory
-  {"s3": "<key>"}                the manifest's bucket: the aws CLI if installed (handles SSO), else tools/s3lite.py (stdlib)
-                                 with an org key from env vars or ~/.aws/credentials [--profile] (default $AWS_PROFILE, else holomed)
+  {"workstation": "<rel path>"}  rsync over ssh from the team workstation (--remote, default HOLOMED_DEV_REMOTE); the path is
+                                 relative to the remote login's home directory; a trailing / means a directory
+  {"s3": "<key>"}                the data bucket (HOLOMED_DATA_BUCKET): the aws CLI if installed (handles SSO), else
+                                 tools/s3lite.py (stdlib) with an org key from env vars or ~/.aws/credentials [--profile]
+                                 (default $AWS_PROFILE, else holomed)
   {"s3-tar": "<key>", "member": "<dir in tar>"}   download a tar once, extract one directory
   {"s3-files": "<prefix/>"}      a directory item: download each name in the item's "files" {name: sha256} from the prefix
   {"hf": "<repo id>"}            Hugging Face save_pretrained (bert-base-uncased for CoLSR; needs transformers)
   {"export": "<item id>"}        build an ONNX from another item's .pth (top_model_serving/scripts/export_onnx.py, needs
                                  the segcls-serve env: --export-python)
 Usage:
-  python tools/fetch_models.py                       # groups phase1 + phase2 (what the apps need), sources in auto order
-  python tools/fetch_models.py --group eval          # + the real_v2 eval frames;  --group all = everything
+  python tools/fetch_models.py                       # groups phase1 + phase2 + pool (what the apps need), sources in auto order
+  python tools/fetch_models.py --group eval          # the real_v2 eval frames, labels and reference scores, serving smoke results
+  python tools/fetch_models.py --group pool          # the pool v1 counter's PCA, token metadata and head configs (small)
+  python tools/fetch_models.py --only tv_namer_h219  # the TrayVision part namer (group engines);  --group all = everything
   python tools/fetch_models.py --only seg7_432,colsr_released
   python tools/fetch_models.py --list                # what is present / missing / wrong, no transfers
-  python tools/fetch_models.py --source s3           # force one source kind (mirror | dev-workstation | s3 | hf | export)
+  python tools/fetch_models.py --source s3           # force one source kind (mirror | workstation | s3 | hf | export)
   python tools/fetch_models.py --dest DIR            # fetch into another root (default: $HOLOMED_ROOT, else this checkout)
-  python tools/fetch_models.py --group app           # only what the Qt app needs: seg7_432 + phase2 (~1.7 GB)
-  python tools/fetch_models.py --bundle              # all runtime models from the public release archive, no credentials
+  python tools/fetch_models.py --group app           # only what the Qt app needs: seg7_432 + phase2 + pool (~1.7 GB;
+                                                     # the packaged app ships pool itself, so there app = seg7_432 + phase2)
+  python tools/fetch_models.py --bundle              # all runtime models from the release bundle (needs a team AWS key; see --setup-s3)
 S3 with your own org AWS key (no aws CLI or boto3 needed):
   python tools/fetch_models.py --setup-s3            # paste your access key once -> ~/.aws/credentials [holomed] (chmod 600)
   python tools/fetch_models.py --check-s3            # which S3 objects your key can read (HEAD only, nothing downloaded)
@@ -28,6 +33,9 @@ S3 with your own org AWS key (no aws CLI or boto3 needed):
   python tools/fetch_models.py --print-iam-policy    # the read-only IAM policy an admin attaches to org users
 Inside the packaged app (HolomedStackCounter.app/Contents/MacOS/fetch-models) the defaults are --bundle and
 --dest ~/Library/Application Support/HolomedStackCounter (or $HOLOMED_ROOT), the app's data root.
+Machine-specific values come from the site config (tools/site_config.py: the environment, then
+~/.config/holomed/site.env, then <root>/site.env): HOLOMED_DATA_BUCKET for the S3 sources (needed only when one is
+used) and HOLOMED_DEV_REMOTE for the workstation source (skipped when unset).
 Stdlib only. Never overwrites a file whose sha256 already matches; a mismatching file is moved aside to <name>.bad.
 """
 import argparse, configparser, getpass, hashlib, json, os, shutil, signal, subprocess, sys, tarfile, tempfile
@@ -35,12 +43,17 @@ import argparse, configparser, getpass, hashlib, json, os, shutil, signal, subpr
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import s3lite  # noqa: E402
 import model_bundle  # noqa: E402
+import site_config  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANIFEST = os.path.join(ROOT, 'models.json')
-ORDER = ('local', 'mirror', 'dev-workstation', 's3', 's3-tar', 's3-files', 'hf', 'export')
+ORDER = ('local', 'mirror', 'workstation', 's3', 's3-tar', 's3-files', 'hf', 'export')
 BUNDLED = os.path.isfile(os.path.join(ROOT, 'BUNDLE.json'))   # running from inside the packaged app (mac/packaging)
-APP_MASK = 'seg7_432'                                          # group "app" = the default mask model + phase2
+APP_MASK = 'seg7_432'                                          # group "app" = the default mask model + phase2 + pool
+# The packaged app ships the pool files in its code root, not the data root: its "app" set (also its default) leaves
+# them out, so --list there does not report them missing.
+APP_GROUPS = ('phase2',) if BUNDLED else ('phase2', 'pool')
+DEFAULT_GROUPS = ['phase1', 'phase2', 'pool']                  # what the live apps need
 
 
 def default_dest():
@@ -52,7 +65,13 @@ def default_dest():
 
 
 def in_groups(it, groups):
-    return 'all' in groups or it['group'] in groups or ('app' in groups and (it['group'] == 'phase2' or it['id'] == APP_MASK))
+    return ('all' in groups or it['group'] in groups
+            or ('app' in groups and (it['group'] in APP_GROUPS or it['id'] == APP_MASK)))
+
+
+def human(n):
+    """A byte count for messages: MB for weights, KB or B for the small eval / pool / config files."""
+    return f'{n / 2**20:.0f} MB' if n >= 2**20 else f'{n / 2**10:.0f} KB' if n >= 2**10 else f'{n} B'
 
 
 def sha256(p, buf=1 << 22):
@@ -85,7 +104,7 @@ def status(it, dest):
         if any('export' in s for s in it['sources']):
             return 'ok', 'regenerated by export (sha256 differs from the reference export)'
         return 'bad', 'sha256 mismatch'
-    return 'ok', f"{os.path.getsize(p) / 2**20:.0f} MB"
+    return 'ok', human(os.path.getsize(p))
 
 
 def run(cmd, **kw):
@@ -94,35 +113,44 @@ def run(cmd, **kw):
 
 
 def bucket_region(M):
-    return M['bucket'].replace('s3://', '').strip('/'), M.get('region', 'us-west-2')
+    """The data bucket (HOLOMED_DATA_BUCKET in the site config) and the manifest's region.
+    Called only when an S3 source is used; exits with a message naming the key when it is unset."""
+    b = site_config.require('HOLOMED_DATA_BUCKET', 'the S3 bucket of the models.json items')
+    return b.replace('s3://', '').strip('/'), M.get('region', 'us-west-2')
 
 
 def s3_get(M, key, out, a):
     """aws CLI first (covers SSO / credential_process), then the stdlib signer with env / ~/.aws/credentials keys."""
+    b, r = bucket_region(M)
     if shutil.which('aws'):
         env = dict(os.environ)
         if not env.get('AWS_ACCESS_KEY_ID'):
             env['AWS_PROFILE'] = a.profile
-        if run(['aws', 's3', 'cp', '--only-show-errors', f"{M['bucket']}/{key}", out], env=env):
+        if run(['aws', 's3', 'cp', '--only-show-errors', f's3://{b}/{key}', out], env=env):
             return True
         print('  (aws CLI failed; trying the built-in S3 client)')
     cred = s3lite.credentials(a.profile)
     if not cred:
         print(f'  (no AWS credentials: run with --setup-s3, or set AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)')
         return False
-    b, r = bucket_region(M)
     print(f'  s3lite GET s3://{b}/{key}  ({cred["source"]})', flush=True)
     return s3lite.download(b, r, key, out, cred)
 
 
 def ssh_ok(a):
+    """Whether the workstation source can be used; decided once per run, with one note when it cannot."""
     if a.no_ssh:
         return False
     if a._ssh is None:
+        if not a.remote:
+            a._ssh = False
+            print(f'  (the workstation (HOLOMED_DEV_REMOTE) is not configured: set it in {site_config.SITE_ENV} '
+                  'or pass --remote; skipping it for the rest of this run)')
+            return False
         a._ssh = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', a.remote, 'true'],
                                 capture_output=True).returncode == 0
         if not a._ssh:
-            print(f'  (dev-workstation {a.remote} not reachable: skipping it for the rest of this run)')
+            print(f'  (the workstation {a.remote} is not reachable: skipping it for the rest of this run)')
     return a._ssh
 
 
@@ -142,9 +170,10 @@ def try_source(kind, src, it, dest, a, M):
             shutil.copyfile(s, tmp)
         os.replace(tmp, p)
         return True
-    if kind == 'dev-workstation':
+    if kind == 'workstation':
         if not ssh_ok(a):
             return False
+        # remote:<relative path> is resolved against the remote login's home directory by rsync / ssh.
         if src.endswith('/'):
             return run(['rsync', '-a', '--partial', f'{a.remote}:{src}', p.rstrip('/') + '/'])
         return run(['rsync', '-a', '--partial', f'{a.remote}:{src}', p])
@@ -243,7 +272,7 @@ def check_s3(items, a, M):
     for it, key in s3_keys(items):
         st, info = s3lite.head(b, r, key, cred)
         ok &= st == 'ok'
-        print(f"  {st:<7} {it['id']:<26} {key}  " + (f'{info / 2**20:.0f} MB' if st == 'ok' else info))
+        print(f"  {st:<7} {it['id']:<26} {key}  " + (human(info) if st == 'ok' else info))
     nos3 = [it['id'] for it in items if not any(next(iter(s)) in ('s3', 's3-tar', 's3-files') for s in it['sources'])]
     if nos3:
         print(f"  (not on S3, fetched another way: {', '.join(nos3)})")
@@ -253,7 +282,8 @@ def check_s3(items, a, M):
 
 
 def setup_s3(a, M):
-    """Store an org access key as profile a.profile in ~/.aws/credentials (chmod 600) + its region in ~/.aws/config."""
+    """Store an org access key as profile a.profile in ~/.aws/credentials (chmod 600) + its region in ~/.aws/config.
+    The data bucket (HOLOMED_DATA_BUCKET) is checked first, so a missing site config fails before the key prompt."""
     b, r = bucket_region(M)
     print(f'Store an AWS access key that can read s3://{b} as profile [{a.profile}] in ~/.aws/credentials.')
     print('(Ask an admin for an IAM user key with the policy from --print-iam-policy. The secret is not echoed.)')
@@ -296,19 +326,21 @@ def iam_policy(items, M):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--group', action='append', help='phase1 | phase2 | app (seg7_432 + phase2) | eval | train | extra | all '
-                    '(default phase1 + phase2; public bundle inside the packaged app)')
+    ap.add_argument('--group', action='append', help='phase1 | phase2 | pool | app (seg7_432 + phase2 + pool; no pool inside the packaged app) | eval | engines | '
+                    'train | extra | all (default phase1 + phase2 + pool; the release bundle inside the packaged app)')
     ap.add_argument('--only', default='', help='comma list of item ids')
     ap.add_argument('--list', action='store_true')
-    ap.add_argument('--bundle', action='store_true', help='install all runtime models from the public release archive; no AWS key or SSH needed')
+    ap.add_argument('--bundle', action='store_true', help='install all runtime models from the release bundle (needs a team AWS key; see --setup-s3)')
     ap.add_argument('--source', default='auto', choices=('auto',) + ORDER)
     ap.add_argument('--mirror', default='', help='another checkout to copy from (same layout)')
-    ap.add_argument('--remote', default='user@dev.example')
+    ap.add_argument('--remote', default=site_config.get('HOLOMED_DEV_REMOTE'),
+                    help='ssh target (user@host) of the team workstation, for the workstation source '
+                    '(default: HOLOMED_DEV_REMOTE from the site config; the source is skipped when neither is set)')
     ap.add_argument('--dest', default=default_dest(), help='data root to fetch into (default %(default)s)')
     ap.add_argument('--python', default='', help='python with transformers, for the hf source (default: this one)')
     ap.add_argument('--export-python', default='', help='segcls-serve env python, for the export source')
     ap.add_argument('--profile', default=os.environ.get('AWS_PROFILE') or 'holomed', help='AWS profile for S3 (default %(default)s)')
-    ap.add_argument('--no-ssh', action='store_true', help='never try the dev-workstation source')
+    ap.add_argument('--no-ssh', action='store_true', help='never try the workstation source (HOLOMED_DEV_REMOTE)')
     ap.add_argument('--setup-s3', action='store_true', help='store your org AWS key as --profile, then check access')
     ap.add_argument('--check-s3', action='store_true', help='check which S3 objects your key can read; nothing downloaded')
     ap.add_argument('--print-iam-policy', action='store_true', help='print the read-only IAM policy for the selected groups '
@@ -316,7 +348,7 @@ def main():
     a = ap.parse_args()
     a._ssh = None
     M = json.load(open(MANIFEST))
-    groups = set(a.group or (['all'] if a.print_iam_policy else ['app'] if BUNDLED else ['phase1', 'phase2']))
+    groups = set(a.group or (['all'] if a.print_iam_policy else ['app'] if BUNDLED else DEFAULT_GROUPS))
     items = [it for it in M['items'] if in_groups(it, groups)]
     if a.only:
         ids = set(a.only.split(','))
