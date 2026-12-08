@@ -1,17 +1,20 @@
-# Holomed stack counter: deployment
+<p align="center"><img src="tablet/assets/brand/brand-mark.png" alt="HoloMedX" width="160"></p>
 
-**[Download the Mac app — v0.3.0](https://github.com/hernantech/holomed-stack-counter/releases/download/v0.3.0/HolomedStackCounter-0.3.0-macos-arm64.zip)** · [Release notes and installation](https://github.com/hernantech/holomed-stack-counter/releases/tag/v0.3.0)
+# Holomed stack counter
 
-For Jetson video with H100 inference, see the [cloud client guide](docs/cloud-client-guide.md).
-The published v0.3.0 Mac app runs inference locally. Rebuilding this repository
-adds **Connect to server** / **Run locally** at startup and bundles the updated
-remote viewer. The guide covers build requirements and the deployed endpoints.
+Counts the surgical instruments stacked on an instrument tray, live from a camera. The repository holds every part of a
+deployment: a Mac app (Qt, local or remote inference), a tablet app for iPad and Android, the camera-side box on NVIDIA
+Jetsons (camera portal, local inference box), a cloud inference worker for an H100-class GPU, and the model engines behind
+them (the pool v1 counter, Sean's TrayVision engine and the needle counter). Model weights and data are not in the
+repository: team members fetch them from the team's private S3 bucket with their own AWS key (see "Models and data").
 
-Apple-silicon Mac, macOS 13 or newer. Unzip the download and move `HolomedStackCounter.app` to Applications; models install
-automatically on first launch. For macOS opening instructions, see the release notes. This repository is private, so sign
-in to GitHub with an account that has access to download the app. The ready-to-run app is under **Releases → Assets**.
+The Mac app is published on the [Releases](https://github.com/hernantech/holomed-stack-counter/releases) page (Apple
+silicon, macOS 13 or newer). Unzip it and move `HolomedStackCounter.app` to Applications; on first launch it asks for a team
+AWS key and downloads the models with it. See the release notes for opening an unnotarized app. For Jetson video with
+H100 inference, see the [cloud client guide](docs/cloud-client-guide.md): the app offers **Connect to server** /
+**Run locally** at startup.
 
-Counts the forceps / hemostats in each instrument stack on a tray, live from a camera. The work splits into two phases:
+The counter counts the forceps / hemostats in each instrument stack on a tray. The work splits into two phases:
 
 - **Phase 1, stack masks:** an RF-DETR seg-medium segmenter finds the instruments and groups them into stacks. Choices:
   - the 7-class 432 px model (live default);
@@ -21,8 +24,9 @@ Counts the forceps / hemostats in each instrument stack on a tray, live from a c
   - Real footage: exact-mask macro count error 0.09 on 3 physical stacks.
   - Architecture: `docs/pool_v1_architecture/pool_v1_architecture.pdf`.
 
-This repo holds the code, small assets and a weights manifest. **Weights are not in git:** `tools/fetch_models.py`
-downloads them from S3 or dev-workstation and checks each file's sha256.
+This repo holds the code and a manifest of the weights and data (`models.json`). **Weights and data are not in git:**
+`tools/fetch_models.py` downloads them from the team's private S3 bucket (or the team workstation) and checks each file's
+sha256.
 
 For a model-free Jetson gateway with a GCP H100 or RTX PRO 6000 Blackwell worker, see the
 [cloud container and offload deployment guide](deploy/cloud/README.md) (`python -m offload.edge` / `python -m offload.worker`).
@@ -31,37 +35,72 @@ independent inference subsets, reduced uplink profiles and per-viewer feed selec
 fans out one uploaded copy per forwarded feed; pairing storage persists on the cloud data volume. See the same guide
 for explicit loopback/Tailscale binding and requested/applied/error status.
 
+## Site config
+
+Bucket names and the team's machines are not in the repository. Each machine keeps them in a small per-machine file,
+`~/.config/holomed/site.env` (or the path in `$HOLOMED_SITE_ENV`), which is never committed. Start from
+[`site.env.example`](site.env.example): one `KEY=value` per line, `#` comments, an optional leading `export ` and one pair of
+quotes around the value are allowed, no other shell syntax. A key is looked up in the process environment first, then in
+that file, then in `site.env` at the root of the checkout (gitignored; only the Mac app build writes it, with the two
+bucket keys), then the script's own default.
+
+| key | what |
+|---|---|
+| `HOLOMED_DATA_BUCKET` | S3 bucket (name only) holding the `models.json` items |
+| `HOLOMED_MODELS_BUCKET` | S3 bucket holding the runtime model bundle releases |
+| `HOLOMED_DEV_REMOTE` | ssh target (`user@host`) of the team workstation that mirrors the model files (fetch source `workstation`) |
+| `HOLOMED_THOR` | ssh target of the Jetson AGX Thor, the camera-side box |
+| `HOLOMED_AGX` | ssh target of the Jetson AGX Orin |
+| `HOLOMED_H100` | ssh target of the H100 cloud worker host |
+| `HOLOMED_NEEDLE_ARCHIVE_URL` | URL of the needle dataset archive |
+
+Python reads the keys with `tools/site_config.py` (`python3 tools/site_config.py KEY ...` prints them), shell scripts with
+`tools/site_env.sh`. Scripts keep their own override variables (`THOR=... deploy/thor/deploy.sh`, `AGX`, `H100`, ...) and fall
+back to the keys. A script that needs a key that is not set stops before doing anything and names the key and the file.
+Optional: `HOLOMED_WORK` (default `~/holomed`) is the base of the pool v1 research scripts' workstation paths, and
+`TV_SCRATCH` a scratch directory for some TrayVision research scripts.
+
 ## Quick start (Apple silicon Mac)
 
 ```bash
 git clone --recurse-submodules <repo> deployment && cd deployment     # colsr/CoLSR is a submodule (upstream, MIT)
 conda create -n colsr-mac python=3.9 -y && conda activate colsr-mac
 PYTHONNOUSERSITE=1 pip install -r requirements-mac.txt
-python tools/fetch_models.py                  # phase1 + phase2 (~1.9 GB): S3 (AWS_PROFILE=holomed) or dev-workstation
-python tools/fetch_models.py --group eval     # + the 214 real_v2 frames, for `qq eval`
+python tools/fetch_models.py --setup-s3       # once: store your team AWS key (set HOLOMED_DATA_BUCKET first, see "Site config")
+python tools/fetch_models.py                  # phase1 + phase2 + pool (~1.9 GB) from S3
+python tools/fetch_models.py --group eval     # + the real_v2 frames, labels, masks and reference tables, for `qq eval`
 mac/qq eval                                   # parity with the Mayo tables (torch 2.8: expect rounded counts 202/204, macro 0.091)
 mac/gui/run_qt.sh --source cam102             # Qt app (or mac/gui/run_gui.sh for the web one)
 ```
 
 `mac/qq` and the `run_*.sh` launchers set `PYTHONNOUSERSITE=1` themselves.
 
-## Models (`models.json`)
+## Models and data (`models.json`)
+
+Weights, evaluation data and a few small configuration files live in the team's private S3 bucket
+(`HOLOMED_DATA_BUCKET`), not in git. `models.json` lists each one with its path in the checkout, size and sha256;
+`tools/fetch_models.py` fetches them into place and verifies them. Every download needs a team AWS key: there is no
+public download.
 
 | group | what | where it lands | fetched from |
 |---|---|---|---|
-| `phase1` | mask ONNX models: `seg7_432` (live default), `t1s_all` (deployable segcls), `k1_r1296_L2`, `ctrl3k_L1/L2`, `t1s_all_nop1_3k` | `top_model_serving/onnx/` | S3 (segcls exports under `rfdetr_runs/segcls/serving_onnx/`) / dev-workstation / re-export from the .pth (`--export-python <segcls-serve python>`) |
-| `phase2` | CoLSR released weights, `bert-base-uncased`, the six QSet heads | `colsr/weights/`, `colsr/CoLSR/checkpoints/`, `quinn_quentin_pool_v1/heads/` | S3 / dev-workstation (Hugging Face as a fallback for BERT) |
-| `train` | `.pth` checkpoints: 10 segcls (`top_model/`), seg7 432 best EMA | `top_model/`, `checkpoints/` | S3 (exact keys, matched by sha256) / dev-workstation |
-| `eval` | real_v2 frames | `data/real_v2/frames1080/` | dev-workstation / S3 tar |
+| `phase1` | mask ONNX models: `seg7_432` (live default), `t1s_all` (deployable segcls), `k1_r1296_L2`, `ctrl3k_L1/L2`, `t1s_all_nop1_3k` | `top_model_serving/onnx/` | S3 (segcls exports under `rfdetr_runs/segcls/serving_onnx/`) / the team workstation / re-export from the .pth (`--export-python <segcls-serve python>`) |
+| `phase2` | CoLSR released weights, `bert-base-uncased`, the six QSet heads | `colsr/weights/`, `colsr/CoLSR/checkpoints/`, `quinn_quentin_pool_v1/heads/` | S3 / the team workstation (Hugging Face as a fallback for BERT) |
+| `pool` | the counter's PCA assets and head configs (`args.json`, `final.json`), 20 small files | `quinn_quentin_pool_v1/assets/`, `quinn_quentin_pool_v1/heads/*/` | S3 |
+| `train` | `.pth` checkpoints: 10 segcls (`top_model/`), seg7 432 best EMA | `top_model/`, `checkpoints/` | S3 (exact keys, matched by sha256) / the team workstation |
+| `eval` | real_v2 frames, labels, polygons and exact masks; the Mayo reference score tables; the ONNX smoke results and overlays | `data/real_v2/`, `data/cf_root/`, `top_model_serving/smoke/` | S3 / the team workstation |
+| `engines` | the TrayVision namer model (`tv_namer_h219`) | `engines/trayvision/vendor/eval/app/` | S3 |
 
-Useful flags: `--list` (status, no transfer), `--group all`, `--group app` (only what the Qt app needs: `seg7_432` + phase2),
-`--only id,id`, `--source s3|dev-workstation|mirror|hf|export`, `--dest DIR`, `--no-ssh`.
+The default fetch is `phase1` + `phase2` + `pool`. `--group app` is only what the Qt app needs: `seg7_432`, `phase2` and
+`pool`. Useful flags: `--list` (status, no transfer), `--group all` (every group, including `extra`, unused exports),
+`--only id,id`, `--source s3|workstation|mirror|hf|export`, `--dest DIR`, `--no-ssh` (never try the workstation). The
+`workstation` source copies over ssh from `HOLOMED_DEV_REMOTE`.
 
-### From S3 with your own org AWS key
+### Your team AWS key
 
-No aws CLI, boto3 or dev-workstation access needed: `tools/s3lite.py` signs the S3 requests itself (stdlib, SigV4). It reads the
-key from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, else from `~/.aws/credentials` (profile `--profile`, default
-`$AWS_PROFILE`, else `holomed`, then `[default]`). If the aws CLI is installed it is tried first, so SSO profiles work too.
+No aws CLI or boto3 needed: `tools/s3lite.py` signs the S3 requests itself (stdlib, SigV4). It reads the key from
+`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, else from `~/.aws/credentials` (profile `--profile`, default `$AWS_PROFILE`,
+else `holomed`, then `[default]`). If the aws CLI is installed it is tried first, so SSO profiles work too.
 
 ```bash
 tools/fetch_from_s3.sh --group app      # check access, ask for your key if needed, then fetch (run in the colsr-mac env)
@@ -71,10 +110,10 @@ python tools/fetch_models.py --check-s3 # which objects your key can read (HEAD 
 
 In the packaged app: `HolomedStackCounter.app/Contents/MacOS/fetch-models --setup-s3`, then `fetch-models`.
 
-**Admins:** give org users an IAM user or role with the read-only policy in `docs/iam/holomed-models-readonly.json`
-(every manifest object, `s3:GetObject` only) or `docs/iam/holomed-models-readonly-app.json` (just the Qt app's set).
-Regenerate both with `python tools/fetch_models.py --print-iam-policy [--group app]` after `models.json` changes.
-Everything the apps need is on S3, `bert-base-uncased` included (Hugging Face is only the last-resort fallback).
+**Admins:** `python tools/fetch_models.py --print-iam-policy` prints the read-only IAM policy (`s3:GetObject` only) for the
+selected groups, every group by default, `--group app` for just the Qt app's set. Attach it to the team members' IAM users
+or roles, and print it again after `models.json` changes. Everything the apps need is on S3, `bert-base-uncased` included
+(Hugging Face is only the last-resort fallback).
 
 The mask models available at runtime are listed in `top_model_serving/registry.json`. Pick one in either app:
 - **Qt:** the Models tab;
@@ -88,29 +127,37 @@ Class-agnostic models group stacks on class `instrument`.
 | path | what |
 |---|---|
 | `mac/` | Mac runner: `macshim.py` (runs the frozen counter on the CPU, or with `metal.py` CoLSR's forward on the Apple GPU), `qq` (eval / image / feed CLI), `resmon.py`, `modelzoo.py` (model selector), `metal_diag.py` / `metal_masks.py` (GPU parity, timing and CoreML tools), `gui/` (web app + Qt/QML app; the QML has no JavaScript) |
-| `quinn_quentin_pool_v1/` | the frozen counter bundle (code, PCA assets, head configs, deploy notes for the Jetson Orin) |
+| `quinn_quentin_pool_v1/` | the frozen counter bundle (code, deploy notes for the Jetson Orin); its PCA assets and head configs are fetched (`--group pool`) |
 | `colsr/` | `colsr_infer.py` + the CoLSR repo (submodule, pinned at 59143f9) |
 | `top_model/` | segcls checkpoints README + sha256 sidecars |
 | `top_model_serving/` | ONNX export / check scripts, `registry.json`, `serve_live.py` (the Orin's live path with a segcls model) |
-| `data/` | real_v2 labels, exact SAM masks, Mayo reference tables (frames fetched) |
-| `docs/` | architecture write-up, H100 estimate |
-| `tools/fetch_models.py` | the weights fetcher |
+| `data/` | real_v2 frames, labels, exact SAM masks and the Mayo reference tables, fetched from S3 (`--group eval`) |
+| `tablet/` | the tablet app (Qt / QML, iPad and Android) and, in `tablet/jetson/`, the Jetson AGX Orin as a counting server |
+| `offload/` | the camera-side edge and portal, the inference worker (cloud or local box), the viewer link and the engine client |
+| `deploy/` | `thor/` (ship a commit to the Jetson AGX Thor), `box/` (the local engine box), `cloud/` (the cloud worker container) |
+| `engines/` | `trayvision/` (Sean's TrayVision engine) and `needlebox/` (the needle counter), each behind the `holomed-engine/1` contract |
+| `docs/` | pool v1 architecture write-up, cloud client guide, engine contract, display list contract, client source setup |
+| `tools/` | `fetch_models.py` (the weights and data fetcher), `model_bundle.py` (the runtime model bundle), `site_config.py` / `site_env.sh` (the site config) |
 | `mac/packaging/`, `.github/workflows/release-mac.yml` | the macOS app build and its release workflow (see Releases) |
+| `tests/` | unit and contract tests, display fixtures |
 
 ## Releases (macOS app)
 
 The Qt app ships as `HolomedStackCounter.app` for Apple-silicon Macs, attached to a GitHub Release as
-`HolomedStackCounter-<version>-macos-arm64.zip` plus its `.sha256`. **The app holds no weights**: v0.3 automatically downloads
-the public model archive on first launch, verifies it, unpacks all six mask models and the complete counter into the data
-folder, removes the archive and staging files, then opens and loads the counter. No AWS account, key or SSH is needed.
-The archive is 2.09 GiB (2.24 GB), installed models about 2.45 GB; allow 4.8 GB free during setup. Progress and a retry
-button appear on the setup screen. Closing the app cancels setup and cleans temporary files; relaunching retries safely.
-Subsequent launches use the installed models without downloading again. Existing matching models are verified and reused.
+`HolomedStackCounter-<version>-macos-arm64.zip` plus its `.sha256`. **The app holds no weights**: on first launch it asks for
+a team AWS key (the same setup as `fetch-models --setup-s3`), downloads the runtime model archive with it from the team's
+private models bucket, verifies it, unpacks all six mask models and the complete counter into the data folder, removes the
+archive and staging files, then opens and loads the counter. The archive is about 2.1 GiB, installed models about 2.45 GB;
+allow 4.8 GB free during setup. Progress and a retry button appear on the setup screen. Closing the app cancels setup and
+cleans temporary files; relaunching retries safely. Subsequent launches use the installed models without downloading
+again. Existing matching models are verified and reused.
 
-The immutable release URL and checksums are pinned in [`models-bundle.json`](models-bundle.json). The public archive is
-[holomed-models-0.3.0.tar.gz](https://MODELS_BUCKET.s3.us-west-2.amazonaws.com/releases/0.3.0/holomed-models-0.3.0.tar.gz).
-It contains only `phase1` + `phase2` runtime files from `models.json`. Training checkpoints and evaluation data stay out.
-The dedicated release bucket grants anonymous GET only for the three published release objects; the data bucket stays private.
+The archive's S3 key, size and checksums are pinned in [`models-bundle.json`](models-bundle.json); the bucket name comes from
+`HOLOMED_MODELS_BUCKET`, which the app build writes into the app's `site.env`. The archive contains only runtime files from
+`models.json`: training checkpoints and evaluation data stay out.
+
+The release workflow needs the repository variables `HOLOMED_DATA_BUCKET` and `HOLOMED_MODELS_BUCKET` and the secrets
+`HOLOMED_AWS_ACCESS_KEY_ID` and `HOLOMED_AWS_SECRET_ACCESS_KEY` (a read-only S3 key).
 
 **Cut a release:** push a version tag. `.github/workflows/release-mac.yml` builds the app on an Apple-silicon runner, runs the
 headless smoke test and publishes the Release named after the tag (a tag with a `-`, like `v1.2.0-rc1`, becomes a
@@ -167,7 +214,8 @@ test). The full steps are in the release notes
 checkout behaves exactly as before). Fill it with the app's own fetcher:
 
 ```bash
-/Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models            # public runtime bundle, no credentials
+/Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models --setup-s3  # store your team AWS key (the app also asks on first launch)
+/Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models            # the runtime bundle, with that key
 /Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models --list     # status only
 /Applications/HolomedStackCounter.app/Contents/MacOS/fetch-models --bundle    # explicitly install / verify the full runtime set
 HOLOMED_ROOT=~/holomed-data /Applications/HolomedStackCounter.app/Contents/MacOS/HolomedStackCounter --source file:/path/to/frames
@@ -180,15 +228,16 @@ loads both screens, then exits 0. The live cameras also need `ffmpeg` on the PAT
 To rebuild the model release from the local runtime weights (checks all source checksums before packing):
 
 ```bash
-python3 tools/model_bundle.py build --version 0.3.0 --url https://MODELS_BUCKET.s3.us-west-2.amazonaws.com/releases/0.3.0/holomed-models-0.3.0.tar.gz
+python3 tools/model_bundle.py build --version <v> --key releases/<v>/holomed-models-<v>.tar.gz
 python3 tools/fetch_models.py --bundle --dest /path/to/data-root
 python3 -m unittest discover -s tools -p 'test_model_bundle.py'
 ```
 
-Publish new model sets under a new versioned key, then ship the generated `models-bundle.json` with the app. Never replace
-the existing version's archive: apps pin its size, archive SHA-256 and each member's SHA-256. The manifest is bundled
-with the code; installation does not trust a remotely downloaded manifest. `docs/iam/public-model-bundle.json` records
-the current anonymous-read policy. Legacy per-file fetching (`--group`, `--source`, AWS credentials) remains available.
+Upload the archive with the aws CLI and a team AWS key that can write to the models bucket, to that `--key` in
+`s3://$HOLOMED_MODELS_BUCKET/`. Publish new model sets under a new versioned key, then ship the generated
+`models-bundle.json` with the app. Never replace an existing version's archive: apps pin its size,
+archive SHA-256 and each member's SHA-256. The manifest is bundled with the code; installation does not trust a remotely
+downloaded manifest. Per-file fetching (`--group`, `--source`) remains available.
 
 ## Things to know
 
@@ -206,5 +255,11 @@ the current anonymous-read policy. Legacy per-file fetching (`--group`, `--sourc
   moves the same few edge frames, so compare parity runs on one setup.
 - **Camera login is never in the repo.** Put `user:password` in `~/.config/holomed/cam_auth` (chmod 600) or set
   `$HOLOMED_CAM_AUTH`. The PTZ cams are reached through an SSH tunnel to the AGX (`mac/gui/README.md`).
-- **The deploy bundle code is a 2026-10-14 snapshot.** dev-workstation `~/holomed/colsr_fusion/deploy/quinn_quentin_pool_v1`
-  has newer Jetson live-loop edits (`live_count.py`, `live_feed.py`); re-validate with `qq eval` before syncing them.
+- **The pool v1 bundle is a frozen 2026-10-14 snapshot.** `quinn_quentin_pool_v1/` is the counter as validated; re-validate
+  with `qq eval` after changing any of its code (for example the Jetson live loop, `live_count.py` and `live_feed.py`).
+
+## License
+
+The Holomed stack counter is released under the Business Source License 1.1 (see [LICENSE](LICENSE)). You may copy,
+modify and redistribute it, and use it for non-production purposes. Production use requires a commercial license from
+the Licensor. Each version converts to the Apache License 2.0 four years after it is published.
