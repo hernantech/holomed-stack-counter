@@ -6,7 +6,9 @@
 #     QML screens load and render;
 #   - the self-test wrote nothing inside the bundle;
 #   - the native viewer has bundled Qt/QML/TLS dependencies and launches through --remote with no models;
-#   - `fetch-models --list` runs and reports the 9 files the app needs as missing.
+#   - model setup's inputs are packed: tools/site_config.py, the pool assets, and a site.env with exactly the two bucket
+#     names, which the bundled site_config finds on its own (no environment or user config);
+#   - `fetch-models --list` runs and reports the 9 runtime files (groups phase1 / phase2) as missing.
 set -euo pipefail
 APP="$(cd "${1:-dist/HolomedStackCounter.app}" && pwd)"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -58,6 +60,19 @@ echo "== bundled relay (mediamtx)"
 v="$("$APP/Contents/Resources/bin/mediamtx" --version 2>&1)" || fail "mediamtx does not run: $v"
 echo "mediamtx $v"
 
+echo "== model setup inputs (site config, pool assets)"
+A="$APP/Contents/Resources/app"
+[ -f "$A/tools/site_config.py" ] || fail "tools/site_config.py missing"
+for f in meta.json pca.npz released_pca.npz released_tokens_meta.json released_tokens_rq96_meta.json; do
+    [ -f "$A/quinn_quentin_pool_v1/assets/$f" ] || fail "pool asset missing: quinn_quentin_pool_v1/assets/$f"
+done
+[ -f "$A/site.env" ] || fail "site.env (the bucket names) missing"
+[ "$(grep -cE '^HOLOMED_(DATA|MODELS)_BUCKET=[a-z0-9][a-z0-9.-]*$' "$A/site.env" || true)" = 2 ] \
+    && [ "$(grep -c . "$A/site.env" || true)" = 2 ] || fail "site.env must hold exactly HOLOMED_DATA_BUCKET= and HOLOMED_MODELS_BUCKET="
+env -u HOLOMED_DATA_BUCKET -u HOLOMED_MODELS_BUCKET HOLOMED_SITE_ENV="$ROOT/no-site.env" \
+    "$PY" -I -B "$A/tools/site_config.py" HOLOMED_DATA_BUCKET HOLOMED_MODELS_BUCKET >/dev/null \
+    || fail "the bundled tools/site_config.py does not find the bundled site.env"
+
 echo "== selftest (offscreen, empty data root)"
 touch "$ROOT/.before"
 sleep 1
@@ -67,5 +82,6 @@ changed="$(find "$APP" -newer "$ROOT/.before" | head -5)"
 
 echo "== fetch-models --list (empty data root)"
 HOLOMED_ROOT="$ROOT" "$APP/Contents/MacOS/fetch-models" --list | tee "$ROOT/list.txt"
-[ "$(grep -c '^missing' "$ROOT/list.txt")" -eq 9 ] || fail "expected the app's 9 files listed as missing"
+# Only the runtime weights count: the app's default group may also list the pool files, which ship in the code root instead.
+[ "$(grep -cE '^missing +phase[12] ' "$ROOT/list.txt")" -eq 9 ] || fail "expected the app's 9 runtime files listed as missing"
 echo "smoke: ok"
