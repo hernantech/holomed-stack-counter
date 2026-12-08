@@ -4,8 +4,10 @@
   "phase1": "stack-mask segmenters, ONNX (the live apps)",
   "phase2": "the counter: CoLSR + BERT + six QSet heads (the live apps)",
   "train": ".pth checkpoints for export / fine-tuning",
-  "eval": "real_v2 eval frames",
-  "extra": "exported but unused (Z1 global)"
+  "eval": "real_v2 eval frames, labels, exact masks and reference score tables; serving smoke results",
+  "extra": "exported but unused (Z1 global)",
+  "pool": "the pool v1 counter's PCA, token metadata and head configs (the live apps; in the default fetch and app)",
+  "engines": "engine model files that are not in a bundle, e.g. the TrayVision part namer"
  },
  "items": [
   {
@@ -530,6 +532,838 @@
     }
    ],
    "member": "./real/frames1080"
+  },
+  {
+   "id": "eval_real_v2_labels",
+   "group": "eval",
+   "path": "data/real_v2/labels.jsonl",
+   "size": 269348,
+   "sha256": "c35d5324e0efd60cb402548a1fa913681ff41aa19c23c485b94a781acbb567ff",
+   "note": "real_v2 eval labels, one JSON record per frame.",
+   "sources": [
+    {
+     "mirror": "data/real_v2/labels.jsonl"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/data/real_v2/labels.jsonl"
+    }
+   ]
+  },
+  {
+   "id": "eval_real_v2_polygons",
+   "group": "eval",
+   "path": "data/real_v2/polygons.json",
+   "size": 19176,
+   "sha256": "551da1c14924a294abfe89af4c3aca5495ce9c3dcc91ef5af24ab3bc679ae986",
+   "note": "real_v2 eval polygons per frame (infer_real.py, metal_masks.py).",
+   "sources": [
+    {
+     "mirror": "data/real_v2/polygons.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/data/real_v2/polygons.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_real_v2_exact_ids_0496",
+   "group": "eval",
+   "path": "data/real_v2/exact/ids_s1920_0496.npz",
+   "size": 4852,
+   "sha256": "98a6d8bb60f3c2d60548c49b5955bd1b29004f9de68377c0133788cf8847a86d",
+   "note": "real_v2 exact-mask instance ids of frame 0496, 1920 px (live_count.py, metal_diag.py).",
+   "sources": [
+    {
+     "mirror": "data/real_v2/exact/ids_s1920_0496.npz"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/data/real_v2/exact/ids_s1920_0496.npz"
+    }
+   ]
+  },
+  {
+   "id": "eval_real_v2_exact_ids_0579",
+   "group": "eval",
+   "path": "data/real_v2/exact/ids_s1920_0579.npz",
+   "size": 4397,
+   "sha256": "86227f3632fb66e083f8116d0719e3bc0c5d671900e40cff438b6141e2f5a306",
+   "note": "real_v2 exact-mask instance ids of frame 0579, 1920 px (live_count.py, metal_diag.py).",
+   "sources": [
+    {
+     "mirror": "data/real_v2/exact/ids_s1920_0579.npz"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/data/real_v2/exact/ids_s1920_0579.npz"
+    }
+   ]
+  },
+  {
+   "id": "eval_real_v2_exact_ids_0868",
+   "group": "eval",
+   "path": "data/real_v2/exact/ids_s1920_0868.npz",
+   "size": 4705,
+   "sha256": "4f9ae4e32d5e00113e1f1a8a55106089ebc22779e679a83f8f0c8bde5f3d434d",
+   "note": "real_v2 exact-mask instance ids of frame 0868, 1920 px (live_count.py, metal_diag.py).",
+   "sources": [
+    {
+     "mirror": "data/real_v2/exact/ids_s1920_0868.npz"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/data/real_v2/exact/ids_s1920_0868.npz"
+    }
+   ]
+  },
+  {
+   "id": "eval_real_v2_exact_mask_0496",
+   "group": "eval",
+   "path": "data/real_v2/exact/mask_0496.png",
+   "size": 24199,
+   "sha256": "89999ff901ecf566fe7daa1f0f2c58b5da0f3df139dadc3b2a7b0c37c9040119",
+   "note": "real_v2 exact mask of frame 0496.",
+   "sources": [
+    {
+     "mirror": "data/real_v2/exact/mask_0496.png"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/data/real_v2/exact/mask_0496.png"
+    }
+   ]
+  },
+  {
+   "id": "eval_real_v2_exact_mask_0579",
+   "group": "eval",
+   "path": "data/real_v2/exact/mask_0579.png",
+   "size": 24388,
+   "sha256": "140c10019ffcf73f95fcf147230efddea5c9ca915a3c3956ed0c12faabb91af7",
+   "note": "real_v2 exact mask of frame 0579.",
+   "sources": [
+    {
+     "mirror": "data/real_v2/exact/mask_0579.png"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/data/real_v2/exact/mask_0579.png"
+    }
+   ]
+  },
+  {
+   "id": "eval_real_v2_exact_mask_0868",
+   "group": "eval",
+   "path": "data/real_v2/exact/mask_0868.png",
+   "size": 25870,
+   "sha256": "c517b06aa8008dfcede0bed558e1dd54880ab126abc24c9048f3575a15095c41",
+   "note": "real_v2 exact mask of frame 0868.",
+   "sources": [
+    {
+     "mirror": "data/real_v2/exact/mask_0868.png"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/data/real_v2/exact/mask_0868.png"
+    }
+   ]
+  },
+  {
+   "id": "eval_real_v2_exact_masks",
+   "group": "eval",
+   "path": "data/real_v2/exact/masks.json",
+   "size": 581,
+   "sha256": "24c2b81a46ee52162f1eea11e7d32c67154c422fc47c336abbcf917e43ed526b",
+   "note": "real_v2 exact masks index.",
+   "sources": [
+    {
+     "mirror": "data/real_v2/exact/masks.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/data/real_v2/exact/masks.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_cf_qset2_last_s0",
+   "group": "eval",
+   "path": "data/cf_root/real_eval/real_v2/score/_QSet2_last_s0/table.csv",
+   "size": 57011,
+   "sha256": "f990ed9f0dcdd60635712db55e21fb85e8836a118194c51dbeb5373f7f0ec69b",
+   "note": "real_v2 reference score table of run _QSet2_last_s0 (CF_ROOT, read by parity_compare.py).",
+   "sources": [
+    {
+     "mirror": "data/cf_root/real_eval/real_v2/score/_QSet2_last_s0/table.csv"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/data/cf_root/real_eval/real_v2/score/_QSet2_last_s0/table.csv"
+    }
+   ]
+  },
+  {
+   "id": "eval_cf_qset2_last_s1",
+   "group": "eval",
+   "path": "data/cf_root/real_eval/real_v2/score/_QSet2_last_s1/table.csv",
+   "size": 57041,
+   "sha256": "0e60b18ca65ab5e5b841525ebdd46319cd32a3d33fa0b42e4dc778a40289470d",
+   "note": "real_v2 reference score table of run _QSet2_last_s1 (CF_ROOT, read by parity_compare.py).",
+   "sources": [
+    {
+     "mirror": "data/cf_root/real_eval/real_v2/score/_QSet2_last_s1/table.csv"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/data/cf_root/real_eval/real_v2/score/_QSet2_last_s1/table.csv"
+    }
+   ]
+  },
+  {
+   "id": "eval_cf_qset2_last_s2",
+   "group": "eval",
+   "path": "data/cf_root/real_eval/real_v2/score/_QSet2_last_s2/table.csv",
+   "size": 57002,
+   "sha256": "f8d925ad362241043f987f900ea5278ed93c8744c3f96b0808a7c796f64ee60d",
+   "note": "real_v2 reference score table of run _QSet2_last_s2 (CF_ROOT, read by parity_compare.py).",
+   "sources": [
+    {
+     "mirror": "data/cf_root/real_eval/real_v2/score/_QSet2_last_s2/table.csv"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/data/cf_root/real_eval/real_v2/score/_QSet2_last_s2/table.csv"
+    }
+   ]
+  },
+  {
+   "id": "eval_cf_qset_nonc2k_s0",
+   "group": "eval",
+   "path": "data/cf_root/real_eval/real_v2/score/QSet_nonc2k_s0/table.csv",
+   "size": 56745,
+   "sha256": "3c32333a5c535a9b82d0d4159e67be50055104e9beab348acafa95ceebc2fd83",
+   "note": "real_v2 reference score table of run QSet_nonc2k_s0 (CF_ROOT, read by parity_compare.py).",
+   "sources": [
+    {
+     "mirror": "data/cf_root/real_eval/real_v2/score/QSet_nonc2k_s0/table.csv"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/data/cf_root/real_eval/real_v2/score/QSet_nonc2k_s0/table.csv"
+    }
+   ]
+  },
+  {
+   "id": "eval_cf_qset_nonc2k_s1",
+   "group": "eval",
+   "path": "data/cf_root/real_eval/real_v2/score/QSet_nonc2k_s1/table.csv",
+   "size": 52710,
+   "sha256": "f97eacd7fab1709330b045d3c95cf849024d0f09f72d6a035bd9a7176a03d7aa",
+   "note": "real_v2 reference score table of run QSet_nonc2k_s1 (CF_ROOT, read by parity_compare.py).",
+   "sources": [
+    {
+     "mirror": "data/cf_root/real_eval/real_v2/score/QSet_nonc2k_s1/table.csv"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/data/cf_root/real_eval/real_v2/score/QSet_nonc2k_s1/table.csv"
+    }
+   ]
+  },
+  {
+   "id": "eval_cf_qset_nonc2k_s2",
+   "group": "eval",
+   "path": "data/cf_root/real_eval/real_v2/score/QSet_nonc2k_s2/table.csv",
+   "size": 52624,
+   "sha256": "2a554d47ab9ffdfa8ea650abb7f054f9762f45e4b88d231ca4071d5d5d246e9f",
+   "note": "real_v2 reference score table of run QSet_nonc2k_s2 (CF_ROOT, read by parity_compare.py).",
+   "sources": [
+    {
+     "mirror": "data/cf_root/real_eval/real_v2/score/QSet_nonc2k_s2/table.csv"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/data/cf_root/real_eval/real_v2/score/QSet_nonc2k_s2/table.csv"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_ctrl3k_l1_json",
+   "group": "eval",
+   "path": "top_model_serving/smoke/ctrl3k_L1.json",
+   "size": 2923,
+   "sha256": "51c33400aa419275b15a169f21d422afdd86eb41411c0ed83572f63722f88e43",
+   "note": "Serving smoke result ctrl3k_L1 (top_model_serving/scripts/build_registry.py).",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/ctrl3k_L1.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/ctrl3k_L1.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_ctrl3k_l1_overlay",
+   "group": "eval",
+   "path": "top_model_serving/smoke/ctrl3k_L1_overlay.jpg",
+   "size": 126368,
+   "sha256": "1cb911a6efbdd8928f505490b60bec2a7d36bb8cb41d994b1e9b9f9737526582",
+   "note": "Serving smoke overlay image of ctrl3k_L1.",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/ctrl3k_L1_overlay.jpg"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/ctrl3k_L1_overlay.jpg"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_ctrl3k_l2_json",
+   "group": "eval",
+   "path": "top_model_serving/smoke/ctrl3k_L2.json",
+   "size": 2833,
+   "sha256": "cccb3fae4a2416a0e2e6ff59f848d7aeb0708e09f2e5f4539c57d9c03775807c",
+   "note": "Serving smoke result ctrl3k_L2 (top_model_serving/scripts/build_registry.py).",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/ctrl3k_L2.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/ctrl3k_L2.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_ctrl3k_l2_overlay",
+   "group": "eval",
+   "path": "top_model_serving/smoke/ctrl3k_L2_overlay.jpg",
+   "size": 123727,
+   "sha256": "8a71de43f62a544ee20f008edb8f07f1d002283b1e60cd895b64ce1bdceac989",
+   "note": "Serving smoke overlay image of ctrl3k_L2.",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/ctrl3k_L2_overlay.jpg"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/ctrl3k_L2_overlay.jpg"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_export_ctrl3k_l1_json",
+   "group": "eval",
+   "path": "top_model_serving/smoke/export_ctrl3k_L1.json",
+   "size": 4301,
+   "sha256": "d82206ea40a1be28565dd3db5759517605bd2635e62e4a5773ee5a3fe94ff703",
+   "note": "Serving smoke result export_ctrl3k_L1 (top_model_serving/scripts/build_registry.py).",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/export_ctrl3k_L1.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/export_ctrl3k_L1.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_export_ctrl3k_l2_json",
+   "group": "eval",
+   "path": "top_model_serving/smoke/export_ctrl3k_L2.json",
+   "size": 4333,
+   "sha256": "2a36bf983a9f80779f3df770f7ae6e99a6861f55046b59240f79b7e784540fce",
+   "note": "Serving smoke result export_ctrl3k_L2 (top_model_serving/scripts/build_registry.py).",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/export_ctrl3k_L2.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/export_ctrl3k_L2.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_export_t1s_all_json",
+   "group": "eval",
+   "path": "top_model_serving/smoke/export_t1s_all.json",
+   "size": 4298,
+   "sha256": "0b23851125762a4bf7fe213d316764d8ab117d2ddef0d2c74c671383cf054609",
+   "note": "Serving smoke result export_t1s_all (top_model_serving/scripts/build_registry.py).",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/export_t1s_all.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/export_t1s_all.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_export_t1s_all_nop1_3k_json",
+   "group": "eval",
+   "path": "top_model_serving/smoke/export_t1s_all_nop1_3k.json",
+   "size": 4357,
+   "sha256": "3921b4141646b081e0c9b441f30b50ecc149e9591616a6f7e2cf8f561708354a",
+   "note": "Serving smoke result export_t1s_all_nop1_3k (top_model_serving/scripts/build_registry.py).",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/export_t1s_all_nop1_3k.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/export_t1s_all_nop1_3k.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_ort1163_ctrl3k_l1_json",
+   "group": "eval",
+   "path": "top_model_serving/smoke/ort1163_ctrl3k_L1.json",
+   "size": 1489,
+   "sha256": "7d8db22346a8fc5453e78c08ed0772a2972b1465c1cb875fc35d774b64b5024f",
+   "note": "Serving smoke result ort1163_ctrl3k_L1 (top_model_serving/scripts/build_registry.py).",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/ort1163_ctrl3k_L1.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/ort1163_ctrl3k_L1.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_ort1163_ctrl3k_l2_json",
+   "group": "eval",
+   "path": "top_model_serving/smoke/ort1163_ctrl3k_L2.json",
+   "size": 1483,
+   "sha256": "72030715fb2aa9035597254e95cfcb340490dce7582e9cd0faa351528e4e2b19",
+   "note": "Serving smoke result ort1163_ctrl3k_L2 (top_model_serving/scripts/build_registry.py).",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/ort1163_ctrl3k_L2.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/ort1163_ctrl3k_L2.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_ort1163_t1s_all_json",
+   "group": "eval",
+   "path": "top_model_serving/smoke/ort1163_t1s_all.json",
+   "size": 1481,
+   "sha256": "cc049cd0dbdc01881a289d36fce47371412533b25af6af9056608dc0d8008d8a",
+   "note": "Serving smoke result ort1163_t1s_all (top_model_serving/scripts/build_registry.py).",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/ort1163_t1s_all.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/ort1163_t1s_all.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_ort1163_t1s_all_nop1_3k_json",
+   "group": "eval",
+   "path": "top_model_serving/smoke/ort1163_t1s_all_nop1_3k.json",
+   "size": 1494,
+   "sha256": "9fc9e7df700f4e6f56e250f4e50c6a90f728dd0d2363cb84b9500a4c802142d7",
+   "note": "Serving smoke result ort1163_t1s_all_nop1_3k (top_model_serving/scripts/build_registry.py).",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/ort1163_t1s_all_nop1_3k.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/ort1163_t1s_all_nop1_3k.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_resize_t1s_all_json",
+   "group": "eval",
+   "path": "top_model_serving/smoke/resize_t1s_all.json",
+   "size": 5528,
+   "sha256": "cb03a92430e250bd75b12b5b7956a336eba64de94d025cb8239a1de992f7d4a0",
+   "note": "Serving smoke result resize_t1s_all (top_model_serving/scripts/build_registry.py).",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/resize_t1s_all.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/resize_t1s_all.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_t1s_all_json",
+   "group": "eval",
+   "path": "top_model_serving/smoke/t1s_all.json",
+   "size": 2824,
+   "sha256": "ad57f4558ecdc5e30b2871c0b243b6c33647b8827d9f87dcbb7ff0c5ee1baff0",
+   "note": "Serving smoke result t1s_all (top_model_serving/scripts/build_registry.py).",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/t1s_all.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/t1s_all.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_t1s_all_nop1_3k_json",
+   "group": "eval",
+   "path": "top_model_serving/smoke/t1s_all_nop1_3k.json",
+   "size": 2909,
+   "sha256": "4406ef0b62487a756d297542189efbc13644ab6a6de208432e87ed0e9393f410",
+   "note": "Serving smoke result t1s_all_nop1_3k (top_model_serving/scripts/build_registry.py).",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/t1s_all_nop1_3k.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/t1s_all_nop1_3k.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_t1s_all_nop1_3k_overlay",
+   "group": "eval",
+   "path": "top_model_serving/smoke/t1s_all_nop1_3k_overlay.jpg",
+   "size": 125689,
+   "sha256": "afc3102abb3c296c184a94c1b2fcb41c6902070c9a609cbc232ee12bfc209153",
+   "note": "Serving smoke overlay image of t1s_all_nop1_3k.",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/t1s_all_nop1_3k_overlay.jpg"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/t1s_all_nop1_3k_overlay.jpg"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_t1s_all_overlay",
+   "group": "eval",
+   "path": "top_model_serving/smoke/t1s_all_overlay.jpg",
+   "size": 122337,
+   "sha256": "1fa77d412bfee8f383ec6dfc434f1ef72ebb0f6b8d0b0491f1fc353bac134526",
+   "note": "Serving smoke overlay image of t1s_all.",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/t1s_all_overlay.jpg"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/t1s_all_overlay.jpg"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_z1_global_l1_json",
+   "group": "eval",
+   "path": "top_model_serving/smoke/z1_global_L1.json",
+   "size": 3004,
+   "sha256": "0986c272f43c7ea1c158b37ea6113d32f686533eb486863a2aed603b32b52bf5",
+   "note": "Serving smoke result z1_global_L1 (top_model_serving/scripts/build_registry.py).",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/z1_global_L1.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/z1_global_L1.json"
+    }
+   ]
+  },
+  {
+   "id": "eval_smoke_z1_global_l1_overlay",
+   "group": "eval",
+   "path": "top_model_serving/smoke/z1_global_L1_overlay.jpg",
+   "size": 124620,
+   "sha256": "fa012aa0327ec9720da65e3b31c54caea2789ad1c00d1fe8b662193fe4c73493",
+   "note": "Serving smoke overlay image of z1_global_L1.",
+   "sources": [
+    {
+     "mirror": "top_model_serving/smoke/z1_global_L1_overlay.jpg"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/top_model_serving/smoke/z1_global_L1_overlay.jpg"
+    }
+   ]
+  },
+  {
+   "id": "pool_assets_meta",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/assets/meta.json",
+   "size": 7170,
+   "sha256": "91a74b941c1673572000ddb118523040a152f976f26fa9b5037a7cd254aa87a3",
+   "note": "Pool v1 counter: token-cache metadata (same content as released_tokens_meta.json).",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/assets/meta.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/assets/meta.json"
+    }
+   ]
+  },
+  {
+   "id": "pool_assets_pca",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/assets/pca.npz",
+   "size": 667686,
+   "sha256": "233f9469da45d7e90e9ed44f96cf289db4b553ec2b492b5d7843c16c31f2e443",
+   "note": "Pool v1 counter: PCA for the enc1/enc3/proj ROI crops.",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/assets/pca.npz"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/assets/pca.npz"
+    }
+   ]
+  },
+  {
+   "id": "pool_assets_released_pca",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/assets/released_pca.npz",
+   "size": 184286,
+   "sha256": "ff304e1cfc6a858da2dd605336fba0baf7c5747d23aa030bce5de0e03cd686b6",
+   "note": "Pool v1 counter: PCA of the released CoLSR features.",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/assets/released_pca.npz"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/assets/released_pca.npz"
+    }
+   ]
+  },
+  {
+   "id": "pool_assets_released_tokens_meta",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/assets/released_tokens_meta.json",
+   "size": 7170,
+   "sha256": "91a74b941c1673572000ddb118523040a152f976f26fa9b5037a7cd254aa87a3",
+   "note": "Pool v1 counter: token-cache metadata (caption, K=128).",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/assets/released_tokens_meta.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/assets/released_tokens_meta.json"
+    }
+   ]
+  },
+  {
+   "id": "pool_assets_released_tokens_rq96_meta",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/assets/released_tokens_rq96_meta.json",
+   "size": 1838,
+   "sha256": "bf4c53f99160eac28a770d95f04fe70481ef51f8257e011c190c9e1ac9214cd0",
+   "note": "Pool v1 counter: rq96 token-cache metadata (live_count.py reads K).",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/assets/released_tokens_rq96_meta.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/assets/released_tokens_rq96_meta.json"
+    }
+   ]
+  },
+  {
+   "id": "pool_quinn_s0_args",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/heads/quinn_s0/args.json",
+   "size": 198,
+   "sha256": "2d1289a1a81d1f0adaf6ca469b0729c5ee1ae67b363a76e3d3963887707d1973",
+   "note": "Pool v1 head quinn_s0: training arguments.",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quinn_s0/args.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/heads/quinn_s0/args.json"
+    }
+   ]
+  },
+  {
+   "id": "pool_quinn_s0_final",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/heads/quinn_s0/final.json",
+   "size": 9616,
+   "sha256": "f0cbeb5f363fe679ac266defc9d701a8f38356eb233187235ff649638b75c6b4",
+   "note": "Pool v1 head quinn_s0: synthetic val summary.",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quinn_s0/final.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/heads/quinn_s0/final.json"
+    }
+   ]
+  },
+  {
+   "id": "pool_quinn_s1_args",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/heads/quinn_s1/args.json",
+   "size": 198,
+   "sha256": "43f97cb2a5e96ac2122861546414fa5f63b81c0cea0431bd29058111617c6273",
+   "note": "Pool v1 head quinn_s1: training arguments.",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quinn_s1/args.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/heads/quinn_s1/args.json"
+    }
+   ]
+  },
+  {
+   "id": "pool_quinn_s1_final",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/heads/quinn_s1/final.json",
+   "size": 9565,
+   "sha256": "7c022fae65d046a10304fd30bb1078195ce5d6361a247bef552ccedd5bfc7809",
+   "note": "Pool v1 head quinn_s1: synthetic val summary.",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quinn_s1/final.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/heads/quinn_s1/final.json"
+    }
+   ]
+  },
+  {
+   "id": "pool_quinn_s2_args",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/heads/quinn_s2/args.json",
+   "size": 198,
+   "sha256": "8f876fb0b278431822a0882634af5a626f1466fb1267a799278038c846b4831c",
+   "note": "Pool v1 head quinn_s2: training arguments.",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quinn_s2/args.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/heads/quinn_s2/args.json"
+    }
+   ]
+  },
+  {
+   "id": "pool_quinn_s2_final",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/heads/quinn_s2/final.json",
+   "size": 9488,
+   "sha256": "6ec420264653cf82e4fb64266916776a1631b8188eed9ffabf362b84f167fcb4",
+   "note": "Pool v1 head quinn_s2: synthetic val summary.",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quinn_s2/final.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/heads/quinn_s2/final.json"
+    }
+   ]
+  },
+  {
+   "id": "pool_quentin_last_s0_args",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/heads/quentin_last_s0/args.json",
+   "size": 362,
+   "sha256": "d26e01a0dd6f5a18ba3e2d67d214486a4bb9bc3c40010f1f60479435e994fd02",
+   "note": "Pool v1 head quentin_last_s0: training arguments.",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quentin_last_s0/args.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/heads/quentin_last_s0/args.json"
+    }
+   ]
+  },
+  {
+   "id": "pool_quentin_last_s0_final",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/heads/quentin_last_s0/final.json",
+   "size": 14365,
+   "sha256": "2aeb81598b6297159851bfc5a0df544091d87b913ce5fc82e90a327a063a2a36",
+   "note": "Pool v1 head quentin_last_s0: synthetic val summary.",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quentin_last_s0/final.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/heads/quentin_last_s0/final.json"
+    }
+   ]
+  },
+  {
+   "id": "pool_quentin_last_s1_args",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/heads/quentin_last_s1/args.json",
+   "size": 362,
+   "sha256": "74f14809d215dc4e6584ffdc58a08e39e4522446e0f22bc75a04a463e8abe64c",
+   "note": "Pool v1 head quentin_last_s1: training arguments.",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quentin_last_s1/args.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/heads/quentin_last_s1/args.json"
+    }
+   ]
+  },
+  {
+   "id": "pool_quentin_last_s1_final",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/heads/quentin_last_s1/final.json",
+   "size": 14461,
+   "sha256": "d38fec267a2e1c3fb72946c9d7cd69c09beda47bcb757928f3141b5a248caac4",
+   "note": "Pool v1 head quentin_last_s1: synthetic val summary.",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quentin_last_s1/final.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/heads/quentin_last_s1/final.json"
+    }
+   ]
+  },
+  {
+   "id": "pool_quentin_last_s2_args",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/heads/quentin_last_s2/args.json",
+   "size": 362,
+   "sha256": "9b7b82e3e9a479751a7e4c4b7b2dfe33ac08f1a4b598ff00db3d5ff8eef90e90",
+   "note": "Pool v1 head quentin_last_s2: training arguments.",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quentin_last_s2/args.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/heads/quentin_last_s2/args.json"
+    }
+   ]
+  },
+  {
+   "id": "pool_quentin_last_s2_final",
+   "group": "pool",
+   "path": "quinn_quentin_pool_v1/heads/quentin_last_s2/final.json",
+   "size": 14364,
+   "sha256": "61665ca495c1f1e10c19338df36783af61f5b5d04d8323002b8573de4f8d1aa7",
+   "note": "Pool v1 head quentin_last_s2: synthetic val summary.",
+   "sources": [
+    {
+     "mirror": "quinn_quentin_pool_v1/heads/quentin_last_s2/final.json"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/quinn_quentin_pool_v1/heads/quentin_last_s2/final.json"
+    }
+   ]
+  },
+  {
+   "id": "tv_namer_h219",
+   "group": "engines",
+   "path": "engines/trayvision/vendor/eval/app/namer_model_h219.npz",
+   "size": 1092692,
+   "sha256": "d1b2e01c6ce7dc0dc909eb16dbe1696b1dcce42fda557ab43c8fbe8112aeb611",
+   "note": "TrayVision part-namer model, H219 classes (engines/trayvision/server.py --namer-npz).",
+   "sources": [
+    {
+     "mirror": "engines/trayvision/vendor/eval/app/namer_model_h219.npz"
+    },
+    {
+     "s3": "deployment_repo_data/2026-12-08/engines/trayvision/vendor/eval/app/namer_model_h219.npz"
+    }
+   ]
   }
  ]
 }
