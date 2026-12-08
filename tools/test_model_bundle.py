@@ -37,7 +37,8 @@ class BundleTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        # Never read the developer's own site config or AWS key: the bucket and the key come from the environment here.
+        # Never use the developer's own site config or AWS key. site_config and s3lite look at the environment first, so the
+        # bucket and the key below settle it; the empty files also cover the worker subprocess and any lookup falling through.
         empty = self.root / 'empty'
         empty.write_text('')
         env = patch.dict(os.environ, HOLOMED_MODELS_BUCKET='test-bucket', HOLOMED_SITE_ENV=str(empty),
@@ -177,6 +178,10 @@ class BundleTests(unittest.TestCase):
             bundle.download(self.m, self.root / 'download', lambda _: None)
         bucket, region, key, cred = get.call_args.args
         self.assertEqual((bucket, region, key), ('test-bucket', 'us-west-2', KEY))
+        os.environ['HOLOMED_MODELS_BUCKET'] = 's3://test-bucket/'      # written like fetch_models' data bucket: same object
+        with patch.object(bundle.s3lite, 'get', return_value=Response(self.archive.read_bytes())) as get:
+            bundle.download(self.m, self.root / 'download', lambda _: None)
+        self.assertEqual(get.call_args.args[0], 'test-bucket')
         self.assertEqual((cred['key'], cred['secret']), (CRED_ENV['AWS_ACCESS_KEY_ID'], CRED_ENV['AWS_SECRET_ACCESS_KEY']))
         self.assertEqual((self.root / 'download').read_bytes(), self.archive.read_bytes())
 

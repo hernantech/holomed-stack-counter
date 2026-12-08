@@ -151,6 +151,7 @@ def install_lock(dest, log):
 def download(m, target, log):
     """Signed GET of the archive with the team member's AWS key into target, checking its size and sha256."""
     bucket = site_config.require('HOLOMED_MODELS_BUCKET', 'the S3 bucket of the runtime model bundle')
+    bucket = bucket.replace('s3://', '').strip('/')                  # tolerated like fetch_models' HOLOMED_DATA_BUCKET
     cred = credentials()
     if not cred:
         raise access_error(f'No AWS key found (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, or profile [{aws_profile()}] '
