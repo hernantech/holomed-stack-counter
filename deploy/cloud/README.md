@@ -133,10 +133,11 @@ pin update. Rotate the worker token on both hosts, then restart the worker when 
 ## Build or pull, then run
 
 Build context is the repository root. Initialize the exact pinned submodule, never `--remote`. The counter's head
-configs and PCA assets are not in git: fetch them into the checkout first (`--group pool`, a team AWS key, see the
-top-level README). The scripts that ship a `git archive` to the H100 (`engines/needlebox/rollout_cloud.sh`,
-`engines/trayvision/build_on_h100.sh`) send these fetched files with it, plus the TrayVision namer
-(`--only tv_namer_h219`) where the engine needs it; they stop and print the fetch command when a file is missing.
+configs and PCA assets are not in git, and the Dockerfile copies `quinn_quentin_pool_v1/`: a manual `docker build`
+needs `python3 tools/fetch_models.py --group pool` first (a team AWS key, see the top-level README). The scripts that
+ship a `git archive` to the H100 (`engines/needlebox/rollout_cloud.sh`, `engines/trayvision/build_on_h100.sh`) send these
+fetched files with it, plus the TrayVision namer (`--only tv_namer_h219`) where the engine needs it; they stop and print
+the fetch command when a file is missing.
 
 ```bash
 git submodule update --init --recursive colsr/CoLSR

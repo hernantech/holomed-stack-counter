@@ -57,8 +57,8 @@ bucket keys), then the script's own default.
 Python reads the keys with `tools/site_config.py` (`python3 tools/site_config.py KEY ...` prints them), shell scripts with
 `tools/site_env.sh`. Scripts keep their own override variables (`THOR=... deploy/thor/deploy.sh`, `AGX`, `H100`, ...) and fall
 back to the keys. A script that needs a key that is not set stops before doing anything and names the key and the file.
-Optional: `HOLOMED_WORK` (default `~/holomed`) is the base of the pool v1 research scripts' workstation paths, and
-`TV_SCRATCH` a scratch directory for some TrayVision research scripts.
+Environment variables (export them; not read from the site config file): `HOLOMED_WORK` (default `~/holomed`), the base
+of the pool v1 research scripts' paths; `TV_SCRATCH`, a scratch dir for some TrayVision research scripts.
 
 ## Quick start (Apple silicon Mac)
 

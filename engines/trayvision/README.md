@@ -11,7 +11,8 @@ verified `~/holomed/venv_app` + `venv_hf` (`stage_venvs.py`; identical files sto
 
 **Before building**, fetch the vendored namer model `vendor/eval/app/namer_model_h219.npz`, which is not in git:
 `python3 tools/fetch_models.py --only tv_namer_h219` (a team AWS key, see the top-level README). `build_on_thor.sh` and
-`build_on_h100.sh` ship it with the `git archive` and stop with that command if it is missing. The engine's own weights
+`build_on_h100.sh` ship it with the `git archive`; before shipping they run `bash tools/moved_files.sh --check pool tv`,
+which stops with the fetch commands if a file is missing. The engine's own weights
 are never in the image: they are mounted at run time (below).
 
 **Image layout**

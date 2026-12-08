@@ -55,7 +55,9 @@ original build has unpinned apt and transitive dependencies.
 For dependency staging before the application merge, add `--target sam31-deps`.
 This target retains the base application's code. The final `runtime` target
 refreshes application code from the build checkout, so build it after merging the
-SAM runtime changes and initializing the existing CoLSR submodule.
+SAM runtime changes and initializing the existing CoLSR submodule. It also copies
+`quinn_quentin_pool_v1/` from the checkout, whose assets and head configs are not in
+git: run `python3 tools/fetch_models.py --group pool` (a team AWS key) before it.
 
 ## Compatibility gate
 
