@@ -1,4 +1,4 @@
-"""s3lite.py - minimal S3 GET / HEAD for fetch_models.py, stdlib only, AWS Signature V4.
+"""s3lite.py - minimal S3 GET / HEAD for fetch_models.py and model_bundle.py, stdlib only, AWS Signature V4.
 
 The packaged app ships no boto3 and no aws CLI, so this lets a teammate with an org AWS key pull the weights anyway.
 Credentials, first found wins:
@@ -57,6 +57,13 @@ def head(bucket, region, key, cred):
         return {403: 'denied', 404: 'missing'}.get(e.code, 'error'), f'HTTP {e.code}'
     except Exception as e:                       # network, DNS, TLS
         return 'error', repr(e)
+
+
+def get(bucket, region, key, cred):
+    """Signed GET of s3://bucket/key -> the open HTTP response, for a caller that reads it in chunks itself (use it in a
+    with block). Raises urllib.error.HTTPError (e.code 403 denied, 404 missing, ...) or another OSError for network, DNS or
+    TLS failures, instead of printing them like download() does."""
+    return _request('GET', bucket, region, key, cred)
 
 
 def download(bucket, region, key, dest, cred, chunk=1 << 20):

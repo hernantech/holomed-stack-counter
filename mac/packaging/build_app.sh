@@ -9,11 +9,17 @@
 # binary wheels; the app's code (git-tracked files only, plus the CoLSR submodule's) is copied next to it; and a small
 # compiled launcher (launcher.c) runs it in-process. A nested HoloTablet.app provides remote viewing with its own Qt runtime.
 # The bundle holds NO weights: local mode offers model setup (Contents/MacOS/fetch-models), remote mode skips it.
+# Model setup downloads with the team member's AWS key from the buckets named in Contents/Resources/app/site.env, which this
+# script writes from the build machine's site config (HOLOMED_DATA_BUCKET, HOLOMED_MODELS_BUCKET; tools/site_config.py). That
+# file exists only in the build output (build/ and dist/ are gitignored), never in git.
 # Unused Python parts are pruned and universal2 Python binaries thinned to arm64.
 #
-# Needs: Xcode command line tools, CMake, Ninja, macOS Qt 6.11+ with ShaderTools, git, network for the first run (cached in
-# build/cache and pip's cache afterwards), and disk space for Python/wheels plus both Qt runtimes. Env: VERSION, BUILD_DIR (default build/app), CACHE_DIR
-# (default build/cache), DIST_DIR (default dist), QT_MACOS (default ~/Qt/6.11.0/macos).
+# Needs: Xcode command line tools, CMake, Ninja, macOS Qt 6.11+ with ShaderTools, git, python3, network for the first run (cached in
+# build/cache and pip's cache afterwards), and disk space for Python/wheels plus both Qt runtimes. Also, not in git:
+#   - the pool files (assets, head configs): python3 tools/fetch_models.py --group pool
+#   - HOLOMED_DATA_BUCKET and HOLOMED_MODELS_BUCKET in ~/.config/holomed/site.env (or $HOLOMED_SITE_ENV), or exported
+# Env: VERSION, BUILD_DIR (default build/app), CACHE_DIR (default build/cache), DIST_DIR (default dist), QT_MACOS (default
+# ~/Qt/6.11.0/macos).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -64,6 +70,32 @@ VERSION="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo "
 VERSION="${VERSION#v}"
 if [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then SHORT="$VERSION"; else SHORT=0.0.0; fi
 [ -f colsr/CoLSR/main.py ] || die "colsr/CoLSR is empty: git submodule update --init"
+
+# ---------------------------------------------------------------- 0. inputs that are not in git (checked before any download)
+# The pool's assets and head configs come from S3 like the weights. All 17 (5 assets, args.json + final.json for each of
+# the 6 heads) must be here; the app packs the assets (step 4).
+POOL_ASSETS=""
+for f in meta.json pca.npz released_pca.npz released_tokens_meta.json released_tokens_rq96_meta.json; do
+    POOL_ASSETS="$POOL_ASSETS quinn_quentin_pool_v1/assets/$f"
+done
+POOL_FILES="$POOL_ASSETS"
+for h in quinn_s0 quinn_s1 quinn_s2 quentin_last_s0 quentin_last_s1 quentin_last_s2; do
+    POOL_FILES="$POOL_FILES quinn_quentin_pool_v1/heads/$h/args.json quinn_quentin_pool_v1/heads/$h/final.json"
+done
+missing=""
+for f in $POOL_FILES; do [ -f "$f" ] || missing="$missing $f"; done
+if [ -n "$missing" ]; then
+    printf '  not found: %s\n' $missing >&2
+    die "missing pool files: run python3 tools/fetch_models.py --group pool"
+fi
+# The two bucket names the app's model setup needs, from this machine's site config (environment, then
+# ~/.config/holomed/site.env or $HOLOMED_SITE_ENV, then the checkout's untracked site.env). Written into the bundle in step 4.
+command -v python3 >/dev/null || die "python3 not found (it reads the site config with tools/site_config.py)"
+SITE_BUCKETS="$(python3 tools/site_config.py HOLOMED_DATA_BUCKET HOLOMED_MODELS_BUCKET)" \
+    || die "HOLOMED_DATA_BUCKET and HOLOMED_MODELS_BUCKET must be set: add HOLOMED_DATA_BUCKET=<bucket> and HOLOMED_MODELS_BUCKET=<bucket> to ~/.config/holomed/site.env (or export them); the app's model setup downloads from these S3 buckets"
+if [ "$(printf '%s\n' "$SITE_BUCKETS" | grep -cE '^HOLOMED_(DATA|MODELS)_BUCKET=[a-z0-9][a-z0-9.-]*$' || true)" != 2 ]; then
+    die "HOLOMED_DATA_BUCKET and HOLOMED_MODELS_BUCKET must be bare S3 bucket names (no s3://, no path) in ~/.config/holomed/site.env or the environment"
+fi
 say "version $VERSION (git $GIT_SHA, dirty $GIT_DIRTY) -> $DIST"
 
 APP="$WORK/$NAME.app"
@@ -147,11 +179,17 @@ for exe in "$NAME:mac/gui/launch.py" "fetch-models:tools/fetch_models.py"; do
     otool -L "$out" | grep -q '@executable_path/../Resources/python/lib/libpython3.9.dylib' || die "$out: libpython not relinked"
 done
 
-# ---------------------------------------------------------------- 4. app code: tracked files only (no weights, caches, logs)
+# ---------------------------------------------------------------- 4. app code: tracked files (no weights, caches, logs), the
+#                                                                     fetched pool assets and the bucket site.env
 say "copying the app code"
-git ls-files -z -- mac ':(exclude)mac/packaging' quinn_quentin_pool_v1/code quinn_quentin_pool_v1/assets \
-    quinn_quentin_pool_v1/README.md quinn_quentin_pool_v1/SHA256SUMS colsr/colsr_infer.py tools/fetch_models.py tools/s3lite.py tools/model_bundle.py models.json models-bundle.json \
+git ls-files -z -- mac ':(exclude)mac/packaging' quinn_quentin_pool_v1/code \
+    quinn_quentin_pool_v1/README.md quinn_quentin_pool_v1/SHA256SUMS colsr/colsr_infer.py tools/fetch_models.py tools/s3lite.py tools/model_bundle.py tools/site_config.py models.json models-bundle.json \
     top_model_serving/registry.json requirements-mac.txt README.md | tar --null -T - -cf - | tar -xf - -C "$RES/app"
+[ -f "$RES/app/tools/site_config.py" ] || die "tools/site_config.py is not tracked in git; the app's model setup imports it"
+# The pool assets: fetched, not tracked (checked in step 0). The heads' configs stay out of the app, as before.
+tar -cf - $POOL_ASSETS | tar -xf - -C "$RES/app"
+# The bucket names, where the app's tools/site_config.py looks last: site.env next to its tools/ directory.
+printf '%s\n' "$SITE_BUCKETS" > "$RES/app/site.env"
 mkdir -p "$RES/app/colsr/CoLSR"
 (cd colsr/CoLSR && git ls-files -z | tar --null -T - -cf -) | tar -xf - -C "$RES/app/colsr/CoLSR"
 cp "$HERE/constraints-mac.txt" "$RES/app/"

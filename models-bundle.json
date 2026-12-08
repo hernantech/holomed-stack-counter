@@ -1,7 +1,8 @@
 {
   "schema": 1,
   "version": "0.3.0",
-  "url": "https://MODELS_BUCKET.s3.us-west-2.amazonaws.com/releases/0.3.0/holomed-models-0.3.0.tar.gz",
+  "key": "releases/0.3.0/holomed-models-0.3.0.tar.gz",
+  "region": "us-west-2",
   "size": 2243024731,
   "sha256": "13ae5d9d8ca21059a6fb321265fdb63ac1244460fe979571319b443abd12faae",
   "files": [

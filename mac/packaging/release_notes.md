@@ -1,11 +1,20 @@
 Holomed stack counter {{VERSION}} for Apple-silicon Macs (macOS {{MIN_OS}} or newer). Built from {{SHA}}.
 
 The Qt app counts the instruments in each stack on a tray, live from the PTZ cameras or from a video or folder of frames.
-**The download holds the app only.** First launch automatically downloads and installs the models (2.24 GB download).
+**The download holds the app only.** On first launch the app downloads and installs the models (2.24 GB download) with
+your team AWS key. The models are available to team members with an AWS key; if none is set up on this Mac, the app asks
+for one.
+
+## Model setup needs a team AWS key
+
+- The model archive is in the team's private S3 bucket. First-run setup downloads it with your team AWS key instead of
+  anonymously.
+- No key set up, or S3 refuses it: the setup screen opens an **AWS key** window (access key ID and secret access key). The
+  key is stored as the `holomed` AWS profile in `~/.aws/credentials`, readable only by you, then the download starts.
 
 ## What's new in 0.3.0
 
-- Automatic first-run model setup from a public S3 release archive; no AWS key or SSH needed.
+- Automatic first-run model setup from an S3 release archive.
 - All six mask models, CoLSR, BERT and the six counting heads match the local app's runtime set.
 - Download, verification and unpacking progress, with retry after a failure.
 - Archive and per-model SHA-256 checks before loading; downloaded archive and temporary files removed after installation.
@@ -104,17 +113,21 @@ Things to know:
 
 ## Fetch the models (once, about 1.9 GB)
 
-The first launch opens a setup screen and downloads the public model bundle automatically. Allow about 4.8 GB free
-while it downloads and unpacks. If the connection fails, use **Retry setup**. To set up the models from Terminal:
+The first launch opens a setup screen and downloads the model bundle with your team AWS key. If no key is set up on this
+Mac, it asks for one first (a team admin can create one for you). Allow about 4.8 GB free while it downloads and unpacks.
+If the connection fails, use **Retry setup**. To set up the models from Terminal:
 
 ```bash
 A=/Applications/HolomedStackCounter.app/Contents/MacOS
-$A/fetch-models --bundle            # public archive; no credentials
+$A/fetch-models --setup-s3          # store your team AWS key once (AWS profile holomed, ~/.aws/credentials)
+$A/fetch-models --bundle            # download, check and install the models with that key
 $A/fetch-models --list              # what is there, nothing transferred
 ```
 
-The release's URL and checksums are bundled with the app. Models are retained for later launches; the downloaded archive
-and temporary files are removed. Legacy per-file downloads with an org key remain available through `--source s3`.
+The key is taken from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` if set, else from the AWS profile `AWS_PROFILE`
+(default `holomed`) in `~/.aws/credentials`. The archive's S3 location and checksums are bundled with the app. Models are
+retained for later launches; the downloaded archive and temporary files are removed. Per-file downloads with the same key
+remain available through `--source s3`.
 
 Weights go to `~/Library/Application Support/HolomedStackCounter`; set `HOLOMED_ROOT=/some/folder` to use another place.
 Snapshots and resource logs go to `<data root>/out/gui/`.

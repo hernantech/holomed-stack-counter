@@ -2,6 +2,10 @@
 #   push a tag v*        -> build + smoke test + Release named after the tag (zip + .sha256 attached)
 #   workflow_dispatch    -> build + smoke test + workflow artifact only (a Release only when run on a v* tag)
 # The same build runs locally: mac/packaging/build_app.sh, then mac/packaging/smoke_test.sh. No weights are packed.
+# Every build needs these repository settings (Settings > Secrets and variables > Actions); it stops at once without them:
+#   variables  HOLOMED_DATA_BUCKET, HOLOMED_MODELS_BUCKET     bucket names (no s3://), written into the app's site.env
+#   secrets    HOLOMED_AWS_ACCESS_KEY_ID, HOLOMED_AWS_SECRET_ACCESS_KEY
+#                                                            a team key that can read the pool files (fetched before the build)
 name: release-mac
 
 on:
@@ -29,11 +33,37 @@ jobs:
     env:
       OMP_NUM_THREADS: '3'
     steps:
+      - name: Check the release settings (bucket variables, AWS key secrets)
+        env:
+          HOLOMED_DATA_BUCKET: ${{ vars.HOLOMED_DATA_BUCKET }}
+          HOLOMED_MODELS_BUCKET: ${{ vars.HOLOMED_MODELS_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HOLOMED_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HOLOMED_AWS_SECRET_ACCESS_KEY }}
+        run: |
+          bad=0
+          [ -n "$HOLOMED_DATA_BUCKET" ] || { echo "::error::Repository variable HOLOMED_DATA_BUCKET is not set: the S3 bucket (no s3://) of the models.json files."; bad=1; }
+          [ -n "$HOLOMED_MODELS_BUCKET" ] || { echo "::error::Repository variable HOLOMED_MODELS_BUCKET is not set: the S3 bucket of the runtime model bundle."; bad=1; }
+          [ -n "$AWS_ACCESS_KEY_ID" ] || { echo "::error::Repository secret HOLOMED_AWS_ACCESS_KEY_ID is not set: a team AWS key that can read the pool files."; bad=1; }
+          [ -n "$AWS_SECRET_ACCESS_KEY" ] || { echo "::error::Repository secret HOLOMED_AWS_SECRET_ACCESS_KEY is not set: the secret of that key."; bad=1; }
+          [ "$bad" = 0 ] || exit 1
+          # Variables are not masked like secrets; keep the bucket names out of the rest of this job's log.
+          echo "::add-mask::$HOLOMED_DATA_BUCKET"
+          echo "::add-mask::$HOLOMED_MODELS_BUCKET"
+
       - name: Check out (with the CoLSR submodule)
         uses: actions/checkout@v4
         with:
           submodules: true
           fetch-depth: 0   # tags, for git describe
+
+      - name: Fetch the pool files (assets and head configs, not in git)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.HOLOMED_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HOLOMED_AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: us-west-2
+          HOLOMED_DATA_BUCKET: ${{ vars.HOLOMED_DATA_BUCKET }}
+          HOLOMED_MODELS_BUCKET: ${{ vars.HOLOMED_MODELS_BUCKET }}
+        run: python3 tools/fetch_models.py --group pool --source s3 --no-ssh
 
       - name: Cache the Python download and pip's wheels
         uses: actions/cache@v4
@@ -67,6 +97,8 @@ jobs:
         env:
           VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
           QT_MACOS: ${{ steps.native-qt.outputs.qt-root-dir }}
+          HOLOMED_DATA_BUCKET: ${{ vars.HOLOMED_DATA_BUCKET }}       # -> Contents/Resources/app/site.env
+          HOLOMED_MODELS_BUCKET: ${{ vars.HOLOMED_MODELS_BUCKET }}
         run: mac/packaging/build_app.sh
 
       - name: Smoke test (offscreen, no weights, no camera)
