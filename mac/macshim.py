@@ -1,12 +1,15 @@
 """macshim.py - run the pool v1 counter (Quinn x3 + Quentin-last x3) on an Apple-silicon Mac (CPU, or CoLSR on the GPU).
 
 quinn_quentin_pool_v1/ is a mirror of the workstation deploy folder (frozen code + heads, SHA256SUMS), so nothing in it
-is edited. This module points that code at the local copies and patches the few CUDA-only calls it makes at runtime:
+is edited. Its assets/ and the heads' args.json / final.json are not in git: python3 tools/fetch_models.py --group pool puts
+them in place (the default fetch includes them). This module points that code at the local copies and patches the few
+CUDA-only calls it makes at runtime:
 
   CoLSR repo + colsr_infer.py   deployment/colsr/             (CF_PAPERS; bert-base-uncased in CoLSR/checkpoints)
   CoLSR released weights        deployment/colsr/weights/colsr_released_model_only.pth (sha256 eb242856...91b)
   real_v2 eval frames + masks   deployment/data/real_v2/      (the 214 1080p PNGs the Mayo tables were scored on)
   Mayo reference tables         deployment/data/cf_root/      (CF_ROOT, read by parity_compare.py)
+                                (both data/ folders: python3 tools/fetch_models.py --group eval)
   RF-DETR seg-medium op16 ONNX  deployment/top_model_serving/onnx/0_seg7_432/seg-medium_1k_30ep_op16.onnx (QQ_SEG7_ONNX overrides)
                                 (md5 615ec344... = the Orin's ~/models/rfdetr/seg-medium_1k_30ep_op16.onnx)
 
