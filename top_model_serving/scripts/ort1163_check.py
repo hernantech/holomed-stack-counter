@@ -1,7 +1,7 @@
 """Run an exported top_model ONNX under onnxruntime 1.16.3 (the Orin's version; Mac env `ort1163`, py3.9, numpy 1.26) and compare with
 the torch reference saved by export_check.py. Only numpy / cv2 / onnxruntime + the live app's rfdetr_post / live_masks.
 
-  OMP_NUM_THREADS=4 /Users/user/anaconda3/envs/ort1163/bin/python ort1163_check.py --id t1s_all
+  OMP_NUM_THREADS=4 <python of the ort1163 env> ort1163_check.py --id t1s_all
 -> smoke/ort1163_<id>.json
 """
 import argparse, json, os, sys, time

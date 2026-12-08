@@ -1,11 +1,12 @@
 #!/bin/bash
 # Torch smoke + ONNX export/parity + ORT 1.16.3 check for every top_model checkpoint, sequentially (threads capped at 4).
 #   bash run_all.sh [ids...]      (default: all 10)   -> smoke/*.json, onnx/<folder>/<name>.onnx, logs/run_all.log
+#   Env: PY (the segcls-serve env's python), PY9 (the ort1163 env's python); both default to python3 on PATH.
 set -u
 cd "$(dirname "$0")/.."
 export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 PYTHONWARNINGS=ignore
-PY=/Users/user/anaconda3/envs/segcls-serve/bin/python
-PY9=/Users/user/anaconda3/envs/ort1163/bin/python
+PY=${PY:-python3}      # the python of the conda env segcls-serve (torch smoke, ONNX export)
+PY9=${PY9:-python3}    # the python of the conda env ort1163 (onnxruntime 1.16.3, py3.9)
 IDS=("$@")
 [ ${#IDS[@]} -gt 0 ] || IDS=(t1s_all t1s_all_nop1_3k ctrl3k_L1 ctrl3k_L2 z1_global_L1 z1_global_L2 z1_spec_L1 z1_spec_L2 k1_r1296_L1 k1_r1296_L2)
 for id in "${IDS[@]}"; do
