@@ -2,7 +2,7 @@
 """Real-frame end-to-end check of a trained FusionHead (Track 1; Track 2 LoRA runs too, see --run L*).
 
 frame (4K AccurateCountRaw) + hand-drawn stack polygon -> exactly the training inputs -> FusionHead readouts.
-  1. field stage (runs under the orient_field env, /home/user/miniconda3/bin/python, re-invoked as --stage field):
+  1. field stage (runs under the orient_field env, ~/miniconda3/bin/python, re-invoked as --stage field):
      4K -> 1920x1080 (cv2 INTER_AREA; training renders are 1080p and the instrument scale matches, WORKLOG), then the
      training field CLI (orient_field.py compute, sd 1, rho 5, RGB input, native res), target mask = polygon AND
      fg_chroma (variant 'fg') or the polygon itself (variant 'poly'), ROI = build_index rule on the mask bbox, field
@@ -17,7 +17,7 @@ frame (4K AccurateCountRaw) + hand-drawn stack polygon -> exactly the training i
   --selfcheck: the same field + CoLSR path on synthetic val frames with their GT stack mask, compared against
      cache/field/field.u8 and cache/<tag> rows (proves the inputs are the training inputs), plus head vs best_val_preds.
 
-  taskset -c 0-18 env OMP_NUM_THREADS=4 CUDA_VISIBLE_DEVICES=0 /home/user/miniconda3/envs/surgcount/bin/python \
+  taskset -c 0-18 env OMP_NUM_THREADS=4 CUDA_VISIBLE_DEVICES=0 ~/miniconda3/envs/surgcount/bin/python \
       scripts/infer_real.py --run P1a_all_released_s0 [--selfcheck]
 QSet runs (train_qset.py, ckpt kind 'qset'): + token stage (build_tokens.TokExtractor on the same 1080p frame, fp32: top-128
   queries, enc1/enc3/proj ROI crops with cache/released_tokens/pca.npz) -> train_qset.QSetData on in-memory arrays -> QSet;
@@ -32,13 +32,15 @@ Outputs real_eval/<run>/{table.csv, results.json, contact_sheet.jpg[, selfcheck.
 """
 import argparse, csv, json, math, os, subprocess, sys, time
 
-# env overrides (all default to the workstation paths) let the same code run on the Mayo node (mayo/eval/eval_runs.sh)
-ROOT = os.environ.get('CF_ROOT', '/home/user/holomed/colsr_fusion')
+# env overrides (all default to the workstation paths, under $HOLOMED_WORK, default ~/holomed) let the same code run on
+# the Mayo node (mayo/eval/eval_runs.sh)
+WORK = os.path.expanduser(os.environ.get('HOLOMED_WORK', '~/holomed'))
+ROOT = os.environ.get('CF_ROOT', os.path.join(WORK, 'colsr_fusion'))
 SCRIPTS = f'{ROOT}/scripts'
 OUT = f'{ROOT}/real_eval'
-REAL = os.environ.get('CF_REAL', '/home/user/holomed/cvat_share/AccurateCountRaw_frames/AccurateCountRaw_{}.png')
-FIELD_PY = os.environ.get('CF_FIELD_PY', '/home/user/miniconda3/bin/python')
-TOOL = os.environ.get('CF_TOOL', '/home/user/holomed/colsr_stackgen/tools/orient_field.py')
+REAL = os.environ.get('CF_REAL', os.path.join(WORK, 'cvat_share', 'AccurateCountRaw_frames', 'AccurateCountRaw_{}.png'))
+FIELD_PY = os.environ.get('CF_FIELD_PY', os.path.expanduser('~/miniconda3/bin/python'))
+TOOL = os.environ.get('CF_TOOL', os.path.join(WORK, 'colsr_stackgen', 'tools', 'orient_field.py'))
 SIZE = (1920, 1080)          # training render resolution
 SRC_SIZE = (3840, 2160)
 BUILT = ['0620', '0662', '0703', '0744', '0786', '0827', '0868', '0992', '1034', '1075', '1116', '1158', '1199']
@@ -328,7 +330,7 @@ def lora_feats(R, jobs, dev):
     a = R['args']
     wait_gpu(dev, 3.5)
     if not os.path.exists(a['ckpt']):  # Mayo runs record the share path; use the local copy of the same file
-        a['ckpt'] = os.path.join('/home/user/holomed/colsr_train/weights', os.path.basename(a['ckpt']))
+        a['ckpt'] = os.path.join(WORK, 'colsr_train', 'weights', os.path.basename(a['ckpt']))
     colsr = TL.LiveCoLSR(a['ckpt'], dev, a['r'], a['alpha'], a['lora_dropout'], a['first_lora_layer'], a['enc_ckpt'],
                          out_dir=f'{OUT}/_work/_lora_tmp')
     TL.load_lora_state(colsr.model, R['ck']['lora'])

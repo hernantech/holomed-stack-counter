@@ -19,7 +19,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler
 
-ROOT = os.environ.get('CF_ROOT', '/home/user/holomed/colsr_fusion')
+WORK = os.path.expanduser(os.environ.get('HOLOMED_WORK', '~/holomed'))
+ROOT = os.environ.get('CF_ROOT', os.path.join(WORK, 'colsr_fusion'))
 CEN_INT = False  # legacy centre target (deployed P1b); --cen-fix = CenterNet target (cell holding each point = 1)
 G4, G8, G16, GF = 96, 48, 24, 384
 KMAX = 25  # classifier classes: counts 1..KMAX

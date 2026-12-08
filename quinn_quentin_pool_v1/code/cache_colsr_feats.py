@@ -33,7 +33,8 @@ import warnings
 
 warnings.filterwarnings('ignore')
 
-PAPERS = os.environ.get('CF_PAPERS', '/home/user/holomed/papers')
+WORK = os.path.expanduser(os.environ.get('HOLOMED_WORK', '~/holomed'))
+PAPERS = os.environ.get('CF_PAPERS', os.path.join(WORK, 'papers'))
 REPO = f'{PAPERS}/CoLSR'
 CFG = 'config/cfg_surgcount_vit_b.py'
 DATASETS = 'config/datasets_surgcount.json'
@@ -397,8 +398,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--tag', required=True)
     ap.add_argument('--ckpt', required=True)
-    ap.add_argument('--index-dir', default='/home/user/holomed/colsr_fusion/index')
-    ap.add_argument('--out-dir', default='/home/user/holomed/colsr_fusion/cache')
+    ap.add_argument('--index-dir', default=os.path.join(WORK, 'colsr_fusion', 'index'))
+    ap.add_argument('--out-dir', default=os.path.join(WORK, 'colsr_fusion', 'cache'))
     ap.add_argument('--shard', default='0/1')
     ap.add_argument('--device', default='cuda:0')
     ap.add_argument('--workers', type=int, default=2)

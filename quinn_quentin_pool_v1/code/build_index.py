@@ -4,13 +4,13 @@
 Sources are read-only.  Coordinates: continuous pixel coords, pixel (i, j) spans [i, i+1) x [j, j+1) (the roi_align
 aligned=True convention): roi = [x0, y0, x1, y1] square, points = pixel CENTRES (index + 0.5).
 
-  /home/user/miniconda3/bin/python build_index.py [--workers 20] [--force]
+  ~/miniconda3/bin/python build_index.py [--workers 20] [--force]      (paths under $HOLOMED_WORK, default ~/holomed)
 """
 import argparse, collections, json, os, struct, sys, time
 from multiprocessing import Pool
 import cv2, numpy as np
 
-H = "/home/user/holomed"
+H = os.path.expanduser(os.environ.get("HOLOMED_WORK", "~/holomed"))
 OUT = f"{H}/colsr_fusion/index"
 SRC = {
     "c2k": f"{H}/colsr_stackgen/data_c2k",

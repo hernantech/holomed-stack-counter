@@ -16,7 +16,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from real_v2 import expect  # noqa: E402
 
-ROOT = os.environ.get('CF_ROOT', '/home/user/holomed/colsr_fusion')
+WORK = os.path.expanduser(os.environ.get('HOLOMED_WORK', '~/holomed'))
+ROOT = os.environ.get('CF_ROOT', os.path.join(WORK, 'colsr_fusion'))
 RUNS = [f'QSet_nonc2k_s{i}' for i in range(3)] + [f'_QSet2_last_s{i}' for i in range(3)]
 DEVH = [f'quinn_s{i}' for i in range(3)] + [f'quentin_last_s{i}' for i in range(3)]
 STACKS = (5, 8, 13)

@@ -48,7 +48,8 @@ from scipy.optimize import linear_sum_assignment
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 from torchvision.ops import roi_align, sigmoid_focal_loss
 
-ROOT = os.environ.get('CF_ROOT', '/home/user/holomed/colsr_fusion')
+WORK = os.path.expanduser(os.environ.get('HOLOMED_WORK', '~/holomed'))
+ROOT = os.environ.get('CF_ROOT', os.path.join(WORK, 'colsr_fusion'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import train_head as TH  # noqa: E402
 from train_head import CBA, Res, gn, G4, G8, G16, GF, KMAX  # noqa: E402
