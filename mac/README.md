@@ -9,10 +9,10 @@ the CPU unless given `--device metal` (see "Device").
 
 | path | what |
 |---|---|
-| `quinn_quentin_pool_v1/` | the deploy folder, a mirror of dev-workstation `colsr_fusion/deploy/quinn_quentin_pool_v1/`. Not edited here. |
+| `quinn_quentin_pool_v1/` | the deploy folder, a mirror of the team workstation's (`HOLOMED_DEV_REMOTE`) pool v1 deploy folder; its assets and head configs are fetched (`--group pool`). Not edited here. |
 | `colsr/` | CoLSR repo (code + `checkpoints/bert-base-uncased`) + `colsr_infer.py` + `weights/colsr_released_model_only.pth` (sha256 `eb242856…91b`) |
-| `data/real_v2/` | the 214 1080p real frames the Mayo tables were scored on, SAM 3.1 exact masks, labels |
-| `data/cf_root/` | Mayo reference tables (6 heads) for the parity check |
+| `data/real_v2/` | the 214 1080p real frames the Mayo tables were scored on, SAM 3.1 exact masks, labels (fetched, `--group eval`) |
+| `data/cf_root/` | Mayo reference tables (6 heads) for the parity check (fetched, `--group eval`) |
 | `mac/macshim.py` | points the deploy code at the above and patches its CUDA-only calls (see its docstring); device selection (`devices()`, `load_counter()`) |
 | `mac/metal.py` | the Apple-GPU path: CoLSR's forward on MPS + the one-op MPS fix |
 | `mac/metal_diag.py` | GPU tools: the parity bar on two eval outputs (`compare`), per-update timing (`bench`), MPS-vs-CPU drift finders |

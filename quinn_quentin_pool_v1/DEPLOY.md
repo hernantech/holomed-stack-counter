@@ -1,8 +1,8 @@
 # Deploy summary: pool v1 on the Jetson AGX Orin
 
-2026-10-14; details and timestamps in `DEPLOY_LOG.md`.
+Deployed 2026-10-14.
 
-- **Where:** `user@orin.example:~/colsr_count/` (code, heads, assets; onnxruntime-gpu 1.16.1 in `pydeps/`). It runs in the existing `~/colsr/venv` (torch 2.1 nv23.06) against the released CoLSR at
+- **Where:** `~/colsr_count/` on the Orin (ssh target `$HOLOMED_AGX` from the site config; code, heads, assets; onnxruntime-gpu 1.16.1 in `pydeps/`). It runs in the existing `~/colsr/venv` (torch 2.1 nv23.06) against the released CoLSR at
   `~/colsr/CoLSR/results/checkpoint_model_only.pth` (sha256 verified).
 - **Code:**
   - `code/live_count.py`: `LiveCounter.count(bgr, masks)` does one CoLSR forward per frame, fp32, TF32 off. Every input

@@ -1,6 +1,6 @@
 # Inference engines (`holomed-engine/1`)
 
-An engine is a separate process on the worker host that runs someone else's model stack (TrayVision today, the needle box next) behind a small loopback HTTP contract. The worker sends it raw frames and turns its answers into the same update records the edge already validates and the Mac/iPad/Android clients already draw. Full design: `designs/engine_contract_spec.md` in the holomed workspace. Code: `offload/engines.py`; reference engine: `engines/reference/server.py`.
+An engine is a separate process on the worker host that runs someone else's model stack (TrayVision today, the needle box next) behind a small loopback HTTP contract. The worker sends it raw frames and turns its answers into the same update records the edge already validates and the Mac/iPad/Android clients already draw. Code: `offload/engines.py`; reference engine: `engines/reference/server.py`.
 
 ## Wiring
 

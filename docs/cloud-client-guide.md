@@ -2,19 +2,21 @@
 
 ## What is running
 
-The AGX camera portal and H100 worker are deployed. The H100 currently hosts both
-the compressed-video relay and the inference engine in one service. There is no
-additional standalone video-feed-worker service to start.
+A deployment has two parts: the AGX camera portal and the H100 worker. The H100
+hosts both the compressed-video relay and the inference engine in one service.
+There is no additional standalone video-feed-worker service to start.
 
 | Role | Address | Service |
 | --- | --- | --- |
-| AGX camera capture, forwarding and local viewing | `orin.example` (`agx`) | `holomed-portal.service` |
-| AGX local client endpoint | `orin.example:8770` | Paired TLS viewer |
-| AGX worker endpoint | `orin.example:8771` | Dedicated authenticated H100 connection |
-| H100 video relay, inference and remote client endpoint | `h100.example:8770` (`holomed-h100`) | `holomed-cloud-worker-1` |
+| AGX camera capture, forwarding and local viewing | `<agx tailscale ip>` (ssh `$HOLOMED_AGX`) | `holomed-portal.service` |
+| AGX local client endpoint | `<agx tailscale ip>:8770` | Paired TLS viewer |
+| AGX worker endpoint | `<agx tailscale ip>:8771` | Dedicated authenticated H100 connection |
+| H100 video relay, inference and remote client endpoint | `<h100 tailscale ip>:8770` (`holomed-h100`, ssh `$HOLOMED_H100`) | `holomed-cloud-worker-1` |
 
 Use the viewer endpoint, port 8770, in a client. Port 8771 is for the cloud worker.
-These addresses require access to the same Tailscale network. Video uses the
+The addresses are each machine's Tailscale IPv4 address (`tailscale ip -4` on it);
+`HOLOMED_AGX` and `HOLOMED_H100` are the site config keys (see the top-level
+README). Clients need access to the same Tailscale network. Video uses the
 paired TLS protocol below, not an RTSP/HTTP URL at port 8770.
 
 ## Video and result paths
@@ -46,10 +48,8 @@ overlay state. It does not require a second Jetson uplink copy for each viewer.
 
 ## Mac app: rebuild with remote mode
 
-**The published `HolomedStackCounter.app` v0.3.0 is the local-inference Mac app.**
-It does not automatically use the H100, and its model download does not add a
-remote-compute connection. Rebuilding the current repository adds a startup
-choice to `HolomedStackCounter.app`: **Connect to server** or **Run locally**.
+`HolomedStackCounter.app` built from this repository starts with a choice:
+**Connect to server** or **Run locally**.
 Remote mode opens the existing viewer bundled inside the app, with the same
 pairing, feed, inference and overlay controls as the iPad client. It skips local
 model checks and downloads. Local mode retains the existing counting application.
@@ -70,7 +70,7 @@ Choose **Connect to server**, then use the connection steps below. Qt frameworks
 and plugins are bundled during packaging; users of the resulting app do not
 need the development SDK. A build missing the remote viewer's prerequisites
 fails rather than silently producing a local-only app. The build produces a
-local artifact; it does not publish or replace the existing v0.3.0 release.
+local artifact; it publishes nothing.
 
 For explicit launch modes:
 
@@ -94,7 +94,7 @@ open build/tablet-mac/HoloTablet.app
 
 See [tablet build prerequisites](../tablet/README.md#build-and-sideload). This
 standalone viewer remains useful for development and also needs no client-side
-inference weights. No replacement Mac release has been published by this rollout.
+inference weights.
 
 ## Connect and control
 
@@ -107,23 +107,23 @@ the H100 address; it does not need a separate cloud-only app. Each newly paired
 device consumes the current code, which then rotates for the next device.
 
 1. Connect the Mac/iPad to Tailscale. Open **Connect** in the updated client.
-2. Enter **`h100.example`**, port **`8770`**, for remote viewing through H100.
-   For local AGX viewing, use **`orin.example`**, port **`8770`**.
+2. Enter the H100's Tailscale address, port **`8770`**, for remote viewing
+   through the H100. For local AGX viewing, use the AGX's address, port **`8770`**.
 3. Pair using that server's current six-digit code and verify its certificate
    fingerprint. Each server has independent pairing; an AGX token is not an H100
    token. Codes rotate after use. Obtain H100 pairing information through trusted
    SSH access:
 
    ```sh
-   ssh user@h100-public.example
+   ssh "$HOLOMED_H100"
    sudo docker logs holomed-cloud-worker-1
-   sudo openssl x509 -in /data/holomed/data/viewers/link_cert.pem \
-     -noout -fingerprint -sha256
+   sudo openssl x509 -in /srv/holomed-cloud/data/viewers/link_cert.pem \
+     -noout -fingerprint -sha256      # under the host's HOLOMED_DATA_DIR
    ```
 
-   AGX pairing information is in `sudo journalctl -u holomed-portal` on
-   `user@agx`. Its certificate is in
-   `/home/user/holomed/portal-state/viewers/link_cert.pem`.
+   AGX pairing information is in `sudo journalctl -u holomed-portal` on the AGX
+   (`ssh "$HOLOMED_AGX"`). Its certificate is in
+   `~/holomed/portal-state/viewers/link_cert.pem` of the portal's user.
 4. Start with **Single**, **PTZ 5x**, **native** quality, and inference on
    **PTZ 5x**. Select PTZ 5x as **View feed**, then choose **Run**. Selecting an
    inference feed does not override its separate Run / Pause / Off control.
@@ -132,12 +132,12 @@ device consumes the current code, which then rotates for the next device.
    not mean models are currently processing frames.
 
 **View feed** affects only this client's view. Forwarding mode, quality, model
-and inference controls change the shared site configuration. **Priority +
+and inference controls change the shared portal configuration. **Priority +
 previews** forwards all three feeds, with inference initially on the priority
 feed; **All feeds** initially enables inference on all three. The inference set
-can then be adjusted independently within the forwarded feeds. Configure
-RealSense first: currently only the two PTZ feeds are configured, and the three-
-feed modes require all their sources. See [RealSense setup](client-source-setup.md).
+can then be adjusted independently within the forwarded feeds. The three-feed
+modes require all their sources, so configure RealSense first if only the two PTZ
+feeds are set up. See [RealSense setup](client-source-setup.md).
 
 ## SAM 3.1 selection
 
@@ -171,9 +171,9 @@ See [SAM image and checkpoint installation](../deploy/cloud/SAM31.md).
 
 ## Experimental campaign recipes
 
-The H100 now advertises ten additional choices under **Mask model**: five
-segmentation recipes and five segmentation-plus-family recipes. Their IDs start
-with `campaign_`. Select a forwarded feed using **native** quality and an actual
+With campaign recipes enabled, the H100 advertises ten additional choices under
+**Mask model**: five segmentation recipes and five segmentation-plus-family
+recipes. Their IDs start with `campaign_`. Select a forwarded feed using **native** quality and an actual
 3840×2160 camera source, choose the recipe, then choose **Run**. Reduced-resolution
 input is rejected with an explicit error; it is never enlarged to satisfy the
 recipe. Each recipe uses the pinned L2 / parent-seed-42 variant and, for family
@@ -191,11 +191,9 @@ H100 source-parity qualification: the five segmentation recipes failed that
 comparison and the five classifier comparisons remain pending. The rebuilt
 client shows this status and disables unsupported counting controls. Existing
 clients can receive the dynamic model catalog, but rebuild for the explanatory
-status, capability controls and neutral generic/unknown colors. No new client
-binary was built or installed during this rollout.
+status, capability controls and neutral generic/unknown colors.
 
-See [client behavior](tablet-campaign-selector.md) and the
-[deployment and verification record](../deploy/cloud/campaign-rollout-2026-10-29.md).
+See [client behavior](tablet-campaign-selector.md).
 
 ## Integrating another client
 
@@ -260,9 +258,8 @@ sudo docker exec holomed-cloud-worker-1 cat /run/holomed/status.json
 ```
 
 Check `connected`, `error`, per-feed power/readiness and portal source status,
-not just Docker health. The live setup has passed a short 4K video and accepted
-CUDA segmentation/count check. It has not passed a sustained all-three-feed
-uplink benchmark. The ten campaign recipes are now selectable, with qualification
-still failed/pending as described above. The rollout preserved PTZ 5x on SAM 3.1
-with power **Off**; choose **Run** when ready to process frames. See
-[active workstreams](active-workstreams.md).
+not just Docker health. The setup has passed a short 4K video and accepted CUDA
+segmentation/count check, not a sustained all-three-feed uplink benchmark. The
+ten campaign recipes are selectable, with qualification failed/pending as
+described above. A feed can come up with power **Off** after a deployment;
+choose **Run** when ready to process frames.

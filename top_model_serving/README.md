@@ -78,8 +78,8 @@ The machine was very busy throughout: load average 30–87, from another agent's
   - `ort1163_check.py`: the same ONNX under ORT 1.16.3, env `ort1163`.
   - `resize_sensitivity.py`, `wide_smoke.py` (more frames, old vs new), `bench_ort.py` (round-robin timing).
   - `build_registry.py`, `run_all.sh`, `serve_lib.py` (shared: model list, frames, the live grouping).
-- `smoke/`: every JSON / overlay / reference npz. `logs/`: sha256 verification, the run log, the env build.
-- **Env `segcls-serve`** (new): a clone of `rfdetr-export` with rfdetr 1.6.5 → **1.7.1** and supervision 0.28.0. It then matches dev-workstation's `rfdetr` env (the segcls one) on rfdetr / torch 2.5.1 / transformers 5.9.0 / numpy 2.4.6 / peft 0.19.1. `rfdetr-export` itself (rfdetr 1.6.5) can't be used, because these are rfdetr 1.7 Lightning-format checkpoints. `colsr-mac` was not touched. The ORT 1.16.3 checks use the existing `ort1163` env (py3.9).
+- `smoke/`: every JSON / overlay / reference npz (not in git; the JSON results and overlays are fetched with `python3 tools/fetch_models.py --group eval`). `logs/`: sha256 verification, the run log, the env build.
+- **Env `segcls-serve`** (new): a clone of `rfdetr-export` with rfdetr 1.6.5 → **1.7.1** and supervision 0.28.0. It then matches the team workstation's `rfdetr` env (the segcls one) on rfdetr / torch 2.5.1 / transformers 5.9.0 / numpy 2.4.6 / peft 0.19.1. `rfdetr-export` itself (rfdetr 1.6.5) can't be used, because these are rfdetr 1.7 Lightning-format checkpoints. `colsr-mac` was not touched. The ORT 1.16.3 checks use the existing `ort1163` env (py3.9).
 - Weights load exactly: 572 / 572 tensors shared, spot tensors bit-identical, `class_names ['instrument']`, a [2, 256] class head. Pass `device='cpu'` or rfdetr picks MPS.
 ## How to serve one (drop-in to the existing path)
 

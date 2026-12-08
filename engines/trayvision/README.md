@@ -9,6 +9,11 @@ It ships `git archive HEAD` + the pinned CoLSR submodule to `~/holomed/build/tvb
 verified `~/holomed/venv_app` + `venv_hf` (`stage_venvs.py`; identical files stored once) and builds with
 `--build-context venvs=...`. The apt `python3-*` list matches what the native engine loads from the host's dist-packages.
 
+**Before building**, fetch the vendored namer model `vendor/eval/app/namer_model_h219.npz`, which is not in git:
+`python3 tools/fetch_models.py --only tv_namer_h219` (a team AWS key, see the top-level README). `build_on_thor.sh` and
+`build_on_h100.sh` ship it with the `git archive` and stop with that command if it is missing. The engine's own weights
+are never in the image: they are mounted at run time (below).
+
 **Image layout**
 - `/opt/engine/run_engine.sh`: default CMD; starts the engine on `${TV_ENGINE_BIND:-127.0.0.1}:${TV_ENGINE_PORT:-8781}`.
 - `/opt/holomed/app` (WORKDIR) = repo root: `offload/ mac/ colsr/ tools/ deploy/ models.json engines/trayvision/`;

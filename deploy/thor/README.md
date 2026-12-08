@@ -1,6 +1,8 @@
 # Thor deploy
 
-`deploy.sh` ships a commit to the Thor: the camera-side portal (`holomed-portal.service`, a systemd user service) and the local box (one container with the engine-only worker and the TrayVision engine). Run it from a checkout on a machine that can SSH to the Thor (`THOR` defaults to `user@thor.example`). The header of the script has the layout on the Thor and what is and is not built.
+`deploy.sh` ships a commit to the Thor: the camera-side portal (`holomed-portal.service`, a systemd user service) and the local box (one container with the engine-only worker and the TrayVision engine). Run it from a checkout on a machine that can SSH to the Thor. The target is `THOR` if set, else `HOLOMED_THOR` from the site config (see the top-level README); the script stops and names the key if neither is set. The header of the script has the layout on the Thor and what is and is not built.
+
+The counter's PCA assets and head configs and the TrayVision namer model are not in git. Fetch them into the checkout first (`python3 tools/fetch_models.py --group pool` and `--only tv_namer_h219`, with a team AWS key); `deploy.sh` ships them with the `git archive` and stops with these commands if they are missing.
 
 ```
 deploy/thor/deploy.sh [REV] [--no-box] [--keep-boot]   ship REV (default HEAD), switch, restart, verify
@@ -17,7 +19,7 @@ Use `--no-box` on `--rollback` too if the box must stay off; a rollback after a 
 
 ## Circle mode: moving the 20x camera (`--ptz`)
 
-Off by default. The portal moves the 20x camera only when it is given the flag, in `site.env` for the service:
+Off by default. The portal moves the 20x camera only when it is given the flag, in the portal's own settings file on the Thor (`~/holomed/state/live/site.env`, not the site config of the top-level README):
 
 ```
 PORTAL_ARGS="--mode single --priority-feed ptz20x --primary-profile native --infer-feed ptz20x --ptz ptz20x=http://192.168.1.129/onvif/PTZ,profile=0001,home_preset=1,hold_s=90,split=1,zoom_min=0.1,zoom_max=0.2"

@@ -40,8 +40,9 @@ Two front ends on one backend (`pipeline.py`, `sources.py`): a **Qt/QML desktop 
   `activated(int)` to `Backend.pick`, and `_poll` sets its `currentIndex` from the pipeline (so a failed load reverts it).
 - **No weights yet.** If the default mask model or the counter's weights are missing from the data root (the checkout, or
   `$HOLOMED_ROOT`, or `~/Library/Application Support/HolomedStackCounter` in the packaged app), the app opens a "Models needed"
-  screen (`qml/Setup.qml`, class `Setup`) and automatically runs `tools/fetch_models.py --bundle`. The public archive contains
-  all six mask models and the full counter. It needs no credentials, shows download / unpack / verification progress,
+  screen (`qml/Setup.qml`, class `Setup`), asks for a team AWS key if none is set up (the same store as
+  `fetch-models --setup-s3`), then runs `tools/fetch_models.py --bundle` with it. The archive, in the team's private models
+  bucket, contains all six mask models and the full counter. Setup shows download / unpack / verification progress,
   checks SHA-256, cleans temporary files, then opens the counter. Failed setup has a retry button. The packaged app also
   checks an install receipt, so upgrading from an older default-only installation adds the other masks. Existing matching
   models are reused. Closing cancels the worker and cleans its temporary files; a later run recovers from interruptions.
@@ -549,7 +550,8 @@ curl -s -X POST localhost:8765/api/record -H 'Content-Type: application/json' -d
 - **Source buttons**: Cam .102 (wide), Cam .129 (25x zoom), File / folder (type a path, Load). Switching is live, resets
   the tracks and drops the old overlay. A folder of png/jpg plays at 2 fps, a video at its native fps, both looping (tracks
   reset on each loop).
-- **Tunnel**: on connect it checks the ssh master (`ssh -S ~/.ssh/agx-102.sock -O check user@agx`), restarts it with
+- **Tunnel**: on connect it checks the ssh master (`ssh -S ~/.ssh/agx-102.sock -O check "$HOLOMED_AGX"`, the AGX's ssh
+  target from the site config), restarts it with
   the standard recipe if it is gone (the Mac sleeping kills it), and adds its own forwards
   `127.0.0.1:18554 -> 192.168.1.102:554` and `127.0.0.1:18555 -> 192.168.1.129:554`. If the stream stalls for 10 s (5 s
   once decode errors have appeared) it restarts ffmpeg and re-checks the tunnel. Forwards that were already present are

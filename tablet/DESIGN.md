@@ -42,7 +42,7 @@ tablet/
     shaders/                  nv12.vert/.frag (compiled to .qsb at build time)
     platform/                 ios/ (Info.plist, keep-awake), android/ (manifest, keep-awake)
   core/                       plain C++ (no Qt): H.264/H.265 bitstream helpers, RTSP/RTP client, on-device pipeline (later)
-  export/                     model conversion + parity scripts for on-device (Core ML first), REPORT.md
+  export/                     model conversion + parity scripts for on-device (Core ML first)
 mac/gui/tablet_link.py        the offload server, inside the existing Mac app (off by default)
 ```
 
@@ -195,7 +195,7 @@ There's no mDNS discovery in v1: hosts are entered by hand and saved. Bonjour/NS
 **Runtimes:**
 - iPad: Core ML, fp32, CPU + GPU.
 - Android: chosen once the tablet is known. Candidates are ExecuTorch Vulkan, MNN (Vulkan/OpenCL), ncnn Vulkan, the LiteRT GPU delegate in fp32 mode, and an XNNPACK CPU fallback.
-- **Spike result (2026-10-23, `tablet/export/REPORT.md`):** CoLSR as an fp32 Core ML mlprogram (506 MB, BERT baked out,
+- **Spike result (2026-10-23):** CoLSR as an fp32 Core ML mlprogram (506 MB, BERT baked out,
   input 750x1333) passes all three bars on the M1 Max GPU:
   - (a) 0.0083;
   - (b) 202/204, with both differences near x.5;
@@ -225,14 +225,14 @@ It runs first on the Mac (Core ML on the M1 Max GPU), then on the device from bu
 | 0 | toolchains, signing, an empty app on both tablets | it launches on the iPad and the Android tablet |
 | 1 | offload over Wi-Fi with the Mac server (test clip, no camera) | live 1080p video + labels + controls on both tablets; tablet CPU / energy measured |
 | 2 | USB links (adb reverse; usbmux; Jetson USB network) | same as 1 over a cable |
-| 3 | ~~on-device spike~~ done as research (`tablet/export/REPORT.md`); on-device counting dropped | |
+| 3 | ~~on-device spike~~ done as research (`tablet/export/`); on-device counting dropped | |
 | 4 | multi-camera: per-camera 4K counting on the host, focus tile in 4K passthrough, sub-stream preview tiles | see *Multi-camera* |
 | 5 | Jetson server: `tablet/jetson/tablet_feed.py` wraps the pool v1 `live_feed.py` | the same link from the Orin |
 
 ## Needed from people
 
 - **Android tablet:** known since 2026-10-28: a Lenovo Idea Tab Plus (TB361FU, MediaTek MT8755, 8 GB, Android 16,
-  decodes up to 2560x1440). Developer options and USB debugging are on; it is plugged into home-mac.
+  decodes up to 2560x1440). Developer options and USB debugging are on; it is plugged into the build Mac.
 - **iPad:**
   - Turn on Developer Mode (Settings › Privacy & Security; it appears after the first Xcode connect).
   - Add an Apple ID in Xcode › Settings › Accounts. A free personal team works, with profiles that last 7 days.

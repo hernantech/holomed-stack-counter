@@ -20,12 +20,14 @@ show the model notice `needlebox-v135-visible-count` (`docs/display.md`).
 ## Install the weights
 
 ```sh
-python -m engines.needlebox.fetch_model                      # from the private mirror, into engines/needlebox/product
+python -m engines.needlebox.fetch_model                      # from HOLOMED_NEEDLE_ARCHIVE_URL, into engines/needlebox/product
 python -m engines.needlebox.fetch_model --archive needlebox-v1.35.tar.gz --dest /srv/needlebox/v1.35/product
 python -m engines.needlebox.fetch_model --verify-only --dest /srv/needlebox/v1.35/product
 ```
 
-Needs only Python 3.11+ and numpy. The archive hash and each of the four file hashes are checked; the server checks the
+The download URL is the site config key `HOLOMED_NEEDLE_ARCHIVE_URL` (see the top-level README; `--url` overrides it);
+the hash stays pinned in `model.json`, whatever the source. Needs only Python 3.11+ and numpy. The archive hash and each
+of the four file hashes are checked; the server checks the
 file hashes again before it loads the weights and does not start on a mismatch.
 
 ## Run
